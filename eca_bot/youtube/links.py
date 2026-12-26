@@ -1,0 +1,89 @@
+"""Recognise what a user typed or pasted into /play."""
+
+import re
+from dataclasses import dataclass
+from urllib.parse import SplitResult, parse_qs, urlsplit
+
+
+@dataclass(frozen=True, slots=True)
+class Video:
+    id: str
+
+
+@dataclass(frozen=True, slots=True)
+class Collection:
+    id: str  # playlist id or browse id (album)
+
+
+@dataclass(frozen=True, slots=True)
+class OtherUrl:
+    url: str
+
+
+@dataclass(frozen=True, slots=True)
+class Text:
+    query: str
+
+
+YOUTUBE_HOSTS = frozenset(
+    {
+        "youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "music.youtube.com",
+        "youtu.be",
+        "youtube-nocookie.com",
+        "www.youtube-nocookie.com",
+    }
+)
+_VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+_LIST_ID = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def parse(text: str) -> Video | Collection | OtherUrl | Text:
+    query = text.strip()
+    link = query
+    if link.startswith("<") and link.endswith(">"):  # Discord's "no preview" wrapping
+        link = link[1:-1]
+    if link.split("/")[0].lower() in YOUTUBE_HOSTS:
+        link = f"https://{link}"
+    if len(link.split()) != 1:
+        return Text(query)
+    try:
+        url = urlsplit(link)
+        host = url.hostname
+    except ValueError:
+        return Text(query)
+    if url.scheme not in ("http", "https") or not host:
+        return Text(query)
+    if host in YOUTUBE_HOSTS:
+        return _youtube(url, host) or OtherUrl(link)
+    return OtherUrl(link)
+
+
+def _youtube(url: SplitResult, host: str) -> Video | Collection | None:
+    path = [part for part in url.path.split("/") if part]
+    params = parse_qs(url.query)
+    match path:
+        case [video_id, *_] if host == "youtu.be":
+            return _video(video_id)
+        case _ if host == "youtu.be":
+            return None
+        # A video inside a list means that one song: radio lists run to hundreds.
+        case ["watch"] if "v" in params:
+            return _video(params["v"][0])
+        case ["watch" | "playlist"] if "list" in params:
+            return _collection(params["list"][0])
+        case ["shorts" | "live" | "embed", video_id, *_]:
+            return _video(video_id)
+        case ["browse", browse_id]:
+            return _collection(browse_id)
+    return None
+
+
+def _video(video_id: str) -> Video | None:
+    return Video(video_id) if _VIDEO_ID.fullmatch(video_id) else None
+
+
+def _collection(list_id: str) -> Collection | None:
+    return Collection(list_id) if _LIST_ID.fullmatch(list_id) else None
