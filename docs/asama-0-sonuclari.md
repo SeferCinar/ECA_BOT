@@ -84,8 +84,14 @@ Bot çalarken kanaldan atılır:
 | Boşta bellek | 54 MB | Yeni açılmış, YouTube işçisi kapalı; hedef 120 MB altı |
 | Durdurduktan hemen sonra bellek | 127 MB | YouTube işçisi açık, 10 dk boş kalınca kapanır (09ceb01) |
 | Boşta CPU | %0,2 | 30 sn, `/stop` sonrası (09ceb01) |
+| Düzeltmeden sonra çalarken CPU | %13,1 | Ses gönderme %9,0, FFmpeg %3 civarı (ac4b076, 30 sn); **hedefin hâlâ üstünde** |
+| Düzeltmeden sonra çalarken bellek | 141 MB | YouTube işçisi açık |
 | İkinci şarkıda `/play` ile ses arası | 3,9 sn | Arama 0,7 sn, adres bulma 2,6 sn |
 
 Yükün nedeni: disnake Opus'ta FEC'i açıyor, bu da müziği konuşma ağırlıklı karma kipte kodlatıyor.
 Kapatınca kodlama Windows'ta 3,2'den 0,74'e, sessizlikte 2,04'ten 0,22'ye indi (çekirdek yüzdesi).
-Düzeltme ac4b076 ile sunucuda; çalarken yeniden ölçülecek.
+Düzeltme ac4b076 ile sunucuda: toplam %22,3'ten %13,1'e, ses gönderme %18,3'ten %9,0'a indi.
+
+Kalan yük kesin açıklanmadı. Windows'ta aynı gönderme işi aralıksız %0,7-0,9, saniyede 50 kez uyanarak
+%1,4 tuttu; dizüstü işlemcide düşük saat hızı bunu büyütüyor olabilir. DAVE şifrelemesi ölçülmedi.
+Opus karmaşıklığını 9'dan 5'e indirmek kodlamayı yalnızca beşte bir azaltıyor, bu yüzden yapılmadı.
