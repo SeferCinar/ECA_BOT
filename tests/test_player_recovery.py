@@ -1,0 +1,477 @@
+"""What the player does when addresses, audio or the voice connection fail."""
+
+import asyncio
+
+import pytest
+from fakes import FakeOutput, Rig, settle, song
+
+from eca_bot.core.errors import UserError
+from eca_bot.model import Priority, Requester
+from eca_bot.player.audio import DeckError
+from eca_bot.player.player import State
+from eca_bot.youtube.errors import TEXTS, YouTubeError
+
+VELI = Requester(7, "Veli")
+NETWORK = YouTubeError("network", "connection reset")
+
+
+@pytest.fixture
+async def rig():
+    rig = Rig()
+    yield rig
+    await rig.player.detach()
+    await settle()
+    assert rig.open_decks == []
+
+
+def held():
+    return asyncio.get_running_loop().create_future()
+
+
+async def background(work):
+    task = asyncio.create_task(work)
+    await settle()
+    return task
+
+
+def answers(rig, *results):
+    """resolve() gives one of `results` after the other; None is a normal answer."""
+    results = list(results)
+    normal = rig.resolver.resolve
+
+    async def resolve(track, priority, op):
+        stream = await normal(track, priority, op)
+        error = results.pop(0) if results else None
+        if error:
+            raise error
+        return stream
+
+    rig.resolver.resolve = resolve
+
+
+# --- Before the first audio ---
+
+
+async def test_resolve_failure_retries_once_with_fresh_url(rig):
+    a = song("A")
+    answers(rig, NETWORK)
+    await rig.play(a)
+    assert rig.player.state is State.PLAYING and rig.player.current is a
+    assert rig.resolver.calls == [("yt:A", Priority.NOW, a.id)] * 2
+    (retry,) = rig.of_kind("track_retry")
+    assert (retry.op, retry.data["error"]) == (a.id, "connection reset")
+    assert len(rig.of_kind("track_preparing")) == len(rig.of_kind("track_started")) == 1
+
+
+async def test_prime_403_fetches_new_url(rig):
+    a = song("A")
+    a.stream = old = await rig.resolver.resolve(a.track, Priority.NOW, None)
+    rig.resolver.calls.clear()
+    rig.outcomes = [DeckError("403")]
+    await rig.play(a)
+    assert len(rig.resolver.calls) == 1
+    assert rig.decks[0].stream is old and rig.deck.stream is not old
+    assert rig.player.state is State.PLAYING and rig.decks[0].closed
+
+
+async def test_second_failure_skips_with_reason(rig):
+    a, b = song("A"), song("B")
+    answers(rig, NETWORK, NETWORK)
+    await rig.play(a, b)
+    (failed,) = rig.of_kind("track_failed")
+    assert failed.message == TEXTS["network"] and failed.op == a.id
+    assert rig.player.current is b and rig.player.state is State.PLAYING
+    assert len(rig.of_kind("track_retry")) == 1
+
+
+async def test_unavailable_video_is_not_retried(rig):
+    answers(rig, YouTubeError("unavailable", "Private video"))
+    await rig.play(song("A"))
+    assert len(rig.resolver.calls) == 1 and rig.of_kind("track_retry") == []
+    assert rig.ends == [("A", "failed")]
+
+
+async def test_a_new_play_of_a_song_may_retry_again(rig):
+    a = song("A", duration=20)
+    rig.outcomes = [DeckError("x")]
+    await rig.play(a)
+    rig.player.set_loop("song")
+    rig.outcomes = [DeckError("x")]
+    await rig.finish()
+    assert rig.player.state is State.PLAYING and len(rig.of_kind("track_retry")) == 2
+
+
+# --- In the middle of a song ---
+
+
+async def test_early_end_resumes_from_position(rig):
+    a = song("A", 200)
+    await rig.play(a, song("B"))
+    ready = held()
+    rig.outcomes = [ready]
+    first = rig.deck
+    await rig.finish(at=90)
+    assert rig.player.state is State.PREPARING and rig.player.position == 90
+    assert first.closed and rig.ends == [] and len(rig.resolver.calls) == 2
+
+    ready.set_result(None)
+    await settle()
+    assert rig.deck.start == 90 and rig.player.state is State.PLAYING
+    (resumed,) = rig.of_kind("track_resumed")
+    assert (resumed.op, resumed.data["position"]) == (a.id, 90)
+    assert len(rig.of_kind("track_started")) == 1
+
+    await rig.finish(at=100)
+    (failed,) = rig.of_kind("track_failed")
+    assert failed.op == a.id and failed.message
+    assert rig.of_kind("play_ended")[0].data["listened"] == 100.0
+    assert rig.title == "B"
+
+
+async def test_another_drop_after_30s_is_resumed_again(rig):
+    await rig.play(song("A", 200))
+    await rig.finish(at=50)
+    await rig.finish(at=80)
+    assert rig.deck.start == 80 and len(rig.of_kind("track_resumed")) == 2
+    await rig.finish(at=109)
+    assert rig.ends == [("A", "failed")]
+
+
+async def test_failed_reload_after_a_drop_ends_the_song(rig):
+    await rig.play(song("A"), song("B"))
+    rig.outcomes = [DeckError("403")]
+    await rig.finish(at=90)
+    assert rig.ends == [("A", "failed")] and rig.title == "B"
+    assert rig.of_kind("track_retry") == []
+
+
+@pytest.mark.parametrize("at,ended", [(190, True), (192, True), (189, False)])
+async def test_end_within_10s_is_normal(rig, at, ended):
+    await rig.play(song("A", 200))
+    await rig.finish(at=at)
+    assert rig.ends == ([("A", "ended")] if ended else [])
+
+
+async def test_unknown_duration_end_is_normal(rig):
+    b = song("B")
+    await rig.play(song("live", duration=None), b)
+    for _ in range(5):
+        await rig.listen(100)
+    assert len(rig.resolver.calls) == 1 and rig.player._next is None
+    await rig.finish()
+    assert rig.ends == [("live", "ended")] and rig.player.current is b
+
+
+async def test_filter_survives_a_drop(rig):
+    await rig.play(song("A"))
+    await rig.player.set_filter("nightcore")
+    await rig.finish(at=90)
+    assert (rig.deck.start, rig.deck.filter) == (90, "nightcore")
+
+
+async def test_filter_change_while_resuming_keeps_the_position(rig):
+    await rig.play(song("A"))
+    rig.outcomes = [held()]
+    await rig.finish(at=90)
+    await rig.player.set_filter("8d")
+    await settle()
+    assert (rig.deck.start, rig.deck.filter) == (90, "8d")
+    assert len(rig.of_kind("track_resumed")) == 1
+
+
+async def test_previous_while_resuming_restarts(rig):
+    a = song("A")
+    await rig.play(a)
+    rig.outcomes = [held()]
+    await rig.finish(at=90)
+    assert rig.player.previous() is a
+    await settle()
+    assert rig.deck.start == 0 and rig.ends == []
+
+
+async def test_drop_during_a_seek_lets_the_seek_finish(rig):
+    await rig.play(song("A"))
+    ready = held()
+    rig.outcomes = [ready]
+    seek = await background(rig.player.seek(150))
+    await rig.finish(at=90)
+    assert rig.player.state is State.PREPARING and not seek.done()
+    assert len(rig.decks) == 2
+    ready.set_result(None)
+    await settle()
+    assert rig.player.position == 150 and rig.player.state is State.PLAYING
+    assert seek.done() and seek.exception() is None and rig.ends == []
+
+
+async def test_failed_seek_after_a_drop_resumes_the_song(rig):
+    await rig.play(song("A"))
+    ready = held()
+    rig.outcomes = [ready]
+    seek = await background(rig.player.seek(150))
+    await rig.finish(at=90)
+    ready.set_result(DeckError("403"))
+    await settle()
+    assert isinstance(seek.exception(), UserError)
+    assert rig.deck.start == 90 and rig.player.state is State.PLAYING
+    assert len(rig.of_kind("track_resumed")) == 1
+
+
+async def test_drop_just_before_a_pause_plays_on(rig):
+    await rig.play(song("A"))
+    rig.deck.finish(at=90)
+    rig.output.pump()
+    rig.player.pause()
+    await settle()
+    assert rig.player.state is State.PLAYING and rig.deck.start == 90
+    assert not rig.output.paused
+
+
+# --- Many failures ---
+
+
+async def test_three_failures_halt_and_keep_queue(rig):
+    songs = [song(name) for name in "ABCDE"]
+    answers(rig, *[NETWORK] * 6)
+    rig.player.set_autoplay(True)
+    await rig.play(*songs)
+    assert len(rig.of_kind("track_failed")) == 3
+    (halted,) = rig.of_kind("playback_halted")
+    assert (halted.level, halted.guild_id) == ("warning", 5)
+    assert rig.player.state is State.IDLE and rig.player.queue.items == songs[3:]
+    await rig.tick()
+    assert rig.resolver.searches == [] and rig.player.state is State.IDLE
+
+    rig.player.resume()
+    await settle()
+    assert rig.player.current is songs[3] and rig.player.state is State.PLAYING
+
+
+def failing(rig, *names):
+    for name in names:
+        rig.resolver.results[f"yt:{name}"] = YouTubeError("unavailable", "x")
+
+
+async def test_success_resets_failure_count(rig):
+    failing(rig, "1", "2", "4", "5")
+    await rig.play(*[song(name) for name in "123456"])
+    assert rig.title == "3"
+    await rig.listen(30)
+    rig.player.skip(VELI)
+    await settle()
+    assert rig.title == "6" and rig.of_kind("playback_halted") == []
+
+
+async def test_skips_do_not_reset_the_failure_count(rig):
+    failing(rig, "1", "2", "4")
+    await rig.play(*[song(name) for name in "12345"])
+    await rig.listen(29)
+    rig.player.skip(VELI)
+    await settle()
+    assert len(rig.of_kind("playback_halted")) == 1
+    assert rig.queued == ["5"] and rig.player.state is State.IDLE
+
+
+async def test_normal_end_resets_the_failure_count(rig):
+    failing(rig, "1", "2", "4")
+    await rig.play(song("1"), song("2"), song("3", 5), song("4"), song("5"))
+    await rig.finish()
+    assert rig.title == "5" and rig.of_kind("playback_halted") == []
+
+
+async def test_songs_heard_before_they_break_do_not_halt(rig):
+    await rig.play(*[song(name) for name in "ABCD"])
+    for _ in "ABC":
+        rig.outcomes = [DeckError("x")]
+        await rig.finish(at=40)
+    assert len(rig.of_kind("track_failed")) == 3 and rig.title == "D"
+
+
+@pytest.mark.parametrize("action", ["add", "resume", "attach", "previous"])
+async def test_starting_again_resets_the_failure_count(rig, action):
+    failing(rig, "1", "2", "3", "4", "5")
+    good = song("good")
+    await rig.play(good)
+    rig.player.skip(VELI)
+    rig.player.add([song(name) for name in "123"])
+    await settle()
+    assert len(rig.of_kind("playback_halted")) == 1
+    rig.player.queue.add([song("4"), song("5"), song("6")])
+    if action == "add":
+        rig.player.add([song("7")])
+    elif action == "resume":
+        rig.player.resume()
+    elif action == "attach":
+        await rig.player.attach(rig.output)
+    else:
+        assert rig.player.previous() is good
+        rig.player.skip(VELI)
+    await settle()
+    assert rig.title == "6" and len(rig.of_kind("playback_halted")) == 1
+
+
+# --- Silence ---
+
+
+async def test_stalled_audio_is_treated_as_drop(rig):
+    await rig.play(song("A"), song("B"))
+    await rig.listen(60)
+    for _ in range(29):
+        rig.output.pump()  # silence: the position does not move
+        await rig.tick(0.5)
+    assert len(rig.decks) == 1
+    rig.output.pump()
+    await rig.tick(0.5)
+    assert rig.deck.start == 60 and rig.decks[0].closed
+    assert len(rig.of_kind("track_resumed")) == 1 and rig.of_kind("voice_lost") == []
+
+    await rig.tick()
+    rig.output.pump()
+    await rig.tick(15)
+    assert rig.ends == [("A", "failed")] and rig.title == "B"
+
+
+async def test_mixer_that_nobody_reads_means_the_voice_is_dead(rig):
+    a, b = song("A"), song("B")
+    await rig.play(a, b)
+    await rig.listen(60)
+    await rig.tick(15)
+    assert len(rig.of_kind("voice_lost")) == 1 and rig.of_kind("track_failed") == []
+    assert rig.player.queue.items == [a, b] and rig.player.state is State.IDLE
+    assert rig.output.closed
+
+
+async def test_pause_is_not_a_stall(rig):
+    await rig.play(song("A"))
+    await rig.listen(5)
+    rig.player.pause()
+    await rig.tick(100)
+    assert rig.player.state is State.PAUSED
+    rig.player.resume()
+    await rig.tick(100)
+    await rig.tick(14)
+    assert rig.player.state is State.PLAYING and len(rig.decks) == 1
+
+
+async def test_stall_during_a_seek_lets_the_seek_finish(rig):
+    await rig.play(song("A"))
+    await rig.listen(5)
+    ready = held()
+    rig.outcomes = [ready]
+    seek = await background(rig.player.seek(150))
+    rig.output.pump()
+    await rig.tick(15)
+    assert rig.player.state is State.PREPARING and rig.decks[0].closed
+    ready.set_result(None)
+    await settle()
+    assert rig.player.position == 150 and seek.done()
+
+
+# --- The voice connection ---
+
+
+async def test_reconnect_within_60s_continues(rig):
+    await rig.play(song("A"))
+    await rig.listen(5)
+    rig.output.connected = False
+    assert rig.player.state is State.RECONNECTING
+    for _ in range(6):
+        await rig.tick(10)
+    assert rig.player.state is State.RECONNECTING
+    assert len(rig.of_kind("voice_reconnecting")) == 1
+    rig.output.connected = True
+    await rig.tick()
+    await rig.tick(14)  # the outage is no stall
+    assert rig.player.state is State.PLAYING and rig.ends == [] and len(rig.decks) == 1
+    assert rig.output.calls == ["start"]
+
+    rig.output.connected = False
+    await rig.tick()
+    await rig.tick(59)  # a new outage has its own 60 s
+    assert rig.player.state is State.RECONNECTING
+    assert len(rig.of_kind("voice_reconnecting")) == 2
+
+
+async def test_reconnect_timeout_detaches(rig):
+    a, b = song("A"), song("B")
+    await rig.play(a, b)
+    rig.output.connected = False
+    await rig.tick()
+    await rig.tick(61)
+    assert rig.player.state is State.IDLE and len(rig.of_kind("voice_lost")) == 1
+    assert rig.player.queue.items == [a, b] and rig.output.closed
+
+
+async def test_reconnect_timeout_while_idle(rig):
+    await rig.player.attach(rig.output)
+    rig.output.connected = False
+    assert rig.player.state is State.IDLE
+    await rig.tick()
+    assert len(rig.of_kind("voice_reconnecting")) == 1
+    await rig.tick(61)
+    assert len(rig.of_kind("voice_lost")) == 1 and rig.output.closed
+
+
+async def test_kick_detaches_immediately(rig):
+    a, b = song("A"), song("B")
+    await rig.play(a, b)
+    rig.output.alive = False
+    await rig.tick()
+    assert rig.player.state is State.IDLE and rig.player.queue.items == [a, b]
+    assert len(rig.of_kind("voice_lost")) == 1
+
+
+async def test_pause_during_an_outage_is_still_there_afterwards(rig):
+    await rig.play(song("A"))
+    rig.output.connected = False
+    await rig.tick()
+    rig.player.pause()
+    assert rig.player.state is State.RECONNECTING
+    rig.output.connected = True
+    await rig.tick()
+    assert rig.player.state is State.PAUSED and rig.output.paused
+
+
+async def test_first_song_ready_during_an_outage_waits(rig):
+    rig.output.connected = False
+    await rig.play(song("A"))
+    await rig.tick()
+    assert rig.output.calls == [] and rig.deck is not None
+    assert rig.player.state is State.RECONNECTING
+    rig.output.connected = True
+    await rig.tick()
+    assert rig.output.calls == ["start"] and rig.player.state is State.PLAYING
+
+
+async def test_song_paused_before_the_output_started(rig):
+    rig.output.connected = False
+    await rig.play(song("A"))
+    rig.player.pause()
+    rig.output.connected = True
+    await rig.tick()
+    assert rig.output.calls == ["start", "pause"] and rig.player.state is State.PAUSED
+
+
+async def test_waiting_song_moves_to_another_output(rig):
+    rig.output.connected = False
+    await rig.play(song("A"))
+    new = FakeOutput()
+    await rig.player.attach(new)
+    assert new.mixer is rig.player._mixer and rig.output.calls == ["close"]
+    assert rig.player.state is State.PLAYING
+
+
+async def test_output_that_cannot_start_after_an_outage(rig):
+    a = song("A")
+    rig.output = FakeOutput("start")
+    rig.output.connected = False
+    await rig.play(a)
+    rig.output.connected = True
+    await rig.tick()
+    assert len(rig.of_kind("voice_lost")) == 1 and rig.player.queue.items == [a]
+
+
+async def test_tick_without_an_output_does_nothing(rig):
+    rig.player.add([song("A")])
+    rig.events.clear()
+    await rig.tick(100)
+    assert rig.events == []

@@ -295,3 +295,9 @@ async def test_real_deck_has_its_error_text_when_the_end_is_reported():
             break
     mixer.clear()
     assert tails == ["Connection reset by peer"]
+
+
+def test_reads_are_counted():
+    mixer = Mixer(lambda deck: None)
+    levels(mixer, 3)
+    assert mixer.reads == 3

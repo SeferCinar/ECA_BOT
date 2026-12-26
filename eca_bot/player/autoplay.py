@@ -1,0 +1,91 @@
+import asyncio
+from collections import deque
+from collections.abc import Callable
+
+from eca_bot.model import QueueItem, Requester, Track
+from eca_bot.player.interfaces import Resolver
+
+REQUESTER = Requester(0, "Autoplay")
+POOL_SIZE = 25
+REMEMBERED = 100  # songs played this recently are not picked again
+_YOUTUBE = "yt:"
+
+
+class Autoplay:
+    """Finds songs that go with the last one. Whether one is needed, the player knows.
+
+    What was found for a user's song lasts until a user queues or plays another one, or until
+    no song is left.
+    """
+
+    def __init__(self, resolver: Resolver, on_result: Callable[[Exception | None], None]) -> None:
+        """`on_result` is called when a search is over; take() has what it found."""
+        self._resolver = resolver
+        self._on_result = on_result
+        self._played: deque[str] = deque(maxlen=REMEMBERED)
+        self._pool: deque[Track] = deque()
+        self._seed: QueueItem | None = None  # always a YouTube song
+        self._fruitless: QueueItem | None = None  # a seed that is not worth another search
+        self._search: asyncio.Task | None = None
+
+    @property
+    def searching(self) -> bool:
+        return self._search is not None
+
+    def note_current(self, item: QueueItem) -> None:
+        """`item` is the current song now. A search for the one before is pointless."""
+        self.cancel()
+        self._played.append(item.track.key)
+        self._set_seed(item)
+        if not item.autoplay:
+            self._pool.clear()
+
+    def follow(self, item: QueueItem) -> None:
+        """A user queued `item`: forget what was found and go on from there."""
+        self.reset()
+        self._set_seed(item)
+
+    def _set_seed(self, item: QueueItem) -> None:
+        if item.track.key.startswith(_YOUTUBE):
+            self._seed = item
+
+    def take(self, queued: set[str]) -> QueueItem | None:
+        """The next song that was found and is neither in `queued` nor played recently."""
+        while self._pool:
+            track = self._pool.popleft()
+            if track.key not in queued and track.key not in self._played:
+                return QueueItem(track, REQUESTER, autoplay=True)
+        return None
+
+    def search(self) -> None:
+        """Look for more songs, unless that is going on or did not help for this seed."""
+        if self._search is None and self._seed is not None and self._seed is not self._fruitless:
+            self._search = asyncio.get_running_loop().create_task(self._find(self._seed))
+
+    def give_up(self) -> None:
+        """The search for this seed found nothing useful."""
+        self._fruitless = self._seed
+
+    def cancel(self) -> None:
+        if self._search is not None:
+            self._search.cancel()
+            self._search = None
+
+    def reset(self) -> None:
+        """Forget what was found, and what was not."""
+        self.cancel()
+        self._pool.clear()
+        self._fruitless = None
+
+    async def _find(self, seed: QueueItem) -> None:
+        this = asyncio.current_task()
+        tracks, failure = [], None
+        try:
+            video_id = seed.track.key.removeprefix(_YOUTUBE)
+            tracks = await self._resolver.related(video_id, POOL_SIZE)
+        except Exception as error:
+            failure = error
+        if self._search is this:
+            self._search = None
+            self._pool = deque(tracks)
+            self._on_result(failure)

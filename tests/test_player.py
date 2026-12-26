@@ -56,7 +56,7 @@ async def test_playing_only_after_first_audio(rig):
     assert rig.output.calls == ["start"]
     assert rig.deck.key == "yt:A"
     kinds = [e.kind for e in rig.events if e.kind != "player_changed"]
-    assert kinds == ["track_preparing", "track_started"]
+    assert kinds == ["track_added", "track_preparing", "track_started"]
     assert all(e.op == a.id and e.guild_id == 5 for e in rig.events if e.kind != "player_changed")
 
 
@@ -123,7 +123,7 @@ async def test_resolve_failure_reports_and_moves_on(rig):
 
 
 async def test_prime_failure_reports_and_moves_on(rig):
-    rig.outcomes = [DeckError("403 Forbidden")]
+    rig.outcomes = [DeckError("403 Forbidden"), DeckError("403 Forbidden")]
     await rig.play(song("A"), song("B"))
     (failed,) = rig.of_kind("track_failed")
     assert failed.data["error"] == "403 Forbidden" and "403" not in failed.message
@@ -152,9 +152,8 @@ async def test_unexpected_error_does_not_strand_the_player(rig, caplog):
 
 
 async def test_ended_song_starts_next(rig):
-    a, b = song("A", requester=VELI), song("B")
+    a, b = song("A", duration=20, requester=VELI), song("B")
     await rig.play(a, b)
-    rig.deck.play(12.5)
     await rig.finish(at=12.5)
     assert rig.player.state is State.PLAYING and rig.player.current is b
     (ended,) = rig.of_kind("play_ended")
@@ -291,13 +290,11 @@ async def test_skip_records_who_skipped(rig):
 
 
 async def test_song_loop_is_a_new_play_each_time(rig):
-    a = song("A")
+    a = song("A", duration=5)
     await rig.play(a)
     rig.player.set_loop("song")
-    rig.deck.play(1)
     await rig.finish(at=1)
     assert rig.player.current is a and rig.player.state is State.PLAYING
-    rig.deck.play(2)
     await rig.finish(at=2)
     assert [e.data["listened"] for e in rig.of_kind("play_ended")] == [1.0, 2.0]
     assert len(rig.of_kind("track_started")) == 3
@@ -963,15 +960,16 @@ async def test_settings_are_checked_and_announced(rig):
 
 async def random_run(seed, steps):
     """Random calls against random outcomes. `expected` says, from the events alone, which
-    items the player must still have."""
+    songs of users the player must still have. Songs from autoplay may go at any time."""
     rng = random.Random(seed)
     rig = Rig()
     player = rig.player
-    pending = []  # futures of resolves and decks that are held back
+    pending = []  # futures of resolves, searches and decks that are held back
     waiters = []
+    known = {}  # item id -> item, for everything that was added or played
     expected = set()
-    clearing = going_back = False
-    counts = {"plays": 0, "open": 0}
+    clearing = going_back = halted = False
+    counts = {"plays": 0, "open": 0, "fades": 0}
     wrong = []  # the bus swallows what a subscriber raises
     outputs = []
 
@@ -979,19 +977,27 @@ async def random_run(seed, steps):
         roll = rng.random()
         if roll < 0.15:
             return error
-        if roll < 0.6:
+        if roll < 0.5:
             future = held()
             pending.append((future, error))
             return future
         return None
 
-    async def resolve(track, priority, op):
-        result = outcome(YouTubeError("network", "x"))
+    async def answer(error):
+        result = outcome(error)
         if isinstance(result, asyncio.Future):
             result = await result
         if result:
             raise result
+
+    async def resolve(track, priority, op):
+        await answer(YouTubeError(rng.choice(["network", "network", "unavailable"]), "x"))
         return stream_of(track, rng.choice([None, 0]))
+
+    async def related(video_id, limit):
+        await answer(YouTubeError("network", "x"))
+        found = [song(f"r{rng.randrange(400)}", rng.choice([200, 200, 20])) for _ in range(3)]
+        return [item.track for item in found]
 
     make_deck = rig.make_deck
 
@@ -1002,23 +1008,46 @@ async def random_run(seed, steps):
         return make_deck(stream, **options)
 
     rig.resolver.resolve = resolve
+    rig.resolver.related = related
     player._make_deck = random_deck
 
+    load = player._mixer.load
+
+    def load_and_count(deck, fade=0.0):
+        counts["fades"] += fade > 0
+        load(deck, fade)
+
+    player._mixer.load = load_and_count
+
+    def may_have_ended(deck):
+        duration = deck.stream.track.duration
+        if duration is None:
+            return deck.ended
+        longest_fade = 12 * 1.25
+        return duration - deck.position <= (10 if deck.ended else longest_fade)
+
     def follow(event):
-        if event.kind == "track_preparing":
+        nonlocal halted
+        if event.kind in ("track_preparing", "track_started") and not counts["open"]:
             counts["plays"] += 1
             counts["open"] += 1
-            item = next(i for i in everything if i.id == event.op)
-            if item not in expected and not going_back:
+            halted = False
+            item = known.setdefault(event.op, player.current)
+            if not item.autoplay and item not in expected and not going_back:
                 wrong.append("played an item that was gone")
             expected.add(item)
+        elif event.kind == "playback_halted":
+            halted = True
+            ends = [e.data["reason"] for e in rig.of_kind("play_ended")]
+            if [r for r in ends if r in ("ended", "failed")][-3:] != ["failed"] * 3:
+                wrong.append("halted without three failures")
         elif event.kind == "play_ended":
             counts["open"] -= 1
-            item = next(i for i in everything if i.id == event.op)
+            item = known[event.op]
             reason, loop = event.data["reason"], player.queue.loop
             if reason == "ended":
                 ends = [e for e in rig.of_kind("play_ended") if e.data["reason"] == "ended"]
-                over = [d for d in rig.decks if d.ended and d.key == item.track.key]
+                over = [d for d in rig.decks if d.key == item.track.key and may_have_ended(d)]
                 if sum(e.op == item.id for e in ends) > len(over):
                     wrong.append("ended without a deck that ended")
             stays = (
@@ -1030,17 +1059,17 @@ async def random_run(seed, steps):
             if not stays:
                 expected.discard(item)
 
-    everything = []
     rig.bus.subscribe(follow)
 
     def add():
         items = [
-            song(str(len(everything) + n), rng.choice([200, None]), autoplay=rng.random() < 0.2)
+            song(str(len(known) + n), rng.choice([200, 200, 200, 200, 20, None]))
             for n in range(rng.choice([1, 1, 3]))
         ]
-        everything.extend(items)
+        known.update((item.id, item) for item in items)
         expected.update(items)
         player.add(items)
+        assert not any(item.autoplay for item in player.queue.items), "user songs come first"
 
     def previous():
         nonlocal going_back
@@ -1060,8 +1089,11 @@ async def random_run(seed, steps):
             clearing = False
 
     async def attach():
+        if player._output is not None and rng.random() < 0.8:
+            return
         rig.output = FakeOutput()
-        rig.output.fails = lambda method: rng.random() < 0.1
+        rig.output.connected = rng.random() < 0.9
+        rig.output.fails = lambda method: rng.random() < 0.04
         outputs.append(rig.output)
         await player.attach(rig.output)
 
@@ -1071,35 +1103,94 @@ async def random_run(seed, steps):
             if not future.done():
                 future.set_result(rng.choice([None, None, error]))
 
+    def heard():
+        """The deck the audio thread is reading, if it is."""
+        return rig.deck if rig.output.mixer and not rig.output.paused else None
+
     def end():
-        if rig.deck:
-            rig.deck.finish(rng.choice([None, 50]))
+        if deck := heard():
+            deck.finish(rng.choice([None, deck.position]))
             rig.output.pump()
 
     def end_and_pause():
         end()
         player.pause()
 
-    def listen():
-        if rig.deck and player.state is State.PLAYING:
-            rig.deck.play(rng.choice([1, 10]))
+    def listen(seconds):
+        """The song goes on, the clock too."""
+        deck = heard()
+        if deck and rig.output.connected:
+            duration = deck.stream.track.duration
+            if duration is not None and deck.position + seconds * deck.speed >= duration:
+                deck.finish()
+            else:
+                deck.play(seconds)
+            rig.output.pump()
+        rig.clock += seconds
+        player.tick()
+
+    def approach():
+        """Go one step closer to the end, where the next song is prepared and faded in."""
+        deck = heard()
+        if deck and deck.stream.track.duration:
+            left = (deck.stream.track.duration - deck.position) / deck.speed
+            listen(left - next((step for step in (50, 14, 5, 2) if step < left - 0.1), left))
+
+    def stall():
+        """Time goes by without sound, with or without anybody asking for it."""
+        read = rng.random() < 0.8
+        for _ in range(2):
+            if read:
+                rig.output.pump()
+            rig.clock += rng.choice([5, 16])
+            player.tick()
+
+    def disconnect():
+        rig.output.connected = False
+        player.tick()
+
+    def reconnect():
+        rig.output.connected = True
+        player.tick()
+
+    def outage():
+        rig.output.connected = False
+        for _ in range(3):
+            rig.clock += rng.choice([1, 25, 40])
+            player.tick()
+
+    def kick():
+        rig.output.alive = False
+        player.tick()
+
+    def normalize():
+        player.normalize = not player.normalize
 
     actions = [
-        (add, 5),
-        (let_go, 12),
-        (end, 5),
+        (add, 3),
+        (let_go, 18),
+        (end, 2),
         (end_and_pause, 1),
-        (listen, 4),
-        (lambda: player.skip(VELI), 3),
-        (previous, 3),
+        (lambda: listen(rng.choice([0.5, 5, 35])), 6),
+        (approach, 14),
+        (stall, 0.4),
+        (disconnect, 0.5),
+        (reconnect, 5),
+        (outage, 0.2),
+        (kick, 0.2),
+        (lambda: player.skip(VELI), 2),
+        (previous, 2),
         (stop, 0.3),
-        (player.pause, 2),
-        (player.resume, 2),
-        (lambda: player.set_loop(rng.choice(["off", "song", "queue"])), 1),
-        (lambda: player.seek(rng.choice([0, 50, 199, 300])), 4),
-        (lambda: player.set_filter(rng.choice([None, "nightcore", "8d"])), 3),
-        (attach, 2),
-        (player.detach, 0.3),
+        (player.pause, 1.5),
+        (player.resume, 5),
+        (lambda: player.set_loop(rng.choice(["off", "off", "song", "queue"])), 1),
+        (lambda: player.seek(rng.choice([0, 50, 160, 199, 300])), 3),
+        (lambda: player.set_filter(rng.choice([None, "nightcore", "8d"])), 2),
+        (normalize, 0.5),
+        (lambda: player.set_crossfade(rng.choice([0, 6, 12])), 1),
+        (lambda: player.set_autoplay(rng.random() < 0.8), 1),
+        (attach, 8),
+        (player.detach, 0.2),
     ]
     calls, weights = zip(*actions, strict=True)
 
@@ -1109,7 +1200,20 @@ async def random_run(seed, steps):
         except UserError:
             pass
 
+    def check_loads(deck):
+        loads = [load for load in (player._loader, player._next) if load]
+        running = [load for load in loads if load.running]
+        tasks = [t for t in asyncio.all_tasks() if t.get_coro().__name__ == "_load"]
+        assert len(tasks) == len(running), "a load that nobody waits for"
+        prepared = player._next.deck if player._next else None
+        owned = [d for d in (deck, player._mixer._outgoing, prepared) if d]
+        unowned = [d for d in rig.open_decks if d not in owned]
+        assert len(unowned) <= len(running), "a deck was left open"
+        assert not any(d.closed for d in owned)
+
     async def check():
+        await settle(12)
+        player.tick()  # it comes twice a second anyway
         await settle(12)
         if player.state is State.PLAYING:
             rig.output.pump()
@@ -1117,33 +1221,32 @@ async def random_run(seed, steps):
             assert player.state is not State.PLAYING or not rig.deck.ended, "stuck at the end"
         assert not player._mixer._ended, "an end that was reported is still waiting"
         assert wrong == []
-        current, deck = player.current, rig.deck
+        current, deck, state = player.current, rig.deck, player._state
         have = player.queue.items + ([current] if current else [])
         assert len(have) == len(set(have)), "duplicated"
-        assert set(have) == expected, "lost or invented"
+        assert {i for i in have if not i.autoplay} == {i for i in expected if not i.autoplay}
 
         assert counts["open"] == (current is not None)
         assert len(rig.of_kind("play_ended")) == counts["plays"] - counts["open"]
-        open_decks = rig.open_decks
-        assert len([d for d in open_decks if d is not deck]) <= 1
+        check_loads(deck)
         if player._loader is None:
-            assert open_decks == ([deck] if deck else [])
             assert deck is None or deck.filter == player.filter
 
-        attached = player._output is not None
-        assert (player.state is State.IDLE) == (current is None)
-        assert (player.state in (State.PLAYING, State.PAUSED)) == (deck is not None)
-        if player.state is State.PREPARING:
+        attached, connected = player._output is not None, rig.output.connected
+        assert (state is State.IDLE) == (current is None)
+        assert (state in (State.PLAYING, State.PAUSED)) == (deck is not None)
+        assert player.state is (State.RECONNECTING if current and not connected else state)
+        if state is State.PREPARING:
             assert player._loader is not None, "nobody is preparing the song"
         if deck:
-            assert not deck.closed and deck.key == current.track.key
-            assert rig.output.mixer is player._mixer
-            assert rig.output.paused == (player.state is State.PAUSED)
-        if attached and player.state is State.IDLE:
-            assert player.queue.items == [], "queued but never plays"
-            assert rig.output.mixer is None
+            assert deck.key == current.track.key
+            assert rig.output.mixer is player._mixer or not connected
+            assert not rig.output.mixer or rig.output.paused == (state is State.PAUSED)
+        if state is State.IDLE:
+            assert player._next is None and rig.output.mixer is None
+            assert not attached or halted or player.queue.items == [], "queued but never plays"
         if not attached:
-            assert player.state is State.IDLE
+            assert state is State.IDLE and not player._autoplay.searching
 
     for _ in range(steps):
         for action in rng.choices(calls, weights, k=rng.choice([1, 1, 2, 3])):
@@ -1164,7 +1267,7 @@ async def random_run(seed, steps):
     assert all(task.done() for task in waiters), "a caller waits forever"
     for task in waiters:
         task.result()
-    assert player.state is not State.PREPARING
+    assert player._state is not State.PREPARING
     await player.detach()
     await settle()
     assert rig.open_decks == []
@@ -1173,12 +1276,16 @@ async def random_run(seed, steps):
         sum(deck.heard for deck in rig.decks), abs=0.01 * counts["plays"]
     )
     assert all(output.closed and output.mixer is None for output in outputs)
-    assert rig.of_kind("voice_lost")
     reasons = [event.data["reason"] for event in rig.of_kind("play_ended")]
     assert all(reasons.count(reason) > 5 for reason in ("ended", "skipped", "failed", "back"))
+    seen = {event.kind for event in rig.events}
+    assert seen > {"voice_lost", "voice_reconnecting", "track_retry", "track_resumed"}
+    assert seen > {"playback_halted", "autoplay_failed"}
+    assert counts["fades"] > 5
+    assert any(item.autoplay for item in known.values())
     return counts["plays"]
 
 
 @pytest.mark.parametrize("seed", range(4))
 async def test_random_calls_keep_everything_consistent(seed):
-    assert await random_run(seed, steps=1000) > 100
+    assert await random_run(seed, steps=5000) > 500

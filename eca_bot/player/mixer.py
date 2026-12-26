@@ -40,6 +40,7 @@ class Mixer:
         deck it gets with `current`.
         """
         self.volume = 1.0
+        self.reads = 0  # calls of read(), to tell whether anybody is listening
         self.current: Deck | None = None
         self._on_end = on_end
         self._ended = False  # `current` is over and was reported
@@ -75,6 +76,7 @@ class Mixer:
 
     def read(self) -> bytes:
         """The next 20 ms. Always a full frame, so Discord never thinks playback is over."""
+        self.reads += 1
         with self._lock:
             current = None if self._ended else self.current
             outgoing = self._outgoing

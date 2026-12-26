@@ -1,95 +1,52 @@
 import asyncio
 import logging
+import math
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
-from enum import StrEnum
-from typing import Protocol
 
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
 from eca_bot.core.redact import redact
-from eca_bot.model import Priority, QueueItem, Requester, Stream, Track
+from eca_bot.model import Priority, QueueItem, Requester, Stream
+from eca_bot.player.announcer import VOICE_LOST, Announcer
 from eca_bot.player.audio import FILTERS, Deck, DeckError, open_deck
+from eca_bot.player.autoplay import Autoplay
+from eca_bot.player.interfaces import Output, Resolver, State
 from eca_bot.player.mixer import Mixer
 from eca_bot.player.queue import Queue
-from eca_bot.youtube.errors import TEXTS, YouTubeError
+from eca_bot.player.records import Load, Play, Swap, usable
+from eca_bot.player.watch import Watch
+from eca_bot.youtube.errors import YouTubeError
 
 logger = logging.getLogger(__name__)
 
 RESTART_SECONDS = 5  # previous() restarts a song that is further in than this
-STREAM_MARGIN = 600  # seconds a stored address must still be valid to be used
 CLOSE_TIMEOUT = 5.0
+
+EARLY_END = 10  # a song that ends more than this before its duration was cut off
+STALL_TIMEOUT = 15
+RECONNECT_TIMEOUT = 60
+MAX_FAILURES = 3  # in a row, then playback stops
+PROVEN_SECONDS = 30  # heard this long, a song has shown that playing works
+
+# Seconds before the moment the next song should start.
+ADDRESS_LEAD = 45
+DECK_LEAD = 10
+DECK_SLACK = 15  # a deck that is ready this much too early is not kept
+MIN_CROSSFADE_SONG = 30
 
 _NOTHING_PLAYING = "❌ Şu anda hiçbir şarkı çalmıyor!"
 _NOT_CONNECTED = "❌ Ses kanalına bağlı değilim!"
-_VOICE_LOST = "🔌 Ses bağlantısı koptu, çalma durdu. Kuyruk duruyor."
-_NO_AUDIO = "🔇 Şarkının sesi alınamadı."
-_UNEXPECTED = "❌ Şarkı beklenmeyen bir hata yüzünden çalınamadı."
-_END_TEXTS = {
-    "ended": "✅ Şarkı bitti: {}",
-    "skipped": "⏭️ Şarkı geçildi: {}",
-    "failed": "⚠️ Şarkı çalınamadı: {}",
-    "stopped": "⏹️ Şarkı durduruldu: {}",
-    "back": "⏮️ Önceki şarkıya dönüldü, bırakılan: {}",
-}
-
-
-class State(StrEnum):
-    IDLE = "idle"
-    PREPARING = "preparing"
-    PLAYING = "playing"
-    PAUSED = "paused"
-    RECONNECTING = "reconnecting"
-
-
-class Output(Protocol):
-    """Where the sound goes: a voice connection.
-
-    If start(), pause() or resume() raises, the player takes the connection for lost.
-    """
-
-    connected: bool  # sound can flow right now
-    alive: bool  # False: the bot was removed from the channel
-
-    def start(self, mixer: Mixer) -> None: ...
-    def stop(self) -> None: ...
-    def pause(self) -> None: ...
-    def resume(self) -> None: ...
-    async def close(self) -> None: ...
-
-
-class Resolver(Protocol):
-    async def resolve(self, track: Track, priority: Priority, op: str | None) -> Stream: ...
-    async def related(self, video_id: str, limit: int) -> list[Track]: ...
-
-
-@dataclass(eq=False, slots=True)
-class _Play:
-    """One time an item is current. A repeated song is a new play of the same item."""
-
-    item: QueueItem
-    filter: str | None = None  # of the deck being heard
-    heard: float = 0.0  # seconds from decks that were already replaced
-
-
-@dataclass(eq=False, slots=True)
-class _Swap:
-    """A new deck for the playing song is loading, because of a seek or another filter."""
-
-    start: float
-    # True: the new deck took over or is no longer needed. False: it failed.
-    done: asyncio.Future[bool] = field(
-        default_factory=lambda: asyncio.get_running_loop().create_future()
-    )
 
 
 class Player:
     """Plays the queue of one guild. The only owner of its state.
 
     State changes only in synchronous methods on the event loop. The one thing that takes
-    time, getting audio, is done by at most one loader task. Whoever changes what should be
-    heard replaces `_loader`, so a loader that finds another task there drops its result.
+    time, getting audio, is done by at most one loader for the current song. Whoever changes
+    what should be heard replaces `_loader`, so a load that finds another one there drops its
+    result. Near the end of a song `_next` gets the following one ready in the same way; if
+    that song's turn comes earlier, `_next` becomes the loader.
 
     `_play` is set in every state but IDLE; the mixer has a deck exactly while there is
     something to hear. Events are sent after the state changed.
@@ -112,22 +69,27 @@ class Player:
         self.normalize = True
         self.autoplay = False
         self._resolver = resolver
-        self._bus = bus
+        self._announce = Announcer(bus, guild_id)
         self._make_deck = make_deck
-        self._clock = clock  # for the time-based rules in tick()
+        self._watch = Watch(clock)
         self._mixer = Mixer(self._on_end)
         self._mixer.volume = self.volume / 100
         self._state = State.IDLE
-        self._play: _Play | None = None
-        self._loader: asyncio.Task | None = None
-        self._swap: _Swap | None = None
+        self._play: Play | None = None
+        self._loader: Load | None = None
+        self._next: Load | None = None
+        self._swap: Swap | None = None
         self._output: Output | None = None
         self._output_started = False
+        self._failures = 0  # songs in a row that could not be played
+        self._autoplay = Autoplay(resolver, self._autoplay_searched)
         self._closing: set[asyncio.Task] = set()  # outputs closed in the background
         self._loop: asyncio.AbstractEventLoop | None = None
 
     @property
     def state(self) -> State:
+        if self._state is not State.IDLE and not self._output.connected:
+            return State.RECONNECTING
         return self._state
 
     @property
@@ -138,7 +100,9 @@ class Player:
     def position(self) -> float:
         """Seconds into the current song."""
         deck = self._mixer.current
-        return deck.position if deck else 0.0
+        if deck is not None:
+            return deck.position
+        return self._play.position if self._play else 0.0
 
     # --- Output ---
 
@@ -147,19 +111,20 @@ class Player:
         self._loop = asyncio.get_running_loop()
         old, self._output = self._output, output
         replaced = old is not None and old is not output
-        try:
-            if replaced and self._output_started:
+        if replaced:
+            self._watch.reset()
+            if self._output_started:
                 self._stop_output(old)
-                self._start_output()
-                if self._state is State.PAUSED:
-                    self._operate(output.pause)
+        try:
+            self._start_output()
         except UserError:
             pass  # voice_lost was sent and the queue is kept
         else:
             if self._state is State.IDLE and self.queue.items:
+                self._failures = 0
                 self._start_next()
             else:
-                self._changed()
+                self._announce.changed()
         if replaced:
             await self._close(old)
 
@@ -174,13 +139,7 @@ class Player:
         output = self._drop_output()
         if output is None:
             return
-        self._bus.emit(
-            "voice_lost",
-            _VOICE_LOST,
-            level="warning",
-            guild_id=self.guild_id,
-            error=redact(details),
-        )
+        self._announce.voice_lost(details)
         task = asyncio.get_running_loop().create_task(self._close(output))
         self._closing.add(task)
         task.add_done_callback(self._closing.discard)
@@ -193,16 +152,25 @@ class Player:
         if self._output_started:
             self._stop_output(output)
         self._output = None  # before any event: a subscriber may add songs
+        self._watch.reset()
+        self._autoplay.cancel()
         if self._play is not None:
             self.queue.add_front(self._play.item)
         self._switch(None, "stopped")
         return output
 
     def _start_output(self) -> None:
-        """Let the output read the mixer. Raises UserError like _operate()."""
-        self._output_started = False
-        self._operate(lambda: self._output.start(self._mixer))
+        """Let the output read the mixer, once there is something to hear and a connection.
+
+        Raises UserError like _operate().
+        """
+        output = self._output
+        if self._output_started or self._mixer.current is None or not output.connected:
+            return
+        self._operate(lambda: output.start(self._mixer))
         self._output_started = True
+        if self._state is State.PAUSED:
+            self._operate(output.pause)
 
     def _operate(self, action: Callable[[], None]) -> None:
         """Start, pause or resume the output. If that fails the connection is unusable: the
@@ -212,7 +180,7 @@ class Player:
         except Exception as error:
             logger.exception("the voice output failed")
             self._lose_output(str(error) or type(error).__name__)
-            raise UserError(_VOICE_LOST) from error
+            raise UserError(VOICE_LOST) from error
 
     def _stop_output(self, output: Output) -> None:
         self._output_started = False
@@ -234,11 +202,21 @@ class Player:
     # --- Commands ---
 
     def add(self, items: list[QueueItem]) -> None:
+        """Queue songs and start if nothing plays. Songs of users replace waiting autoplay
+        songs, and autoplay goes on from the last of them."""
+        users = [item for item in items if not item.autoplay]
+        if users:
+            self._drop_autoplay_items()
+            for item in users:
+                self._autoplay.follow(item)
         self.queue.add(items)
+        self._discard_stale_next()
+        self._announce.added(items)
         if self._state is State.IDLE and self._output is not None and self.queue.items:
+            self._failures = 0
             self._start_next()
         else:
-            self._changed()
+            self._announce.changed()
 
     def skip(self, by: Requester) -> QueueItem:
         """Go to the next song. Returns the skipped one."""
@@ -254,38 +232,41 @@ class Player:
             raise UserError(_NOT_CONNECTED)
         # A restart that is still loading counts, so pressing twice always goes back.
         if self._play is not None and self._target_position > RESTART_SECONDS:
-            self._start_swap(0.0)
+            self._reload(0.0)
             return self._play.item
         item = self.queue.back(self.current)
         if item is None:
             raise UserError("❌ Önceki şarkı yok!")
+        if self._play is None:
+            self._failures = 0
         self._switch(item, "back")
         return item
 
     def stop(self) -> None:
         """End the song and clear the queue."""
-        if self._play is None and not self.queue.items:
+        if self._play is None and not self.queue.items and not self._autoplay.searching:
             raise UserError(_NOTHING_PLAYING)
+        self._autoplay.cancel()
         self.queue.clear()  # first, or advance() would hand out the next song
         if self._play is not None:
             self._advance("stopped")
         else:
-            self._changed()
+            self._announce.changed()
 
     def pause(self) -> None:
         self._require_audio()
         if self._state is State.PAUSED:
             raise UserError("❌ Müzik zaten duraklatılmış!")
-        self._operate(self._output.pause)
+        if self._output_started:  # else it is paused when it starts
+            self._operate(self._output.pause)
         self._state = State.PAUSED
-        self._changed()
+        self._announce.changed()
 
     def resume(self) -> None:
         """Continue after a pause, or start the queue."""
         if self._state is State.PAUSED:
-            self._operate(self._output.resume)
-            self._state = State.PLAYING
-            self._changed()
+            self._unpause()
+            self._announce.changed()
         elif self._state is not State.IDLE:
             raise UserError("❌ Müzik duraklatılmamış!")
         elif not self.queue.items:
@@ -293,7 +274,13 @@ class Player:
         elif self._output is None:
             raise UserError(_NOT_CONNECTED)
         else:
+            self._failures = 0
             self._start_next()
+
+    def _unpause(self) -> None:
+        if self._output_started:
+            self._operate(self._output.resume)
+        self._state = State.PLAYING
 
     async def seek(self, seconds: float) -> None:
         """Jump within the song. Returns when the new position is heard."""
@@ -313,12 +300,10 @@ class Player:
             raise ValueError(f"unknown filter: {name!r}")
         if name != self.filter:
             self.filter = name
-            if self._state is State.PREPARING:
-                self._start_loader(0.0)
-            elif self._play is not None:
+            if self._play is not None:
                 known = self._play.item.track.duration is not None
-                self._start_swap(self._target_position if known else 0.0)
-            self._changed()
+                self._reload(self._target_position if known else 0.0)
+            self._announce.changed()
         if self._swap is None or self._play.filter == name:
             return
         if not await self._swapped():
@@ -329,40 +314,98 @@ class Player:
             raise ValueError(f"volume out of range: {v!r}")
         self.volume = v
         self._mixer.volume = v / 100
-        self._changed()
+        self._announce.changed()
 
     def set_loop(self, m: str) -> None:
         self.queue.loop = m
-        self._changed()
+        self._announce.changed()
 
     def set_crossfade(self, s: int) -> None:
         if not 0 <= s <= 12:
             raise ValueError(f"crossfade out of range: {s!r}")
         self.crossfade = s
-        self._changed()
+        self._announce.changed()
 
     def set_autoplay(self, on: bool) -> None:
         self.autoplay = on
-        self._changed()
+        if not on:
+            self._autoplay.reset()
+            self._drop_autoplay_items()
+            self._discard_stale_next()
+        self._announce.changed()
 
     def tick(self) -> None:
         """Called every 0.5 s. The place for every rule that depends on time."""
+        if self._output is None or not self._check_connection():
+            return
+        try:
+            self._start_output()  # a song that got ready during an outage
+        except UserError:
+            return  # voice_lost was sent
+        self._discard_stale_next()
+        if self._state is not State.PLAYING:
+            self._watch.silent()
+        elif self._check_progress() and self._swap is None:
+            self._prepare_transition()
 
     def _require_audio(self) -> None:
         if self._play is None:
             raise UserError(_NOTHING_PLAYING)
-        if self._state is State.PREPARING:
+        if self._mixer.current is None:
             raise UserError("⏳ Şarkı hazırlanıyor, birazdan tekrar dene.")
+
+    # --- Watching the sound ---
+
+    def _check_connection(self) -> bool:
+        """Can sound flow? Lets go of an output that is gone for good."""
+        if not self._output.alive:
+            self._lose_output("the bot was removed from the channel")
+            return False
+        if self._output.connected:
+            if self._watch.outage_over():
+                self._announce.changed()
+            return self._output is not None  # a subscriber may have detached
+        seconds = self._watch.outage()
+        if seconds is None:
+            self._announce.reconnecting()
+            self._announce.changed()
+        elif seconds > RECONNECT_TIMEOUT:
+            self._lose_output(f"no connection for {RECONNECT_TIMEOUT} s")
+        return False
+
+    def _check_progress(self) -> bool:
+        """Is the song moving? Acts if it has not for STALL_TIMEOUT."""
+        seconds, was_read = self._watch.stall(self._mixer)
+        if seconds < STALL_TIMEOUT:
+            return True
+        self._watch.silent()
+        if was_read:
+            self._cut_off(DeckError(f"no audio for {STALL_TIMEOUT} s"))
+        else:
+            self._lose_output(f"the audio was not read for {STALL_TIMEOUT} s")
+        return False
 
     # --- From song to song ---
 
     def _start_next(self) -> None:
         self._switch(self.queue.advance(None, "ended"))
 
-    def _advance(
-        self, reason: str, *, by: Requester | None = None, error: Exception | None = None
-    ) -> None:
-        self._switch(self.queue.advance(self.current, reason), reason, by=by, error=error)
+    def _advance(self, reason: str, **options) -> None:
+        item = self.queue.advance(self.current, reason)
+        if item is None and reason != "stopped":
+            item = self._pick_autoplay()
+        self._switch(item, reason, **options)
+
+    def _fail(self, error: Exception) -> None:
+        """Give up on the current song, and on playing after too many in a row."""
+        proven = self._play.heard >= PROVEN_SECONDS
+        self._failures = 1 if proven else self._failures + 1
+        if self._failures < MAX_FAILURES:
+            self._advance("failed", error=error)
+            return
+        self._autoplay.cancel()
+        self._switch(None, "failed", error=error)
+        self._announce.halted(MAX_FAILURES)
 
     def _switch(
         self,
@@ -371,38 +414,57 @@ class Player:
         *,
         by: Requester | None = None,
         error: Exception | None = None,
+        fade: float = 0.0,
     ) -> None:
         """End the current play, if any, for `reason` and prepare `item`; None goes idle.
 
-        After a pause the output must be resumed. If that fails, `item` waits in the queue
-        and a UserError is raised.
+        If `item` is ready it plays at once, fading over `fade` seconds. After a pause the
+        output must be resumed. If that fails, `item` waits in the queue and a UserError is
+        raised.
         """
-        ended, deck = self._play, self._mixer.current
+        ended, old = self._play, self._mixer.current
         resume = item is not None and self._state is State.PAUSED
+        load = self._claim_next(item)
+        ready = load is not None and load.deck is not None
         self._cancel_loader()
         self._settle_swap(True)
-        self._mixer.clear()
-        if deck is not None:
-            ended.heard += deck.heard
+        if ready:
+            self._mixer.load(load.deck, fade)
+        else:
+            self._mixer.clear()
+        if old is not None:
+            ended.heard += old.heard
+        if ended is not None and error is None:
+            if reason == "ended" or ended.heard >= PROVEN_SECONDS:
+                self._failures = 0
 
+        play = self._play = Play(item) if item is not None else None
         if item is None:
-            self._play = None
             self._state = State.IDLE
             if self._output_started:
                 self._stop_output(self._output)
         else:
-            self._play = _Play(item)
-            self._state = State.PREPARING
-            self._start_loader(0.0)
+            self._autoplay.note_current(item)
+            if ready:
+                play.filter, play.started = load.filter, True
+                self._state = State.PLAYING
+            else:
+                self._state = State.PREPARING
+                if load is not None:
+                    self._loader = load
+                else:
+                    self._start_loader(0.0)
 
         if ended is not None:
             if error is not None:
-                self._announce_failure(ended.item, error)
-            self._announce_end(ended, reason, by)
-        if item is not None:
-            text = f"⏳ Şarkı hazırlanıyor: {item.track.title}"
-            self._emit("track_preparing", text, item, track=item.track)
-        self._changed()
+                self._announce.failed(ended, error)
+            self._announce.ended(ended, reason, by)
+        if play is not None and play is self._play:  # else a subscriber went on already
+            if ready:
+                self._announce.started(item)
+            else:
+                self._announce.preparing(item)
+        self._announce.changed()
         if resume and self._output_started:  # else a subscriber stopped it
             self._operate(self._output.resume)
 
@@ -416,55 +478,181 @@ class Player:
     def _deck_ended(self, deck: Deck) -> None:
         if deck is not self._mixer.current:
             return  # it was replaced in the meantime
+        duration = self._play.item.track.duration
         try:
-            self._advance("ended")
+            if duration is not None and duration - deck.position > EARLY_END:
+                text = f"the audio ended at {deck.position:.0f} of {duration} s"
+                tail = deck.error_tail
+                self._cut_off(DeckError(f"{text}: {tail}" if tail else text))
+            else:
+                self._advance("ended")
         except UserError:
             pass  # voice_lost was sent
+
+    # --- The next song in advance ---
+
+    def _prepare_transition(self) -> None:
+        """Near the end of a song: get the next one ready, then fade over to it."""
+        current, remaining = self._play.item, self._remaining
+        if remaining > self.crossfade + ADDRESS_LEAD:
+            return
+        item = self.queue.upcoming(current)
+        if item is None:
+            item = self._pick_autoplay()
+            if item is not None:  # the next tick prepares it
+                self.queue.add([item])
+                self._announce.changed()
+            return
+
+        load = self._next
+        if load is None:
+            load = self._next = Load(item, wants_deck=False)
+            if not usable(item.stream):
+                self._begin(load)
+        if load.failed:
+            return
+        if remaining <= self.crossfade + DECK_LEAD and not load.wants_deck:
+            load.wants_deck = True
+            if not load.running:
+                self._begin(load)
+        if load.deck is not None and 0 < remaining <= self.crossfade:
+            lengths = (current.track.duration, item.track.duration)
+            if all(length is None or length >= MIN_CROSSFADE_SONG for length in lengths):
+                self._advance("ended", fade=remaining)
+
+    @property
+    def _remaining(self) -> float:
+        """Seconds until the current song is over, at the speed of its filter."""
+        duration = self._play.item.track.duration
+        if duration is None:
+            return math.inf
+        return (duration - self.position) / self._play.speed
+
+    def _discard_stale_next(self) -> None:
+        load = self._next
+        if load is None:
+            return
+        latest = self.crossfade + DECK_LEAD + DECK_SLACK
+        too_early = load.wants_deck and not load.failed and self._remaining > latest
+        changed = load.item is not self.queue.upcoming(self._play.item)
+        if changed or too_early or not self._fits(load):
+            self._next = None
+            self._discard(load)
+
+    def _claim_next(self, item: QueueItem | None) -> Load | None:
+        """The work already done or going on for `item`. Any other is dropped."""
+        load, self._next = self._next, None
+        if load is None:
+            return None
+        if load.item is item and self._fits(load) and (load.deck is not None or load.running):
+            return load
+        self._discard(load)
+        return None
+
+    def _fits(self, load: Load) -> bool:
+        """Would its deck sound as the settings say?"""
+        return not load.opened or (load.filter, load.normalize) == (self.filter, self.normalize)
+
+    # --- Autoplay ---
+
+    def _pick_autoplay(self) -> QueueItem | None:
+        """A song to go on with. If none is at hand, a search starts."""
+        if not self.autoplay or self._output is None:
+            return None
+        item = self._take_autoplay()
+        if item is None:
+            self._autoplay.search()
+        return item
+
+    def _take_autoplay(self) -> QueueItem | None:
+        return self._autoplay.take({item.track.key for item in self.queue.items})
+
+    def _drop_autoplay_items(self) -> None:
+        self.queue.items = [item for item in self.queue.items if not item.autoplay]
+
+    def _autoplay_searched(self, error: Exception | None) -> None:
+        if error is not None and not isinstance(error, YouTubeError):
+            logger.error("the autoplay search failed unexpectedly", exc_info=error)
+        if self.queue.upcoming(self.current) is not None:
+            return  # there is a song now, for example because of another loop mode
+        item = self._take_autoplay()
+        if item is None:
+            self._autoplay.give_up()
+            self._announce.autoplay_failed(error)
+            return
+        self.queue.add([item])
+        if self._state is State.IDLE:
+            self._start_next()
+        else:
+            self._announce.changed()
 
     # --- Loading audio ---
 
     def _start_loader(self, start: float) -> None:
+        """Load the current song from `start`, instead of any load going on for it."""
         self._cancel_loader()
-        self._loader = asyncio.get_running_loop().create_task(self._load(self._play, start))
+        self._loader = Load(self._play.item, start)
+        self._begin(self._loader)
+
+    def _begin(self, load: Load) -> None:
+        load.task = asyncio.get_running_loop().create_task(self._load(load))
 
     def _cancel_loader(self) -> None:
-        if self._loader is not None:
-            if self._loader is not asyncio.current_task():  # it can end up here itself
-                self._loader.cancel()
-            self._loader = None
+        load, self._loader = self._loader, None
+        if load is not None:
+            self._discard(load)
 
-    async def _load(self, play: _Play, start: float) -> None:
-        """Open a deck for `play` and hand it to the mixer once it has audio."""
-        this = asyncio.current_task()
-        filter = self.filter
-        deck = None
+    @staticmethod
+    def _discard(load: Load) -> None:
+        """For a load that is neither `_loader` nor `_next` any more."""
+        if load.running and load.task is not asyncio.current_task():  # it can end up here itself
+            load.task.cancel()
+        if load.deck is not None:
+            load.deck.close()
+
+    def _wanted(self, load: Load) -> bool:
+        return load is self._loader or load is self._next
+
+    async def _load(self, load: Load) -> None:
+        """Get the address of `load.item` and open a deck that has audio.
+
+        A load in advance can become the loader whenever this waits.
+        """
+        item, deck = load.item, None
         try:
-            stream = await self._get_stream(play.item)
-            if self._loader is not this:
+            stream = item.stream
+            if not usable(stream):
+                priority = Priority.NOW if load is self._loader else Priority.PREFETCH
+                stream = await self._resolver.resolve(item.track, priority, item.id)
+            if not self._wanted(load):
                 return
-            self._store_stream(play.item, stream)
-            if self._loader is not this:  # a subscriber stopped or skipped the song
+            self._store_stream(item, stream)
+            if not self._wanted(load):  # a subscriber stopped or skipped the song
                 return
-            deck = self._make_deck(stream, start=start, filter=filter, normalize=self.normalize)
+            if load is self._next and not load.wants_deck:
+                return
+            load.opened, load.filter, load.normalize = True, self.filter, self.normalize
+            deck = self._make_deck(
+                stream, start=load.start, filter=load.filter, normalize=load.normalize
+            )
             await deck.prime()
-            if self._loader is this:
-                self._take_over(play, deck, filter)
+            if load is self._loader:
+                self._take_over(load, deck)
                 deck = None  # the mixer's now
+            elif load is self._next:
+                load.deck, deck = deck, None
         except Exception as error:
-            if self._loader is this:
+            if self._wanted(load) and not isinstance(error, (YouTubeError, DeckError)):
+                logger.error("loading a song failed unexpectedly", exc_info=error)
+            if load is self._loader:
                 self._loader = None
-                self._load_failed(play, error)
+                self._load_failed(error)
+            elif load is self._next:
+                load.failed = True
+                logger.warning("could not prepare the next song: %s", redact(str(error)))
         finally:
             if deck is not None:
                 deck.close()
-
-    async def _get_stream(self, item: QueueItem) -> Stream:
-        stream = item.stream
-        if stream is not None and (
-            stream.expires_at is None or stream.expires_at - time.time() > STREAM_MARGIN
-        ):
-            return stream
-        return await self._resolver.resolve(item.track, Priority.NOW, item.id)
 
     def _store_stream(self, item: QueueItem, stream: Stream) -> None:
         if stream is item.stream:
@@ -472,35 +660,75 @@ class Player:
         item.stream = stream
         if item.track != stream.track:
             item.track = stream.track
-            self._changed()
+            self._announce.changed()
 
-    def _take_over(self, play: _Play, deck: Deck, filter: str | None) -> None:
+    def _take_over(self, load: Load, deck: Deck) -> None:
         """`deck` has audio: let it be heard."""
-        if not self._output_started:
-            self._start_output()  # if it raises, `play` is over and nobody is told again
-        old = self._mixer.current
+        play, old = self._play, self._mixer.current
         self._mixer.load(deck)
         if old is not None:
             play.heard += old.heard
-        play.filter = filter
+        play.filter = load.filter
         self._loader = None
+        self._start_output()  # if it raises, `play` is over and nobody is told again
+        swapped = self._swap is not None
         self._settle_swap(True)
         if self._state is State.PREPARING:
             self._state = State.PLAYING
-            track = play.item.track
-            self._emit("track_started", f"🎵 Şimdi çalıyor: {track.title}", play.item, track=track)
-        self._changed()
+            if not play.started:
+                play.started = True
+                self._announce.started(play.item)
+            elif not swapped:
+                self._announce.resumed(play.item, load.start)
+        self._announce.changed()
 
-    def _load_failed(self, play: _Play, error: Exception) -> None:
-        if not isinstance(error, (YouTubeError, DeckError)):
-            logger.error("loading a song failed unexpectedly", exc_info=error)
-        if self._swap is None:
-            self._advance("failed", error=error)
+    # --- When audio fails ---
+
+    def _load_failed(self, error: Exception) -> None:
+        play = self._play
+        if self._swap is not None:
+            logger.warning("could not reload the playing song: %s", redact(str(error)))
+            self.filter = play.filter
+            self._settle_swap(False)
+            if self._mixer.current is None:  # it was cut off in the meantime
+                self._recover(error)
+            else:
+                self._announce.changed()
             return
-        logger.warning("could not reload the playing song: %s", redact(str(error)))
-        self.filter = play.filter
-        self._settle_swap(False)
-        self._changed()
+        gone = isinstance(error, YouTubeError) and error.kind == "unavailable"
+        if play.started or play.retried or gone:
+            self._fail(error)
+            return
+        play.retried = True
+        play.item.stream = None
+        self._start_loader(play.position)
+        self._announce.retry(play.item, error)
+
+    def _cut_off(self, error: DeckError) -> None:
+        """The song broke off in the middle, or no audio comes any more."""
+        logger.warning("a song was cut off: %s", error)
+        if self._state is State.PAUSED:  # its last frame was read just before the pause
+            self._unpause()
+        play, deck = self._play, self._mixer.current
+        self._mixer.clear()
+        play.heard += deck.heard
+        play.position = deck.position
+        self._state = State.PREPARING
+        if self._swap is None:
+            self._recover(error)
+        else:
+            self._announce.changed()  # the deck that is loading already will do
+
+    def _recover(self, error: Exception) -> None:
+        """Load a song that was cut off again, from where it was, unless that was just done."""
+        play = self._play
+        if play.resumed_at is not None and play.heard - play.resumed_at < PROVEN_SECONDS:
+            self._fail(error)
+            return
+        play.resumed_at = play.heard
+        play.item.stream = None
+        self._start_loader(play.position if play.item.track.duration is not None else 0.0)
+        self._announce.changed()
 
     # --- Another deck for the same song ---
 
@@ -509,10 +737,18 @@ class Player:
         """Where the song will be once a pending seek is done."""
         return self._swap.start if self._swap else self.position
 
+    def _reload(self, start: float) -> None:
+        """Play the current song from `start` on, with the filter as it is set now."""
+        if self._mixer.current is None and self._swap is None:
+            self._play.position = start
+            self._start_loader(start)
+        else:
+            self._start_swap(start)
+
     def _start_swap(self, start: float) -> None:
         """Load the playing song again at `start`; until that is ready the old deck plays."""
         if self._swap is None:
-            self._swap = _Swap(start)
+            self._swap = Swap(start)
         else:
             self._swap.start = start  # who waits for the earlier one now waits for this one
         self._start_loader(start)
@@ -525,42 +761,6 @@ class Player:
         if self._swap is not None:
             self._swap.done.set_result(ok)
             self._swap = None
-
-    # --- Events ---
-
-    def _emit(
-        self, kind: str, message: str, item: QueueItem, *, level: str = "info", **data
-    ) -> None:
-        self._bus.emit(kind, message, level=level, guild_id=self.guild_id, op=item.id, **data)
-
-    def _changed(self) -> None:
-        self._bus.emit(
-            "player_changed", "🔄 Çalar güncellendi.", level="debug", guild_id=self.guild_id
-        )
-
-    def _announce_failure(self, item: QueueItem, error: Exception) -> None:
-        if isinstance(error, YouTubeError):
-            reason = TEXTS.get(error.kind, TEXTS["other"])
-        else:
-            reason = _NO_AUDIO if isinstance(error, DeckError) else _UNEXPECTED
-        details = redact(str(error))
-        self._emit("track_failed", reason, item, level="warning", track=item.track, error=details)
-
-    def _announce_end(self, play: _Play, reason: str, by: Requester | None) -> None:
-        item = play.item
-        self._emit(
-            "play_ended",
-            _END_TEXTS[reason].format(item.track.title),
-            item,
-            track=item.track,
-            requester_id=item.requester.id,
-            requester_name=item.requester.name,
-            autoplay=item.autoplay,
-            by_id=by.id if by else None,
-            by_name=by.name if by else None,
-            listened=round(play.heard, 2),
-            reason=reason,
-        )
 
 
 def _format_time(seconds: float) -> str:

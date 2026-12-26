@@ -82,6 +82,7 @@ class FakeDeck:
         self.heard = 0.0
         self.closed = False
         self.ended = False
+        self.error_tail = ""
         self._outcome = outcome
 
     @property
@@ -117,11 +118,16 @@ class FakeDeck:
 
 
 class FakeResolver:
-    """`results[key]` is a Stream, an exception, or a Future that gives one of them."""
+    """`results[key]` is a Stream, an exception, or a Future that gives one of them.
+
+    `radios[video_id]` is the same for related(), with a list of tracks.
+    """
 
     def __init__(self):
         self.results = {}
         self.calls = []
+        self.radios = {}
+        self.searches = []
 
     async def resolve(self, track, priority, op):
         self.calls.append((track.key, priority, op))
@@ -133,7 +139,13 @@ class FakeResolver:
         return result or stream_of(track)
 
     async def related(self, video_id, limit):
-        return []
+        self.searches.append((video_id, limit))
+        result = self.radios.get(video_id, [])
+        if isinstance(result, asyncio.Future):
+            result = await result
+        if isinstance(result, Exception):
+            raise result
+        return list(result)
 
 
 class Rig:
@@ -183,6 +195,32 @@ class Rig:
         self.deck.finish(at)
         self.output.pump()
         await settle()
+
+    async def tick(self, seconds=0.5):
+        self.clock += seconds
+        self.player.tick()
+        await settle()
+
+    async def listen(self, seconds):
+        """Hear the current song for a while; the player looks at the end of it."""
+        self.deck.play(seconds)
+        self.output.pump()
+        await self.tick(seconds)
+
+    async def reach(self, remaining):
+        """Hear the current song until so many seconds are left."""
+        deck = self.deck
+        left = (self.player.current.track.duration - deck.position) / deck.speed
+        await self.listen(left - remaining)
+
+    @property
+    def title(self):
+        current = self.player.current
+        return current.track.title if current else None
+
+    @property
+    def queued(self):
+        return [item.track.title for item in self.player.queue.items]
 
     def of_kind(self, kind):
         return [event for event in self.events if event.kind == kind]
