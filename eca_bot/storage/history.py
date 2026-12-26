@@ -6,26 +6,31 @@ from eca_bot.core.texts import fold
 from eca_bot.model import Track
 from eca_bot.storage.db import Database
 
-# `resumed` counts the plays that were cut off by leaving or a restart and then went on: with the
-# play that follows them they are one. What failed before anything was heard was not played.
+# What failed before anything was heard was not played.
+HEARD = "NOT (reason = 'failed' AND listened <= 0)"
+
+# Whether a row of `plays` was cut off by leaving or a restart and then went on: with the play
+# that follows it, it is one. Needs :guild_id. In the inner query HEARD is about `later`.
+WENT_ON = f"""(reason = 'stopped' AND track_key IS (
+    SELECT later.track_key FROM plays AS later
+    WHERE later.guild_id = :guild_id
+        AND (later.ended_at, later.id) > (plays.ended_at, plays.id)
+        AND {HEARD}
+    ORDER BY later.ended_at, later.id LIMIT 1
+))"""
+
 # The songs of the page are found before anything else is read, so that 100,000 plays take no
 # longer than about 0.1 s.
-_PAGE = """
+_PAGE = f"""
 WITH resumed AS (
     SELECT track_key, count(*) AS times FROM plays
-    WHERE guild_id = :guild_id AND reason = 'stopped' AND track_key IS (
-        SELECT later.track_key FROM plays AS later
-        WHERE later.guild_id = :guild_id
-            AND (later.ended_at, later.id) > (plays.ended_at, plays.id)
-            AND NOT (later.reason = 'failed' AND later.listened <= 0)
-        ORDER BY later.ended_at, later.id LIMIT 1
-    )
+    WHERE guild_id = :guild_id AND {WENT_ON}
     GROUP BY track_key
 ),
 songs AS (
     -- The name is that of the latest play: SQLite takes it from the row with the max().
     SELECT track_key, requester_name, max(ended_at) AS ended_at, count(*) AS times FROM plays
-    WHERE guild_id = :guild_id AND NOT (reason = 'failed' AND listened <= 0)
+    WHERE guild_id = :guild_id AND {HEARD}
     GROUP BY track_key
 ),
 found AS (

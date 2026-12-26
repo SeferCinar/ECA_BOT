@@ -1,31 +1,49 @@
-"""What the bot remembers of the music: /history."""
+"""What the bot remembers of the music: /history and /stats."""
 
 from functools import partial
+from time import time
 
 import disnake
 from disnake.ext import commands as ext
 
 from eca_bot.core.commands import Commands
 from eca_bot.core.errors import UserError
+from eca_bot.core.settings import Settings
 from eca_bot.discord_ui.card_manager import CardManager
 from eca_bot.discord_ui.channels import ensure_voice
 from eca_bot.discord_ui.notices import Notices
-from eca_bot.discord_ui.pages import PAGE, added_text, history_embed
+from eca_bot.discord_ui.pages import PAGE, added_text, history_embed, stats_embed
 from eca_bot.discord_ui.pickers import TracksPage, TracksView
 from eca_bot.discord_ui.replies import NO_MENTIONS, actor_of, answer, report_error
 from eca_bot.discord_ui.text import safe
 from eca_bot.model import Track
 from eca_bot.storage.history import History
+from eca_bot.storage.stats import Stats
+
+# How many days, and the title.
+_PERIODS = {
+    "week": (7, "📊 Son 7 gün"),
+    "month": (30, "📊 Son 30 gün"),
+    "all": (None, "📊 Tüm zamanlar"),
+}
 
 
 class LibraryCog(
     ext.Cog, slash_command_attrs={"contexts": disnake.InteractionContextTypes(guild=True)}
 ):
     def __init__(
-        self, commands: Commands, history: History, cards: CardManager, notices: Notices
+        self,
+        commands: Commands,
+        settings: Settings,
+        history: History,
+        stats: Stats,
+        cards: CardManager,
+        notices: Notices,
     ) -> None:
         self._commands = commands
+        self._settings = settings
         self._history = history
+        self._stats = stats
         self._cards = cards
         self._notices = notices
 
@@ -78,3 +96,23 @@ class LibraryCog(
             self._cards.use(inter.guild_id, inter.channel)
         added = await self._commands.add_track(inter.guild_id, track, actor)
         await inter.followup.send(added_text(added), allowed_mentions=NO_MENTIONS)
+
+    @ext.slash_command(
+        description="Dinleme istatistikleri: en çok çalınanlar, en çok şarkı açanlar…"
+    )
+    async def stats(
+        self,
+        inter: disnake.ApplicationCommandInteraction,
+        period: str = ext.Param(
+            default="week",
+            choices={"son 7 gün": "week", "son 30 gün": "month", "tüm zamanlar": "all"},
+            description="Dönem (varsayılan: son 7 gün)",
+        ),
+    ):
+        await inter.response.defer()
+        days, title = _PERIODS[period]
+        now = time()
+        since = 0 if days is None else now - days * 86400
+        timezone = self._settings.get(inter.guild_id, "timezone")
+        summary = await self._stats.summary(inter.guild_id, since, now, timezone)
+        await answer(inter, embed=stats_embed(summary, title))

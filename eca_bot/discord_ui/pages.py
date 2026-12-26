@@ -1,5 +1,6 @@
 """What replies show: embeds and texts, all within the limits of Discord."""
 
+import re
 from collections.abc import Callable, Iterable
 from typing import Any
 
@@ -10,11 +11,12 @@ from eca_bot.core.commands import Added
 from eca_bot.core.events import Event
 from eca_bot.core.settings import SETTINGS
 from eca_bot.core.texts import format_time
-from eca_bot.discord_ui.text import plain_title, safe, title_of
+from eca_bot.discord_ui.text import plain_title, public_address, safe, title_of
 from eca_bot.model import Track
 from eca_bot.player.audio import FILTERS
 from eca_bot.player.player import Player
 from eca_bot.storage.history import Heard
+from eca_bot.storage.stats import Summary
 
 RESULTS = 5
 PAGE = 10
@@ -22,6 +24,9 @@ PAGE = 10
 _LEVEL_SIGNS = {"debug": "⚪", "info": "🟢", "warning": "🟡", "error": "🔴"}
 _LOOP_NAMES = {"off": "kapalı", "song": "şarkı", "queue": "kuyruk"}
 _LAST_CHANNEL = "son komutun yazıldığı kanal"
+_MEDALS = ("🥇", "🥈", "🥉", "4.", "5.")
+# An address that can stand in a markdown link, and is short enough for five of them in a field.
+_LINKABLE = re.compile(r"(?=.{1,100}$)https?://[^\s()<>]+")
 
 
 def added_text(added: Added) -> str:
@@ -94,6 +99,70 @@ def history_embed(songs: list[Heard], query: str, number: int, pages: int) -> di
     )
     embed.set_footer(text=f"Sayfa {number + 1}/{pages} · Menüden seçilen şarkı kuyruğa eklenir")
     return embed
+
+
+def stats_embed(summary: Summary, title: str) -> disnake.Embed:
+    if not summary.plays:
+        return disnake.Embed(
+            title=title,
+            description="Bu dönemde hiç şarkı çalınmadı. 🤫",
+            color=disnake.Color.dark_grey(),
+        )
+    embed = disnake.Embed(
+        title=title,
+        description=(
+            f"🎵 **{summary.plays}** şarkı · 🎧 **{_listened(summary.listened)}** dinleme"
+        ),
+        color=disnake.Color.blurple(),
+    )
+    extras = []
+    if summary.busiest_hour is not None:
+        extras.append(f"⏰ En yoğun saat: **{summary.busiest_hour:02}:00**")
+    if summary.autoplay:
+        extras.append(f"📻 Autoplay **{summary.autoplay}** şarkı seçti")
+    for name, lines in (
+        (
+            "🔥 En çok çalınanlar",
+            _ranking(f"{_linked_title(track)} — {count}×" for track, count in summary.songs),
+        ),
+        (
+            "🎤 En çok çalınan sanatçılar",
+            _ranking(f"{safe(artist, 80)} — {count} şarkı" for artist, count in summary.artists),
+        ),
+        (
+            "🙋 En çok şarkı açanlar",
+            _ranking(
+                f"{safe(person, 40) or 'Bilinmiyor'} — {count} şarkı"
+                for _, person, count in summary.requesters
+            ),
+        ),
+        (
+            "⏭️ En çok geçilenler",
+            [f"• {title_of(track, 80, 150)} — {count} kez" for track, count in summary.skipped],
+        ),
+        ("✨ Ayrıca", extras),
+    ):
+        if lines:
+            embed.add_field(name, "\n".join(lines), inline=False)
+    return embed
+
+
+def _ranking(lines: Iterable[str]) -> list[str]:
+    return [f"{medal} {line}" for medal, line in zip(_MEDALS, lines, strict=False)]
+
+
+def _linked_title(track: Track) -> str:
+    address, clickable = public_address(track.url)
+    # Discord does not make a link of a text that has an address in it.
+    if clickable and _LINKABLE.fullmatch(address) and "://" not in track.title:
+        return f"[{plain_title(track, 80)}]({address})"
+    return title_of(track, 80, 150)
+
+
+def _listened(seconds: float) -> str:
+    """3725 -> "1 sa 2 dk"."""
+    hours, minutes = divmod(int(seconds) // 60, 60)
+    return f"{hours} sa {minutes} dk" if hours else f"{minutes} dk"
 
 
 def _line(track: Track, requester_name: str) -> str:

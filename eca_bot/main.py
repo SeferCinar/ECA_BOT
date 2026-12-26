@@ -40,6 +40,7 @@ from eca_bot.storage.meta import Meta
 from eca_bot.storage.queues import QueueStore
 from eca_bot.storage.recorder import Recorder
 from eca_bot.storage.settings import SettingsStore
+from eca_bot.storage.stats import Stats
 from eca_bot.web.health import serve_health
 from eca_bot.youtube.client import YouTube
 from eca_bot.youtube.health import Health
@@ -174,7 +175,14 @@ class App:
         self.presence.start()
         self.bot.add_cog(SettingsCog(self.commands, settings, self.health))
         self.bot.add_cog(
-            LibraryCog(self.commands, History(self.database), self.cog.cards, self.cog.notices)
+            LibraryCog(
+                self.commands,
+                settings,
+                History(self.database),
+                Stats(self.database),
+                self.cog.cards,
+                self.cog.notices,
+            )
         )
         self.web = await serve_health(lambda: self.ready, config.port)
         self._connecting = True
