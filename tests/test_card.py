@@ -208,15 +208,30 @@ async def test_button_needs_the_same_voice_channel(rig):
 async def test_failed_reason_on_card(carded):
     rig = carded
     rig.youtube.results["yt:B"] = YouTubeError("unavailable", "gone")
-    held = asyncio.get_running_loop().create_future()
-    rig.youtube.results["yt:C"] = held
+    rig.player.add([song("D")])
     rig.player.skip(Requester(1, "Ali"))
     await quiet(rig)
     reason = rig.of_kind("track_failed")[0].message
+    assert shown(rig).title == "C"  # it started at once, and the reason is still there
     assert fields(shown(rig))["Son hata"] == f"**B**: {reason}"
-    held.set_result(None)
+    rig.player.skip(Requester(1, "Ali"))
     await quiet(rig)
-    assert shown(rig).title == "C" and "Son hata" not in fields(shown(rig))
+    assert shown(rig).title == "D" and "Son hata" not in fields(shown(rig))
+
+
+async def test_failure_goes_away_when_the_same_song_works(carded):
+    rig, a = carded, carded.player.current
+
+    async def shows_failure(kind):
+        rig.bus.emit(kind, "olmadı", guild_id=GUILD, op=a.id, track=a.track)
+        rig.player.set_volume(rig.player.volume)
+        await quiet(rig)
+        return "Son hata" in fields(shown(rig))
+
+    assert await shows_failure("track_failed")
+    assert await shows_failure("play_ended")  # of the play that failed
+    assert await shows_failure("track_started")
+    assert not await shows_failure("play_ended")
 
 
 async def test_edits_are_coalesced(carded):

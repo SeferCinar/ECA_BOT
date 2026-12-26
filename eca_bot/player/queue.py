@@ -32,6 +32,17 @@ class Queue:
     def add_front(self, item: QueueItem) -> None:
         self.items.insert(0, item)
 
+    def put_back(self, items: list[QueueItem]) -> None:
+        """Items that were current go to the front, in this order. Autoplay songs among them
+        are dropped if a user has a song there or waiting."""
+        if self.has_user_songs or not all(item.autoplay for item in items):
+            items = [item for item in items if not item.autoplay]
+        self.items[:0] = items
+
+    @property
+    def has_user_songs(self) -> bool:
+        return not all(item.autoplay for item in self.items)
+
     def remove(self, item_id: str) -> QueueItem | None:
         for index, item in enumerate(self.items):
             if item.id == item_id:

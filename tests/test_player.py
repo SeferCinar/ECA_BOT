@@ -783,6 +783,30 @@ async def test_attach_replaces_the_output_without_losing_the_song(rig, state):
     assert len(rig.open_decks) == (0 if state is State.IDLE else 1)
 
 
+async def test_attach_does_not_start_autoplay_songs_by_itself(rig):
+    """Whoever brings the bot back with /play wants to hear their own song."""
+    a, b = song("A", autoplay=True), song("B")
+    await rig.play(a)
+    await rig.player.detach()
+    rig.output = FakeOutput()
+    await rig.player.attach(rig.output)
+    await settle()
+    assert rig.player.state is State.IDLE and rig.player.queue.items == [a]
+    rig.player.add([b])
+    await settle()
+    assert rig.player.current is b and rig.player.queue.items == []
+
+
+async def test_interrupted_autoplay_song_gives_way_to_songs_of_users(rig):
+    a, b = song("A", autoplay=True), song("B")
+    await rig.play(a)
+    rig.player.add([b])
+    await rig.player.detach()
+    assert rig.player.queue.items == [b] and rig.ends == [("A", "stopped")]
+    await rig.player.attach(FakeOutput())
+    assert rig.player.current is b
+
+
 # --- Broken outputs ---
 
 
@@ -969,7 +993,9 @@ async def random_run(seed, steps):
     known = {}  # item id -> item, for everything that was added or played
     expected = set()
     clearing = going_back = halted = False
-    counts = {"plays": 0, "open": 0, "fades": 0}
+    counts = {"plays": 0, "open": 0, "fades": 0, "put back": 0, "kept idle": 0, "repeats": 0}
+    failures = []  # [item, is it worth another try] of every play that failed
+    broken_search = None  # the seed and the time, in plays, of a search that raised
     wrong = []  # the bus swallows what a subscriber raises
     outputs = []
 
@@ -995,7 +1021,16 @@ async def random_run(seed, steps):
         return stream_of(track, rng.choice([None, 0]))
 
     async def related(video_id, limit):
-        await answer(YouTubeError("network", "x"))
+        nonlocal broken_search
+        now = (video_id, len(rig.of_kind("play_ended")))
+        if now == broken_search:
+            wrong.append("searched again before the song was over")
+        counts["repeats"] += broken_search is not None and broken_search[0] == video_id
+        try:
+            await answer(YouTubeError("network", "x"))
+        except YouTubeError:
+            broken_search = now
+            raise
         found = [song(f"r{rng.randrange(400)}", rng.choice([200, 200, 20])) for _ in range(3)]
         return [item.track for item in found]
 
@@ -1024,11 +1059,18 @@ async def random_run(seed, steps):
         if duration is None:
             return deck.ended
         longest_fade = 12 * 1.25
-        if deck.ended and any(  # its reload may have found that nothing is left
-            other.key == deck.key and other.start == deck.position for other in rig.decks
+        # Another deck may have found that nothing is left: it began there, or was over there too.
+        others = [d for d in rig.decks if d is not deck and d.key == deck.key]
+        if deck.ended and any(
+            deck.position in (other.start, other.ended and other.position) for other in others
         ):
             return True
         return duration - deck.position <= (10 if deck.ended else longest_fade)
+
+    def forget_failures(*items):
+        for failure in failures:
+            if not items or failure[0] in items:
+                failure[1] = False
 
     def follow(event):
         nonlocal halted
@@ -1037,6 +1079,7 @@ async def random_run(seed, steps):
             counts["open"] += 1
             halted = False
             item = known.setdefault(event.op, player.current)
+            forget_failures(item)  # this is its other try
             if not item.autoplay and item not in expected and not going_back:
                 wrong.append("played an item that was gone")
             expected.add(item)
@@ -1045,6 +1088,18 @@ async def random_run(seed, steps):
             ends = [e.data["reason"] for e in rig.of_kind("play_ended")]
             if [r for r in ends if r in ("ended", "failed")][-3:] != ["failed"] * 3:
                 wrong.append("halted without three failures")
+            back = [item for item, worth_it in failures[-3:] if worth_it]
+            if not all(item.autoplay for item in back + player.queue.items):
+                back = [item for item in back if not item.autoplay]
+            if player.queue.items[: len(back)] != back:
+                wrong.append("a halt lost songs, or mixed them up")
+            counts["put back"] += len(back)
+            expected.update(back)
+        elif event.kind == "autoplay_failed":
+            if player._state is not State.IDLE:
+                wrong.append("told that autoplay failed while there is music")
+        elif event.kind == "track_failed":
+            failures.append([known[event.op], event.message != TEXTS["unavailable"]])
         elif event.kind == "play_ended":
             counts["open"] -= 1
             item = known[event.op]
@@ -1062,6 +1117,9 @@ async def random_run(seed, steps):
             )
             if not stays:
                 expected.discard(item)
+            users_wait = not all(i.autoplay for i in player.queue.items)
+            if reason == "stopped" and item.autoplay and users_wait and item in player.queue.items:
+                wrong.append("an interrupted autoplay song is in the way")
 
     rig.bus.subscribe(follow)
 
@@ -1092,14 +1150,32 @@ async def random_run(seed, steps):
         finally:
             clearing = False
 
+    def clear():
+        """The current song stays."""
+        forget_failures()
+        player.clear()
+        expected.intersection_update({player.current})
+
+    def set_autoplay():
+        nonlocal broken_search
+        on = rng.random() < 0.8
+        player.set_autoplay(on)
+        if not on:  # that makes it forget
+            broken_search = None
+
     async def attach():
         if player._output is not None and rng.random() < 0.8:
             return
+        waiting, first = player.queue.items, player._output is None
+        only_autoplay = waiting and all(item.autoplay for item in waiting)
         rig.output = FakeOutput()
         rig.output.connected = rng.random() < 0.9
         rig.output.fails = lambda method: rng.random() < 0.04
         outputs.append(rig.output)
         await player.attach(rig.output)
+        if first and only_autoplay:
+            assert player.current is None, "autoplay started by itself"
+            counts["kept idle"] += 1
 
     def let_go():
         if pending:
@@ -1185,6 +1261,7 @@ async def random_run(seed, steps):
         (lambda: player.skip(VELI), 2),
         (previous, 2),
         (stop, 0.3),
+        (clear, 0.3),
         (player.pause, 1.5),
         (player.resume, 5),
         (lambda: player.set_loop(rng.choice(["off", "off", "song", "queue"])), 1),
@@ -1192,7 +1269,7 @@ async def random_run(seed, steps):
         (lambda: player.set_filter(rng.choice([None, "nightcore", "8d"])), 2),
         (normalize, 0.5),
         (lambda: player.set_crossfade(rng.choice([0, 6, 12])), 1),
-        (lambda: player.set_autoplay(rng.random() < 0.8), 1),
+        (set_autoplay, 1),
         (attach, 8),
         (player.detach, 0.2),
     ]
@@ -1246,7 +1323,9 @@ async def random_run(seed, steps):
             assert not rig.output.mixer or rig.output.paused == (state is State.PAUSED)
         if state is State.IDLE:
             assert player._next is None and rig.output.mixer is None
-            assert not attached or halted or player.queue.items == [], "queued but never plays"
+            # After a halt, and with autoplay songs alone, somebody has to ask for it.
+            users_wait = any(not item.autoplay for item in player.queue.items)
+            assert not attached or halted or not users_wait, "queued but never plays"
         if not attached:
             assert state is State.IDLE and not player._autoplay.searching
 
@@ -1283,11 +1362,12 @@ async def random_run(seed, steps):
     seen = {event.kind for event in rig.events}
     assert seen > {"voice_lost", "voice_reconnecting", "track_retry", "track_resumed"}
     assert seen > {"playback_halted", "autoplay_failed"}
-    assert counts["fades"] > 5
+    assert counts["fades"] > 5, "too few fades to say anything"
+    assert counts["put back"] > 0, "too few halts to say anything"
     assert any(item.autoplay for item in known.values())
-    return counts["plays"]
+    return counts
 
 
 @pytest.mark.parametrize("seed", range(4))
 async def test_random_calls_keep_everything_consistent(seed):
-    assert await random_run(seed, steps=5000) > 500
+    assert (await random_run(seed, steps=5000))["plays"] > 500

@@ -5,7 +5,7 @@ from eca_bot.player.audio import DeckError
 from eca_bot.player.records import Play
 from eca_bot.youtube.errors import TEXTS, YouTubeError
 
-VOICE_LOST = "🔌 Ses bağlantısı koptu, çalma durdu. Kuyruk duruyor."
+VOICE_LOST = "🔌 Ses bağlantısı koptu, çalma durdu. Kuyruk duruyor, `/join` yazınca devam ederim."
 _NO_AUDIO = "🔇 Şarkının sesi alınamadı."
 _CUT_OFF = "🔇 Şarkının sesi yarıda kesildi ve devam ettirilemedi."
 _UNEXPECTED = "❌ Şarkı beklenmeyen bir hata yüzünden çalınamadı."
@@ -86,7 +86,10 @@ class Announcer:
     # --- Playback as a whole ---
 
     def halted(self, failures: int) -> None:
-        text = f"🛑 Arka arkaya {failures} şarkı çalınamadı, çalma durdu. Kuyruk duruyor."
+        text = (
+            f"🛑 Arka arkaya {failures} şarkı çalınamadı, çalma durdu. "
+            "Kuyruk duruyor, `/resume` ile tekrar deneyebilirsin."
+        )
         self._emit("playback_halted", text, level="warning")
 
     def autoplay_failed(self, error: Exception | None) -> None:

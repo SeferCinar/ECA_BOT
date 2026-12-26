@@ -68,8 +68,12 @@ class CardManager:
             return
         if event.kind == "track_failed":
             card.failure = f"**{title_of(event.data['track'])}**: {event.message}"
-        elif event.kind == "track_started":
-            card.failure = None
+            card.failed_op = event.op
+        elif event.kind == "play_ended":
+            # Shown until the next play is over: that one often starts at once.
+            if event.op != card.failed_op:
+                card.failure = None
+            card.failed_op = None
         elif event.kind != "player_changed":  # follows every change, also these two
             return
         card.refresh()
@@ -81,6 +85,7 @@ class _Card:
     def __init__(self, player: Player, channel: disnake.abc.Messageable) -> None:
         self.channel = channel
         self.failure: str | None = None
+        self.failed_op: str | None = None  # of the play that failed, until its end is announced
         self._player = player
         self._message: disnake.Message | None = None
         self._shown: QueueItem | None = None  # None: the message says that playback is over

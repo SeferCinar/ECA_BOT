@@ -18,6 +18,25 @@ def make(*items, loop="off"):
     return queue
 
 
+def test_songs_put_back_come_first_in_their_order():
+    queue = make(C)
+    queue.put_back([A, B])
+    assert queue.items == [A, B, C]
+
+
+def test_autoplay_songs_are_not_put_back_among_those_of_users():
+    pick, other = item("P", autoplay=True), item("Q", autoplay=True)
+    queue = make(other)
+    queue.put_back([pick])
+    assert queue.items == [pick, other]
+    queue = make(A)
+    queue.put_back([pick])
+    assert queue.items == [A]
+    queue = make()
+    queue.put_back([pick, A, other])
+    assert queue.items == [A]
+
+
 def test_song_loop_repeats_only_when_ended():
     assert make(B, loop="song").advance(A, "ended") is A
     assert make(B, loop="song").advance(A, "skipped") is B

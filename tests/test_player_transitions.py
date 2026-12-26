@@ -483,7 +483,7 @@ async def test_halt_cancels_the_autoplay_search(radio):
     if not answer.done():
         answer.set_result(tracks("X"))
     await settle()
-    assert rig.player.state is State.IDLE and rig.queued == []
+    assert rig.player.state is State.IDLE and rig.queued == ["A"]
 
 
 async def test_search_ends_when_another_song_starts(radio):
@@ -501,16 +501,62 @@ async def test_search_ends_when_another_song_starts(radio):
 
 
 @pytest.mark.parametrize("result", [[], tracks("A"), YouTubeError("network", "x")])
-async def test_fruitless_search_is_reported_once(radio, result):
+async def test_fruitless_search_is_reported_when_the_music_stops(radio, result, caplog):
     rig = radio
     rig.resolver.radios["A"] = result
     await rig.play(song("A"))
     await rig.reach(50)
     await rig.reach(40)
+    assert len(rig.resolver.searches) == 1 and "autoplay" in caplog.text
+    assert rig.of_kind("autoplay_failed") == []  # there is still something to hear
     await rig.finish()
-    assert rig.player.state is State.IDLE and len(rig.resolver.searches) == 1
+    # Only after an error it is worth asking again.
+    searches = 2 if isinstance(result, Exception) else 1
+    assert rig.player.state is State.IDLE and len(rig.resolver.searches) == searches
     (failed,) = rig.of_kind("autoplay_failed")
     assert failed.level == "warning" and failed.data["error"]
+    assert rig.events.index(failed) > rig.events.index(rig.of_kind("play_ended")[0])
+
+
+@pytest.mark.parametrize("how", ["ended", "skipped", "failed"])
+async def test_search_that_failed_is_repeated_when_the_song_ends(radio, how):
+    rig = radio
+    found, rig.resolver.radios["A"] = rig.resolver.radios["A"], YouTubeError("network", "x")
+    await rig.play(song("A"))
+    for remaining in (50, 40, 30):
+        await rig.reach(remaining)
+    assert len(rig.resolver.searches) == 1
+    rig.resolver.radios["A"] = found
+    if how == "ended":
+        await rig.finish()
+    elif how == "skipped":
+        rig.player.skip(VELI)
+    else:
+        rig.outcomes = [DeckError("x")]
+        await rig.finish(at=175)
+    await settle()
+    assert rig.title == "X" and rig.player.state is State.PLAYING
+    assert rig.of_kind("autoplay_failed") == []
+
+
+async def test_no_report_of_a_fruitless_search_after_a_stop(radio):
+    rig = radio
+    rig.resolver.radios["A"] = []
+    await rig.play(song("A"))
+    await rig.reach(50)
+    rig.player.stop()
+    await settle()
+    assert rig.of_kind("autoplay_failed") == []
+
+
+async def test_halt_puts_autoplay_songs_back_too(radio):
+    rig = radio
+    for name in "XYZ":
+        rig.resolver.results[f"yt:{name}"] = YouTubeError("network", "x")
+    await rig.play(song("A"))
+    rig.player.skip(VELI)
+    await settle(60)
+    assert len(rig.of_kind("playback_halted")) == 1 and rig.queued == ["X", "Y", "Z"]
 
 
 async def test_no_search_without_a_youtube_song(radio):

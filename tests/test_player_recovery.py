@@ -335,13 +335,74 @@ async def test_three_failures_halt_and_keep_queue(rig):
     assert len(rig.of_kind("track_failed")) == 3
     (halted,) = rig.of_kind("playback_halted")
     assert (halted.level, halted.guild_id) == ("warning", 5)
-    assert rig.player.state is State.IDLE and rig.player.queue.items == songs[3:]
+    assert "/resume" in halted.message
+    assert rig.player.state is State.IDLE and rig.player.queue.items == songs
+    assert rig.ends == [("A", "failed"), ("B", "failed"), ("C", "failed")]
     await rig.tick()
     assert rig.resolver.searches == [] and rig.player.state is State.IDLE
 
     rig.player.resume()
     await settle()
-    assert rig.player.current is songs[3] and rig.player.state is State.PLAYING
+    assert rig.player.current is songs[0] and rig.player.state is State.PLAYING
+    assert rig.player.queue.items == songs[1:]
+
+
+async def test_halts_in_a_row_lose_nothing(rig):
+    songs = [song(name) for name in "ABCDE"]
+    answers(rig, *[NETWORK] * 18)
+    await rig.play(*songs)
+    for _ in range(2):
+        rig.player.resume()
+        await settle()
+    assert len(rig.of_kind("playback_halted")) == 3 and rig.player.queue.items == songs
+
+
+async def test_halt_drops_only_what_is_unavailable(rig):
+    a, b, c, d = songs = [song(name) for name in "ABCD"]
+    failing(rig, "B")
+    answers(rig, NETWORK, NETWORK, NETWORK, NETWORK)
+    await rig.play(*songs)
+    assert rig.ends == [("A", "failed"), ("B", "failed"), ("C", "failed")]
+    assert rig.player.queue.items == [a, c, d]
+
+
+async def test_failed_song_that_got_another_chance_does_not_come_back(rig):
+    x, c, d, e = songs = [song(name) for name in "XCDE"]
+    await rig.play(song("A"), *songs)
+    results = rig.resolver.results
+    results["yt:X"] = NETWORK
+    rig.player.skip(VELI)
+    await settle()
+    assert rig.player.current is c
+    results |= {"yt:X": None, "yt:C": NETWORK, "yt:D": NETWORK}
+    rig.player.queue.history.append(x)  # as after a round of the queue loop
+    assert rig.player.previous() is x
+    c.stream = None
+    await settle()
+    rig.player.skip(VELI)
+    await settle()
+    assert len(rig.of_kind("playback_halted")) == 1 and rig.player.queue.items == [c, d, e]
+
+
+async def test_cleared_queue_brings_no_failed_songs_back(rig):
+    a, b, c = songs = [song(name) for name in "ABC"]
+    answers(rig, NETWORK, NETWORK, NETWORK, NETWORK)
+    await rig.play(*songs, song("D"))
+    assert rig.player.current is c
+    rig.player.clear()
+    rig.outcomes = [DeckError("x")]
+    await rig.finish(at=5)
+    assert len(rig.of_kind("playback_halted")) == 1 and rig.player.queue.items == [c]
+
+
+async def test_unknown_length_that_ends_with_an_error_is_logged(rig, caplog):
+    await rig.play(song("live", duration=None), song("live2", duration=None))
+    rig.deck.error_tail = "Connection reset by peer"
+    await rig.finish(at=70, clean=False)
+    assert "Connection reset by peer" in caplog.text and rig.ends == [("live", "ended")]
+    caplog.clear()
+    await rig.finish(at=70)
+    assert caplog.text == ""
 
 
 def failing(rig, *names):

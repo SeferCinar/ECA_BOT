@@ -25,7 +25,8 @@ class Autoplay:
         self._played: deque[str] = deque(maxlen=REMEMBERED)
         self._pool: deque[Track] = deque()
         self._seed: QueueItem | None = None  # a YouTube song: the last one of a user or a pick
-        self._fruitless: QueueItem | None = None  # a seed that is not worth another search
+        self._fruitless: QueueItem | None = None  # a seed whose search gave nothing
+        self._worth_repeating = False  # that was because of an error
         self._search: asyncio.Task | None = None
 
     @property
@@ -59,14 +60,24 @@ class Autoplay:
                 return QueueItem(track, REQUESTER, autoplay=True)
         return None
 
-    def search(self) -> None:
-        """Look for more songs, unless that is going on or did not help for this seed."""
-        if self._search is None and self._seed is not None and self._seed is not self._fruitless:
+    @property
+    def gave_up(self) -> bool:
+        """The last search did not help, and none is going on."""
+        return self._search is None and self._seed is not None and self._seed is self._fruitless
+
+    def search(self, *, repeat: bool = False) -> None:
+        """Look for more songs, unless that is going on or did not help for this seed.
+
+        `repeat`: after an error, try that seed again.
+        """
+        if self._search is not None or self._seed is None:
+            return
+        if self._seed is not self._fruitless or (repeat and self._worth_repeating):
             self._search = asyncio.get_running_loop().create_task(self._find(self._seed))
 
-    def give_up(self) -> None:
-        """The search for this seed found nothing useful."""
-        self._fruitless = self._seed
+    def note_failure(self, error: Exception | None) -> None:
+        """The search for this seed found nothing useful, or broke with `error`."""
+        self._fruitless, self._worth_repeating = self._seed, error is not None
 
     def cancel(self) -> None:
         if self._search is not None:

@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 from eca_bot.model import QueueItem, Stream
 from eca_bot.player.audio import FILTERS, Deck
+from eca_bot.youtube.errors import YouTubeError
 
 STREAM_MARGIN = 600  # seconds a stored address must still be valid to be used
 
@@ -26,6 +27,29 @@ class Play:
     @property
     def speed(self) -> float:
         return FILTERS[self.filter][2] if self.filter else 1.0
+
+
+@dataclass(eq=False, slots=True)
+class Streak:
+    """Songs that failed one after the other."""
+
+    count: int = 0
+    songs: list[QueueItem] = field(default_factory=list)  # those worth another try
+
+    def add(self, item: QueueItem, error: Exception) -> None:
+        self.count += 1
+        if not is_gone(error):
+            item.stream = None  # that try starts with a fresh address
+            self.songs.append(item)
+
+    def reset(self) -> None:
+        self.count = 0
+        self.songs.clear()
+
+
+def is_gone(error: Exception) -> bool:
+    """Would another try be pointless?"""
+    return isinstance(error, YouTubeError) and error.kind == "unavailable"
 
 
 @dataclass(eq=False, slots=True)

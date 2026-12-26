@@ -251,6 +251,29 @@ async def test_leave_keeps_the_queue(playing):
     assert "Zaten" in (await rig.run("leave")).text
 
 
+async def test_play_after_a_leave_does_not_bring_autoplay_back(rig):
+    pick, waiting = (song(name, autoplay=True) for name in "PQ")
+    await rig.run("join")
+    rig.player.add([pick, waiting])
+    await settle()
+    await rig.run("leave")
+    await rig.run("play", query="x")
+    assert rig.title == "Bir" and rig.queued == []
+
+
+async def test_join_goes_on_with_autoplay_songs(rig):
+    pick = song("P", autoplay=True)
+    await rig.run("join")
+    rig.player.add([pick])
+    await settle()
+    await rig.run("leave")
+    inter = await rig.run("join")
+    assert "katıldım" in inter.text and rig.player.current is pick
+    decks = len(rig.decks)
+    await rig.run("join")
+    assert rig.player.current is pick and len(rig.decks) == decks
+
+
 OFFLINE = [ConnectionResetError("gateway is down"), "silent"]
 
 
@@ -630,11 +653,12 @@ async def test_notices_go_to_the_channel_of_the_last_command(playing, caplog):
     rig = playing
     rig.bus.emit("playback_halted", "🛑 durdu", guild_id=GUILD)
     rig.bus.emit("voice_lost", "🔌 koptu", guild_id=GUILD)
+    rig.bus.emit("autoplay_failed", "📻 yok", guild_id=GUILD)
     rig.bus.emit("voice_lost", "başka sunucu", guild_id=6)
     rig.text.request = lambda name: asyncio.sleep(0)  # two at once are fine here
     await settle()
     texts = [message.shown["content"] for message in rig.text.messages]
-    assert [text for text in texts if text] == ["🛑 durdu", "🔌 koptu"]
+    assert [text for text in texts if text] == ["🛑 durdu", "🔌 koptu", "📻 yok"]
 
     async def fail(*_, **__):
         raise forbidden()
@@ -700,5 +724,6 @@ async def test_lost_voice_from_the_player_is_posted(playing):
     rig = playing
     rig.guild.voice_client = None
     await rig.tick()
-    await until(lambda: any(m.shown["content"] for m in rig.text.messages))
+    await until(lambda: posted(rig.text))
+    assert "`/join`" in posted(rig.text)[0]
     assert rig.queued == ["A", "B", "C"]

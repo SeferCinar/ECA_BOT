@@ -14,7 +14,7 @@ from eca_bot.discord_ui.replies import DISCORD_ERRORS, NO_MENTIONS
 
 logger = logging.getLogger(__name__)
 
-KINDS = ("playback_halted", "voice_lost")
+KINDS = ("playback_halted", "voice_lost", "autoplay_failed")
 RETRY_SECONDS = 5.0
 RETRY_LIMIT = 300.0  # an older notice helps nobody
 _NETWORK_ERRORS = (OSError, aiohttp.ClientError)

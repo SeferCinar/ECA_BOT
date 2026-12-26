@@ -14,7 +14,7 @@ from eca_bot.player.autoplay import Autoplay
 from eca_bot.player.interfaces import Output, Resolver, State
 from eca_bot.player.mixer import Mixer
 from eca_bot.player.queue import Queue
-from eca_bot.player.records import Load, Play, Swap, usable
+from eca_bot.player.records import Load, Play, Streak, Swap, is_gone, usable
 from eca_bot.player.watch import Watch
 from eca_bot.youtube.errors import YouTubeError
 
@@ -82,7 +82,7 @@ class Player:
         self._swap: Swap | None = None
         self._output: Output | None = None
         self._output_started = False
-        self._failures = 0  # songs in a row that could not be played
+        self._failures = Streak()
         self._autoplay = Autoplay(resolver, self._autoplay_searched)
         self._closing: set[asyncio.Task] = set()  # outputs closed in the background
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -118,7 +118,10 @@ class Player:
         return self._output
 
     async def attach(self, output: Output) -> None:
-        """Play to `output` from now on, and start if songs are waiting."""
+        """Play to `output` from now on, and start if songs of users are waiting.
+
+        Autoplay songs alone wait for resume(): with add() they would only be in the way.
+        """
         self._loop = asyncio.get_running_loop()
         old, self._output = self._output, output
         replaced = old is not None and old is not output
@@ -131,8 +134,8 @@ class Player:
         except UserError:
             pass  # voice_lost was sent and the queue is kept
         else:
-            if self._state is State.IDLE and self.queue.items:
-                self._failures = 0
+            if self._state is State.IDLE and self.queue.has_user_songs:
+                self._failures.reset()
                 self._start_next()
             else:
                 self._announce.changed()
@@ -140,7 +143,7 @@ class Player:
             await self._close(old)
 
     async def detach(self) -> None:
-        """Let go of the output. The current song goes back to the front of the queue."""
+        """Let go of the output. The current song goes back to the queue, see put_back()."""
         output = self._drop_output()
         if output is not None:
             await self._close(output)
@@ -166,7 +169,7 @@ class Player:
         self._watch.reset()
         self._autoplay.cancel()
         if self._play is not None:
-            self.queue.add_front(self._play.item)
+            self.queue.put_back([self._play.item])
         self._switch(None, "stopped")
         return output
 
@@ -224,7 +227,7 @@ class Player:
         self._discard_stale_next()
         self._announce.added(items)
         if self._state is State.IDLE and self._output is not None and self.queue.items:
-            self._failures = 0
+            self._failures.reset()
             self._start_next()
         else:
             self._announce.changed()
@@ -237,6 +240,7 @@ class Player:
 
     def clear(self) -> int:
         """Empty the queue. The current song plays on."""
+        self._failures.songs.clear()
         count = self.queue.clear()
         if count:
             self._queue_changed()
@@ -279,7 +283,7 @@ class Player:
         if item is None:
             raise UserError("❌ Önceki şarkı yok!")
         if self._play is None:
-            self._failures = 0
+            self._failures.reset()
         self._switch(item, "back")
         return item
 
@@ -315,7 +319,7 @@ class Player:
         elif self._output is None:
             raise UserError(_NOT_CONNECTED)
         else:
-            self._failures = 0
+            self._failures.reset()
             self._start_next()
 
     def _unpause(self) -> None:
@@ -434,17 +438,22 @@ class Player:
     def _advance(self, reason: str, **options) -> None:
         item = self.queue.advance(self.current, reason)
         if item is None and reason != "stopped":
-            item = self._pick_autoplay()
+            item = self._pick_autoplay(repeat=True)
         self._switch(item, reason, **options)
+        if reason != "stopped" and self.autoplay and self._autoplay.gave_up:
+            if self._state is State.IDLE and self._output is not None:
+                self._announce.autoplay_failed(None)
 
     def _fail(self, error: Exception) -> None:
         """Give up on the current song, and on playing after too many in a row."""
-        proven = self._play.heard >= PROVEN_SECONDS
-        self._failures = 1 if proven else self._failures + 1
-        if self._failures < MAX_FAILURES:
+        if self._play.heard >= PROVEN_SECONDS:
+            self._failures.reset()
+        self._failures.add(self._play.item, error)
+        if self._failures.count < MAX_FAILURES:
             self._advance("failed", error=error)
             return
         self._autoplay.cancel()
+        self.queue.put_back(self._failures.songs)
         self._switch(None, "failed", error=error)
         self._announce.halted(MAX_FAILURES)
 
@@ -477,7 +486,7 @@ class Player:
             ended.heard += old.heard
         if ended is not None and error is None:
             if reason == "ended" or ended.heard >= PROVEN_SECONDS:
-                self._failures = 0
+                self._failures.reset()
 
         play = self._play = Play(item) if item is not None else None
         if item is None:
@@ -485,6 +494,8 @@ class Player:
             if self._output_started:
                 self._stop_output(self._output)
         else:
+            if item in self._failures.songs:  # somebody went back to it
+                self._failures.songs.remove(item)
             self._autoplay.note_current(item)
             if ready:
                 play.filter, play.started = load.filter, True
@@ -521,16 +532,18 @@ class Player:
     def _deck_ended(self, deck: Deck) -> None:
         if deck is not self._mixer.current:
             return  # it was replaced in the meantime
-        duration = self._play.item.track.duration
+        duration, clean = self._play.item.track.duration, deck.ended_cleanly
+        text = f"the audio ended at {deck.position:.0f} of {duration or 'unknown'} s"
+        if tail := deck.error_tail:
+            text += f": {tail}"
         try:
             early = duration is not None and duration - deck.position > EARLY_END
-            if early and not (deck.ended_cleanly and self._was_whole(deck.position)):
-                text = f"the audio ended at {deck.position:.0f} of {duration} s"
-                tail = deck.error_tail
-                error = DeckError(f"{text}: {tail}" if tail else text)
-                self._cut_off(error, at=deck.position)
-            else:
-                self._advance("ended")
+            if early and not (clean and self._was_whole(deck.position)):
+                self._cut_off(DeckError(text), at=deck.position)
+                return
+            if duration is None and not clean:
+                logger.warning("a song may not have been over: %s", text)
+            self._advance("ended")
         except UserError:
             pass  # voice_lost was sent
 
@@ -600,13 +613,13 @@ class Player:
 
     # --- Autoplay ---
 
-    def _pick_autoplay(self) -> QueueItem | None:
-        """A song to go on with. If none is at hand, a search starts."""
+    def _pick_autoplay(self, *, repeat: bool = False) -> QueueItem | None:
+        """A song to go on with. If none is at hand, a search starts, see Autoplay.search()."""
         if not self.autoplay or self._output is None:
             return None
         item = self._take_autoplay()
         if item is None:
-            self._autoplay.search()
+            self._autoplay.search(repeat=repeat)
         return item
 
     def _take_autoplay(self) -> QueueItem | None:
@@ -622,8 +635,11 @@ class Player:
             return  # there is a song now, for example because of another loop mode
         item = self._take_autoplay()
         if item is None:
-            self._autoplay.give_up()
-            self._announce.autoplay_failed(error)
+            self._autoplay.note_failure(error)
+            if self._state is State.IDLE:
+                self._announce.autoplay_failed(error)
+            else:  # it is announced if the music really stops
+                logger.warning("autoplay found no song yet: %s", redact(str(error or "none fits")))
             return
         self.queue.add([item])
         if self._state is State.IDLE:
@@ -748,8 +764,7 @@ class Player:
         if isinstance(error, DeckError) and error.empty and self._was_whole(load.start):
             self._advance("ended")
             return
-        gone = isinstance(error, YouTubeError) and error.kind == "unavailable"
-        if play.started or play.retried or gone:
+        if play.started or play.retried or is_gone(error):
             self._fail(error)
             return
         play.retried = True
