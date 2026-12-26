@@ -114,3 +114,6 @@ Sakat adreste bekleme, bu bilgisayarda, yedek yol sunucudaki gibi 11 sn sürecek
 | 2 | 6,1–6,4 sn | 3,2–3,5 sn |
 | 3 | 6,7–19,0 sn | 3,4–11,9 sn |
 | 4 | 15,5–17,2 sn | 11,8–12,7 sn |
+
+26 Aralık 14.01'de (UTC) YouTube hem sunucuyu hem bu bilgisayarı engelledi (429, "bot olmadığını kanıtla").
+Büyük olasılıkla o gün buradan yapılan yoğun denemeler yüzünden; ikisi aynı internet bağlantısından çıkıyor olmalı.

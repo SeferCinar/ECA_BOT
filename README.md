@@ -71,7 +71,8 @@ docker run --rm --init -v ./tools:/tools:ro eca-bot:local python /tools/netcheck
 
 **playcheck:** komutları Discord olmadan, gerçek şarkılarla dener ve sesin gelip gelmediğini dinler.
 Çalma, duraklatma, sarma, filtre, liste, geçiş, otomatik çalma ve bağlantı kopması yaklaşık bir dakika
-sürer. FFmpeg ve Deno kurulu olmalı.
+sürer. FFmpeg ve Deno kurulu olmalı. Art arda çalıştırma: YouTube çok istek gönderen bağlantıyı
+engeller, aynı bağlantıdaki bot da şarkı açamaz.
 
 ```bash
 uv run python tools/playcheck.py

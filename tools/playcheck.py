@@ -7,6 +7,9 @@ the voice channel is replaced, by a listener that notes whether something can be
 scenes run at the same time, each as a server of its own. Takes about a minute and needs
 FFmpeg. Not covered: the slash commands and buttons themselves and the voice connection.
 
+Do not run it again and again: YouTube blocks an internet connection that asks too much, and
+with it a bot that runs at the same place.
+
 Prints one "OK|FAIL scene step seconds detail" line per step and exits 1 if any step failed.
 """
 
