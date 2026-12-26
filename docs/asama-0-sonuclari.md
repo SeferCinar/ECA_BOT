@@ -37,10 +37,33 @@ YouTube denemesi iki videoda, varsayılan istemciyle ve `visionos` ile yapılır
 
 ## Ses denemesi
 
-| Deneme | Sonuç | Not |
+`tools/voicecheck.py`, `tools/voicecheck.Dockerfile` imajında çalıştırılır (komutlar betiğin başında).
+Durum satırı 5 saniyede bir basılır.
+
+| Deneme | Tarih | Sonuç | Not |
+|---|---|---|---|
+| 60 sn kesintisiz ses duyuldu | | | |
+| 20. saniyede ton değişti (440 → 880 Hz) | | | |
+
+| Sürüm | Değer |
+|---|---|
+| `disnake` | |
+| `dave.py` | |
+| `PyNaCl` | |
+| Python | |
+| FFmpeg | |
+| opus yüklü mü / sürümü | |
+
+Bot çalarken kanaldan atılır:
+
+| Gözlem | Atılmadan önce | Atıldıktan hemen sonra | 60. saniyede | Kaçıncı saniyede değişti |
+|---|---|---|---|---|
+| `is_connected()` | | | | |
+| `guild.voice_client` (bizim / `None`) | | | | |
+| Üyenin ses kanalı | | | | |
+| Kaynak okunuyor mu (kare sayacı) | | | | |
+| `after` (çağrıldı mı, hata) | | | | |
+
+| Karar | Değer | Gerekçe |
 |---|---|---|
-| 60 sn kesintisiz ses duyuldu | | |
-| 20. saniyede ton değişti | | |
-| Bot kanaldan atılınca `is_connected()` / `guild.voice_client` | | |
-| Kullanılan sürümler | | |
-| Karar (disnake / discord.py) | | |
+| Kütüphane (disnake / discord.py) | | |
