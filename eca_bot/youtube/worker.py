@@ -9,6 +9,7 @@ import http.client
 import io
 import json
 import os
+import queue
 import re
 import socket
 import sys
@@ -16,7 +17,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
@@ -29,7 +30,7 @@ from eca_bot.youtube.errors import classify
 SOCKET_TIMEOUT = 15
 TEXT_LIMIT = 500
 MIX_LIMIT = 50  # mixes never end
-ADDRESS_TRIES = 3  # how often YouTube is asked for an address that works
+ADDRESS_TRIES = 4  # how often YouTube is asked for an address that works
 OPENING_LIMIT = 8  # seconds to wait for an address that opens later
 COOKIE_HEADER = "# Netscape HTTP Cookie File"
 
@@ -93,15 +94,18 @@ def accepted_format(info: dict, probe: Probe) -> dict:
         time.sleep(1)
 
 
-def first_playable(attempts: Iterable[Callable[[], dict]], probe: Probe) -> tuple[dict, dict]:
+def first_playable(
+    attempts: Sequence[Callable[[], dict]], probe: Probe, *, hurry: bool = False
+) -> tuple[dict, dict]:
     """Info and format of the first attempt whose address really answers.
 
     The same attempt can be given several times. It is repeated only while its addresses
-    are refused, any other failure would come again.
+    are refused, any other failure would come again. In a `hurry` all attempts left are made
+    at once as soon as one is refused.
     """
     failure: Exception = Unplayable("nothing to try")
     hopeless = []
-    for attempt in attempts:
+    for index, attempt in enumerate(attempts, 1):
         if attempt in hopeless:
             continue
         try:
@@ -114,7 +118,33 @@ def first_playable(attempts: Iterable[Callable[[], dict]], probe: Probe) -> tupl
             failure = error
             if not isinstance(error, Refused):
                 hopeless.append(attempt)
+            elif hurry and index < len(attempts):
+                return _fastest_playable(attempts[index:], probe)
     raise failure
+
+
+def _fastest_playable(attempts: Sequence[Callable[[], dict]], probe: Probe) -> tuple[dict, dict]:
+    """The first success of attempts made at the same time, or the failure of the last one.
+
+    Those still going on then cannot be stopped; what they find is dropped.
+    """
+    results: queue.SimpleQueue = queue.SimpleQueue()
+
+    def make(attempt: Callable[[], dict]) -> None:
+        try:
+            results.put((attempt, first_playable([attempt], probe), None))
+        except Exception as error:
+            results.put((attempt, None, error))
+
+    for attempt in attempts:
+        threading.Thread(target=make, args=(attempt,), daemon=True).start()
+    failures = {}
+    for _ in attempts:
+        attempt, found, error = results.get()
+        if error is None:
+            return found
+        failures[attempt] = error
+    raise failures[attempts[-1]]
 
 
 def stream_answer(track: dict, info: dict, chosen: dict) -> dict:
@@ -351,7 +381,8 @@ class Service:
         handlers = [urllib.request.ProxyHandler({"http": proxy, "https": proxy})] if proxy else []
         self._opener = urllib.request.build_opener(*handlers)
 
-    def resolve(self, log: Log, track: dict) -> dict:
+    def resolve(self, log: Log, track: dict, hurry: bool = False) -> dict:
+        """With `hurry` somebody waits for the song: more requests at once are fine."""
         if video_id := _video_id(track["key"]):
             url = f"https://www.youtube.com/watch?v={video_id}"
             args = {}
@@ -368,7 +399,8 @@ class Service:
                 return self._formats(url, log, extractor_args=args, cookies=True)
 
             attempts = [ask] * ADDRESS_TRIES + [ask_others]
-            return stream_answer(track, *first_playable(attempts, self.probe))
+            found = first_playable(attempts, self.probe, hurry=hurry)
+            return stream_answer(track, *found)
 
         require_public(track["url"], self._lookup)
         info = self.extract(

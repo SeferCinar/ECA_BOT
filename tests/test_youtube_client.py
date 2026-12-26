@@ -246,6 +246,27 @@ async def test_now_runs_before_queued_prefetch(start, tmp_path):
     assert [e.op for e in of_kind(youtube, "youtube_job_started")] == [None, "now", "later"]
 
 
+async def test_only_a_song_somebody_waits_for_is_in_a_hurry(start, tmp_path):
+    youtube = start(slots=1)
+    blocker = asyncio.create_task(youtube.search(f"wait-for:{tmp_path / 'go'}"))
+    await wait_until(lambda: youtube.jobs)
+    raised = song("hurry", "raised")
+    tasks = [
+        asyncio.create_task(youtube.resolve(track, priority))
+        for track, priority in (
+            (song("hurry", "now"), Priority.NOW),
+            (song("hurry", "later"), Priority.PREFETCH),
+            (raised, Priority.PREFETCH),
+            (raised, Priority.NOW),
+        )
+    ]
+    await asyncio.sleep(0)
+    (tmp_path / "go").touch()
+    await blocker
+    titles = [stream.track.title for stream in await asyncio.gather(*tasks)]
+    assert titles == ["hurry=True", "hurry=False", "hurry=True", "hurry=True"]
+
+
 async def test_timeout_does_not_count_the_queue(start, tmp_path):
     youtube = start(slots=1, timeout=1.0)
     waits = [tmp_path / "a", tmp_path / "b"]

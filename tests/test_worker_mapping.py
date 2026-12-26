@@ -204,6 +204,68 @@ def test_does_not_wait_long(clock):
     assert clock.now <= 1010
 
 
+def refused_first(*others):
+    """An attempt that is refused, then the others. Each of those can wait for an event."""
+    return [lambda: info(audio("bad")), *others]
+
+
+def good_only(url, headers):
+    return 403 if url.endswith("bad") else 206
+
+
+def test_in_a_hurry_a_slow_attempt_does_not_hold_up_a_quick_one():
+    release = threading.Event()
+
+    def slow():
+        release.wait(10)
+        return info(audio("slow"))
+
+    try:
+        attempts = refused_first(slow, lambda: info(audio("quick")))
+        assert first_playable(attempts, good_only, hurry=True)[1]["format_id"] == "quick"
+    finally:
+        release.set()
+
+
+def test_in_a_hurry_a_failure_does_not_beat_a_later_success():
+    failed = threading.Event()
+
+    def fails():
+        failed.set()
+        raise RuntimeError("Video unavailable")
+
+    def works():
+        assert failed.wait(10)
+        return info(audio("good"))
+
+    attempts = refused_first(fails, works)
+    assert first_playable(attempts, good_only, hurry=True)[1]["format_id"] == "good"
+
+
+def test_in_a_hurry_the_last_attempt_tells_the_reason():
+    attempts = refused_first(fail_with("Private video"), fail_with("Sign in to confirm your age"))
+    with pytest.raises(Exception, match="confirm your age"):
+        first_playable(attempts, good_only, hurry=True)
+
+
+def test_in_a_hurry_only_the_first_attempt_is_made_if_it_works():
+    other = lambda: pytest.fail("tried")  # noqa: E731
+    good = lambda: info(audio("good"))  # noqa: E731
+    assert first_playable([good, other], good_only, hurry=True)[1]["format_id"] == "good"
+
+
+def test_in_a_hurry_hopeless_attempts_are_not_repeated():
+    asked = []
+
+    def ask():
+        asked.append("ask")
+        raise RuntimeError("Video unavailable")
+
+    good = info(audio("good"))
+    assert first_playable([ask, ask, lambda: good], good_only, hurry=True)[0] is good
+    assert asked == ["ask"]
+
+
 def test_no_format_at_all():
     with pytest.raises(Unplayable, match="format is not available"):
         first_playable([lambda: info()], always(206))
@@ -516,7 +578,25 @@ def test_youtube_is_asked_again_for_a_refused_address():
     service.probe = lambda *_: 403
     with pytest.raises(Unplayable, match="403"):
         service.resolve(None, track=track)
-    assert clients == [{"player_client": ["visionos"]}] * 3 + [None]
+    assert clients == [{"player_client": ["visionos"]}] * 4 + [None]
+
+
+def test_in_a_hurry_youtube_is_asked_in_every_way_at_once():
+    service, _ = other_site()
+    clients, all_asked = [], threading.Barrier(4, timeout=10)
+
+    def formats(url, log, *, extractor_args, **_):
+        first, client = not clients, extractor_args.get("youtube")
+        clients.append(client)
+        if not first:
+            all_asked.wait()
+        return {"formats": [{"url": f"https://a/{client is None}", "protocol": "https"}]}
+
+    service._formats = formats
+    service.probe = lambda url, _: 206 if url.endswith("True") else 403
+    track = {"key": "yt:dQw4w9WgXcQ", "title": "x", "url": ""}
+    assert service.resolve(None, track=track, hurry=True)["url"] == "https://a/True"
+    assert len(clients) == 5 and clients.count(None) == 1
 
 
 @pytest.fixture

@@ -261,7 +261,10 @@ class YouTube:
         self._update_idle_timer()
 
     def _send(self, call: _Call) -> None:
-        request = {"id": call.id, "op": call.name, "args": call.args}
+        args = call.args
+        if call.name == "resolve":
+            args = args | {"hurry": call.priority is Priority.NOW}
+        request = {"id": call.id, "op": call.name, "args": args}
         self._worker.process.stdin.write(json.dumps(request).encode() + b"\n")
         call.timer = asyncio.get_running_loop().call_later(self._timeout, self._time_out, call)
         self._running[call.id] = call

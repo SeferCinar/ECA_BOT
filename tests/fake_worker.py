@@ -86,6 +86,8 @@ def answer(number, op, args):
         case "malformed":
             send(json.dumps({"id": number, "ok": {"tracks": [{"nonsense": 1}]}}))
             return
+        case "hurry":
+            text = f"hurry={args['hurry']}"
         case "env":
             text = os.environ.get(value, "missing")
     tracks = [track(text)] * (500 if command == "big" else 1)
