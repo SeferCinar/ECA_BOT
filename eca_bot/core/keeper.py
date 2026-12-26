@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 
 from eca_bot.core.commands import Commands
 from eca_bot.core.events import Event, EventBus
@@ -19,8 +20,11 @@ POSITION_INTERVAL = 15.0  # while something plays
 class Keeper:
     """Writes a queue after each change, and the positions from time to time while music plays.
 
-    A write that fails never reaches the player. It is tried again with the next change or, while
-    something plays, after the next interval. Between start() and close() one task does it all.
+    A write that fails never reaches the player. It is tried again with the next change or after
+    the next interval. Between start() and close() one task does it all.
+
+    After a restart nothing plays at first. Until somebody has decided whether the bot goes back
+    to its voice channel, the store keeps saying what it said before, see return_decided().
     """
 
     def __init__(
@@ -38,6 +42,8 @@ class Keeper:
         self._changed: set[int] = set()  # guilds whose whole queue has to be written
         self._stored: set[int] = set()  # guilds that have something in the store
         self._failing: set[int] = set()  # guilds whose last write failed
+        self._channels: dict[int, int | None] = {}  # as they are in the store
+        self._returning: dict[int, Saved] = {}  # guilds whose return is not decided yet
         self._stirred = asyncio.Event()
         self._task: asyncio.Task | None = None
         self._closed = False
@@ -57,9 +63,16 @@ class Keeper:
             return []
         for saved in stored:
             self._stored.add(saved.guild_id)
-            if saved.items:
+            if saved.active:
+                self._returning[saved.guild_id] = saved
+            if saved.items or saved.active:  # without a player nothing is ever written
                 self._commands.player(saved.guild_id).restore(saved.items)
         return stored
+
+    def return_decided(self, guild_id: int) -> None:
+        """The bot is back in its channel or will not go there: what is true now can be stored."""
+        if self._returning.pop(guild_id, None) is not None:
+            self._mark(guild_id)
 
     def start(self) -> None:
         self._bus.subscribe(self._on_event)
@@ -77,14 +90,18 @@ class Keeper:
 
     def _on_event(self, event: Event) -> None:
         if event.kind == "player_changed":
-            self._changed.add(event.guild_id)
-            self._stirred.set()
+            self._mark(event.guild_id)
+
+    def _mark(self, guild_id: int) -> None:
+        self._changed.add(guild_id)
+        self._stirred.set()
 
     async def _keep(self) -> None:
         while True:
             try:
-                # Without a limit if nothing plays: then only a change can wake it.
-                async with asyncio.timeout(POSITION_INTERVAL if self._playing() else None):
+                # Without a limit if nothing plays and all is written: only a change can wake it.
+                due = self._changed or self._playing()
+                async with asyncio.timeout(POSITION_INTERVAL if due else None):
                     await self._stirred.wait()
                 await asyncio.sleep(WRITE_DELAY)
             except TimeoutError:
@@ -93,25 +110,34 @@ class Keeper:
             await self._write_all()
 
     def _playing(self) -> list[Player]:
-        return [player for player in self._commands.players if player.snapshot().active]
+        return [player for player in self._commands.players if _is_active(player)]
 
     async def _write_all(self) -> None:
         await asyncio.gather(*(self._write(player) for player in self._commands.players))
 
     async def _write(self, player: Player) -> None:
         """The whole queue if it changed, else the position if that moves."""
-        guild_id, snapshot = player.guild_id, player.snapshot()
-        changed = guild_id in self._changed
+        guild_id = player.guild_id
+        changed, done = guild_id in self._changed, False
         self._changed.discard(guild_id)  # now, as it can change again during the write
-        if snapshot.items:
-            self._stored.add(guild_id)
-        # An empty queue where nothing should be stored: perhaps there is, but unreadable.
-        elif guild_id not in self._stored:
-            return
-        done = False
         try:
-            if changed:
-                await self._store.save(guild_id, snapshot, self._channel_of(guild_id))
+            snapshot = player.snapshot()
+            if snapshot.items:
+                self._stored.add(guild_id)
+            # An empty queue where nothing should be stored: perhaps there is, but unreadable.
+            elif guild_id not in self._stored:
+                done = True
+                return
+            if (saved := self._returning.get(guild_id)) is not None:
+                if changed:
+                    snapshot = replace(snapshot, active=True)
+                    await self._store.save(guild_id, snapshot, saved.channel_id, saved.saved_at)
+            elif changed or (snapshot.active and self._was_moved(guild_id)):
+                channel_id = self._channel_of(guild_id)
+                if snapshot.active and channel_id is None:  # it is only reconnecting
+                    channel_id = self._channels.get(guild_id)
+                await self._store.save(guild_id, snapshot, channel_id)
+                self._channels[guild_id] = channel_id
             elif snapshot.active:
                 await self._store.save_position(guild_id, snapshot)
             else:
@@ -126,3 +152,15 @@ class Keeper:
         finally:
             if changed and not done:  # also if it was cancelled
                 self._changed.add(guild_id)
+
+    def _was_moved(self, guild_id: int) -> bool:
+        """Is the bot in another voice channel than the stored one? No event tells about that."""
+        channel_id = self._channel_of(guild_id)
+        return channel_id is not None and channel_id != self._channels.get(guild_id)
+
+
+def _is_active(player: Player) -> bool:
+    try:
+        return player.snapshot().active
+    except Exception:
+        return False  # _write() tells what is wrong

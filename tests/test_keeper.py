@@ -29,11 +29,11 @@ class SpiedStore(QueueStore):
         self.writes = []
         self.error = None
 
-    async def save(self, guild_id, snapshot, channel_id):
+    async def save(self, *args):
         self.writes.append("queue")
         if self.error:
             raise self.error
-        await super().save(guild_id, snapshot, channel_id)
+        await super().save(*args)
 
     async def save_position(self, guild_id, snapshot):
         self.writes.append("position")
@@ -154,6 +154,88 @@ async def test_restart_before_anything_happened_changes_nothing(new_bot):
     after = await stored(new)
     assert new.store.writes == []
     assert (after.active, after.saved_at) == (True, before.saved_at)
+
+
+async def test_change_before_the_return_keeps_what_the_return_needs(new_bot):
+    old = await new_bot()
+    await old.play(song("A"), song("B"), song("C"))
+    old.deck.play(150)
+    await old.keeper.close()
+    before = await stored(old)
+
+    second = await new_bot()
+    for change in (lambda: second.player.set_volume(20), second.player.shuffle):
+        writes = len(second.store.writes)
+        change()
+        await second.written(writes + 1)
+        saved = await stored(second)
+        assert (saved.active, saved.channel_id, saved.saved_at) == (True, CHANNEL, before.saved_at)
+    await second.keeper.close()
+
+    third = await new_bot()
+    assert third.saved[0].active and third.saved[0].saved_at == before.saved_at
+    assert sorted(titles(third.saved[0])) == ["A", "B", "C"]
+    third.keeper.return_decided(GUILD)  # given up: from now on it is as it is
+    await third.written()
+    saved = await stored(third)
+    assert (saved.active, saved.channel_id) == (False, None)
+    assert saved.saved_at > before.saved_at
+
+
+async def test_queue_that_was_emptied_before_the_return(new_bot, db):
+    old = await new_bot()
+    await old.play(song("A"))
+    await old.keeper.close()
+    second = await new_bot()
+    second.player.clear()
+    await second.keeper.close()
+
+    third = Bot(db)
+    (saved,) = await third.keeper.restore()
+    assert saved.active and saved.items == []
+    third.keeper.start()
+    third.keeper.return_decided(GUILD)
+    await third.written()
+    assert not (await stored(third)).active
+    await third.keeper.close()
+
+
+async def test_playing_before_the_return_is_decided(new_bot, monkeypatch):
+    """Somebody was faster. Until that is known, the time of the restart must not move."""
+    monkeypatch.setattr(keeper_module, "POSITION_INTERVAL", 0.02)
+    old = await new_bot()
+    await old.play(song("A"))
+    await old.keeper.close()
+    before = await stored(old)
+
+    new = await new_bot()
+    new.channel = CHANNEL + 1
+    await new.player.attach(new.output)
+    await new.written()
+    await asyncio.sleep(0.06)
+    saved = await stored(new)
+    assert (saved.channel_id, saved.saved_at) == (CHANNEL, before.saved_at)
+    assert set(new.store.writes) == {"queue"}
+
+    new.keeper.return_decided(GUILD)
+    await new.written(len(new.store.writes) + 1)
+    saved = await stored(new)
+    assert (saved.active, saved.channel_id) == (True, CHANNEL + 1)
+
+
+async def test_guild_that_was_not_active_is_not_held(new_bot):
+    old = await new_bot()
+    await old.play(song("A"))
+    old.player.pause()
+    await old.keeper.close()
+
+    new = await new_bot()
+    new.keeper.return_decided(GUILD)
+    await asyncio.sleep(0.06)
+    assert new.store.writes == []
+    new.player.set_volume(20)
+    await new.written()
+    assert not (await stored(new)).active
 
 
 async def test_leaving_is_not_active(new_bot):
@@ -381,6 +463,63 @@ async def test_failed_write_is_tried_again_while_playing(new_bot, monkeypatch):
     bot.store.error = None
     await bot.written(len(bot.store.writes) + 1)
     assert titles(await stored(bot)) == ["A"]
+
+
+async def test_failed_write_is_tried_again_while_nothing_plays(new_bot, monkeypatch):
+    """Else the database would go on saying that the bot plays, long after a /leave."""
+    monkeypatch.setattr(keeper_module, "POSITION_INTERVAL", 0.02)
+    bot = await new_bot()
+    await bot.play(song("A"))
+    await bot.written()
+    bot.store.error = OSError("disk full")
+    await bot.leave()
+    await bot.written(len(bot.store.writes) + 2)
+    bot.store.error = None
+    await bot.written(len(bot.store.writes) + 1)
+    assert not (await stored(bot)).active
+
+    looks = []
+    bot.commands._players = _Counted(bot.commands._players, looks)
+    await asyncio.sleep(0.06)
+    assert looks == []  # nothing is left to write, so there is no timer
+
+
+async def test_error_in_one_guild_does_not_end_saving(new_bot, monkeypatch, caplog):
+    monkeypatch.setattr(keeper_module, "POSITION_INTERVAL", 0.02)
+    bot = await new_bot()
+    broken = Rig().player
+    broken.guild_id = 6
+
+    def fail():
+        raise RuntimeError("boom")
+
+    broken.snapshot = fail
+    bot.commands._players = {6: broken, **bot.commands._players}
+    broken.set_volume(20)
+    bot.bus.emit("player_changed", "x", guild_id=6)
+    await bot.play(song("A"))
+    await bot.written(3)
+    assert set(bot.store.writes) == {"queue", "position"}
+    assert caplog.text.count("RuntimeError: boom") == 1  # and not with every try
+
+    bot.deck.play(150)
+    await bot.keeper.close()
+    assert (await stored(bot)).items[0].resume_at == 150
+
+
+async def test_channel_is_stored_when_the_bot_is_moved(new_bot, monkeypatch):
+    """The player does not notice it, so there is no event."""
+    monkeypatch.setattr(keeper_module, "POSITION_INTERVAL", 0.02)
+    bot = await new_bot()
+    await bot.play(song("A"))
+    await bot.written()
+    bot.channel = None  # for a moment nobody can tell
+    await bot.written(len(bot.store.writes) + 2)
+    assert (await stored(bot)).channel_id == CHANNEL
+    bot.channel = CHANNEL + 1
+    await bot.written(len(bot.store.writes) + 2)
+    assert (await stored(bot)).channel_id == CHANNEL + 1
+    assert bot.store.writes.count("queue") == 2
 
 
 async def test_nothing_is_written_if_it_never_started(db):

@@ -31,9 +31,16 @@ class QueueStore:
     def __init__(self, db: Database) -> None:
         self._db = db
 
-    async def save(self, guild_id: int, snapshot: Snapshot, channel_id: int | None) -> None:
-        """Replace all that is stored for this guild."""
-        state = (guild_id, channel_id, snapshot.active, time.time())
+    async def save(
+        self,
+        guild_id: int,
+        snapshot: Snapshot,
+        channel_id: int | None,
+        saved_at: float | None = None,
+    ) -> None:
+        """Replace all that is stored for this guild. Without `saved_at` it is from now."""
+        saved_at = time.time() if saved_at is None else saved_at
+        state = (guild_id, channel_id, snapshot.active, saved_at)
         tracks = dict.fromkeys(item.track for item in snapshot.items)
         # Made here: the items must not be read on the thread of the database.
         rows = [
