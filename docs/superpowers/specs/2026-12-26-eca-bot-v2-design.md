@@ -181,6 +181,7 @@ Kuyruk, çalan şarkı, konum ve kanal saklanır. Kuyruk değiştikçe, konum 15
 
 - **Geçmiş:** `/history` ve panelde aranabilir liste. Şarkı tek tıkla yeniden eklenir. **[İstek]**
 - **Favoriler:** Kartta ❤️. Discord'da kişiye özeldir; panelden eklenenler ortak favorilere girer.
+- **Autoplay ve kullanıcı şarkısı:** Kullanıcı şarkı eklediğinde sırada bekleyen autoplay şarkısı kuyruktan kalkar ve eski öneriler atılır. Autoplay, kullanıcının eklediği son şarkının bitmesine yakın o şarkıya göre yeniden arar. O an çalan autoplay şarkısı kesilmez.
 - **Autoplay'de çalma:** Kartta 🚫. Şarkı autoplay'den çıkarılır, elle yine açılabilir. Liste panelden düzenlenir.
 
 ### Şarkı sözleri

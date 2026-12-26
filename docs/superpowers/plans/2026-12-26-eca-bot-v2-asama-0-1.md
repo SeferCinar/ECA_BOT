@@ -463,6 +463,7 @@ Kurallar: `skip`, `pause`, `seek` çalan şarkı yoksa; `pause` ve `seek` ayrıc
 | `test_expired_url_is_refetched` | `expires_at` 10 dk'dan yakın: yeniden `resolve` |
 | `test_autoplay_picks_unplayed_related` | son 100 şarkıda olan atlanır; `requester == Requester(0, "Autoplay")` |
 | `test_user_song_beats_pending_autoplay` | arama sürerken `add`: kullanıcının şarkısı çalar |
+| `test_user_song_removes_waiting_autoplay` | sırada autoplay şarkısı varken `add`: autoplay şarkısı kuyruktan kalkar, eski öneriler atılır; sonraki arama kullanıcının son şarkısından yapılır (kullanıcı kararı, 2026-12-26) |
 
 - [ ] **Step 3: Run** `uv run pytest tests/test_player_recovery.py tests/test_player_transitions.py -q` → FAIL.
 - [ ] **Step 4: Uygula.** Zamanla ilgili her şey `tick()` içinde; ayrı bekleyen görev açılmaz. Sıradaki şarkının deck'i kalan süre `crossfade + 10` iken hazırlanır; crossfade 0 ise A bitince beklemeden yüklenir.
