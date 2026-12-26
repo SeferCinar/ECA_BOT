@@ -1,0 +1,42 @@
+[project]
+name = "eca-bot"
+version = "2.0.0.dev0"
+description = "Discord music bot"
+requires-python = ">=3.14"
+dependencies = [
+    "disnake[voice]>=2.12.2",
+    "yt-dlp[default]",
+    "ytmusicapi",
+    "bgutil-ytdlp-pot-provider",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "ruff",
+]
+
+[build-system]
+requires = ["uv_build>=0.14,<0.15"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "--strict-markers -m 'not live'"
+markers = [
+    "live: hits real services (Discord, YouTube); excluded by default",
+]
+
+[tool.ruff]
+line-length = 100
+# Ruff also formats code blocks in Markdown; the design documents are not source.
+extend-exclude = ["docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

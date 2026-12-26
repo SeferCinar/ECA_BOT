@@ -1,74 +1,8 @@
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-.Python
-env/
-venv/
-ENV/
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
-
-# Environment variables
 .env
-
-# YouTube cookies (contains sensitive authentication data)
-cookies/
-cookies.txt
-*.cookies
-
-# yt-dlp cache
-ytdlp-cache/
-
-# Cloudflare WARP device registration/key material
-warp-data/
-
-# Müzik dosyaları, playlist'ler ve istatistik veritabanı
-music/
-playlists/
 data/
-*.mp3
-*.wav
-*.ogg
-*.m4a
-*.flac
-
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Docker
-*.tar
-
-.mp3
-.ogg
-.wav
-.m4a
-.flac
-.mp4
-.mpg
-.mpeg
-.avi
-.mov
-.wmv
+cookies/
+.venv/
+panel/node_modules/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
