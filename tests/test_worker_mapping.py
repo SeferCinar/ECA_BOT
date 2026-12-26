@@ -414,6 +414,31 @@ def test_simultaneous_first_jobs_load_the_plugins_once(switch):
     assert done.stdout.startswith("[") and done.stderr == ""
 
 
+def test_cookie_file_is_never_written(tmp_path, monkeypatch):
+    """yt-dlp saves its cookies at the end; the real file is mounted read-only."""
+    import yt_dlp
+
+    seen = []
+
+    def set_a_cookie(self, url, download):
+        cookie = next(iter(self.cookiejar))
+        seen.append(cookie.value)
+        cookie.value = "changed"
+        return {}
+
+    monkeypatch.setattr(yt_dlp.YoutubeDL, "extract_info", set_a_cookie)
+    path = tmp_path / "cookies.txt"
+    path.write_text(
+        f"{worker.COOKIE_HEADER}\n.youtube.com\tTRUE\t/\tTRUE\t4000000000\tSID\tmine\n", "utf-8"
+    )
+    before = path.read_bytes()
+    service = worker.Service(worker.Settings.from_env({"ECA_YOUTUBE_COOKIES": str(path)}))
+    for _ in range(2):
+        service.extract("https://a", worker.Log(), cookies=True)
+    assert seen == ["mine", "mine"]
+    assert path.read_bytes() == before and [*tmp_path.iterdir()] == [path]
+
+
 def test_missing_cookie_file_is_no_cookies(tmp_path):
     assert worker.Settings.from_env({"ECA_YOUTUBE_COOKIES": str(tmp_path / "no")}).cookies is None
 
