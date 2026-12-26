@@ -74,3 +74,4 @@ Bot çalarken kanaldan atılır:
 |---|---|---|
 | İlk deploy | 47 sn | İmaj ilk kez indirildi (179 MB) |
 | Açılıştan Discord bağlantısına | yaklaşık 9 sn | Kapsayıcı 12:14:54'te başladı, bağlantı 12:15:03 |
+| Yeniden deploy | 25 sn | İmaj sunucudaydı, yalnızca alan adı değişti (2026-12-26) |
