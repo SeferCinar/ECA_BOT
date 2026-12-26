@@ -1,6 +1,8 @@
 """Recognise what a user typed or pasted into /play."""
 
+import ipaddress
 import re
+import socket
 from dataclasses import dataclass
 from urllib.parse import SplitResult, parse_qs, urlsplit
 
@@ -36,6 +38,7 @@ YOUTUBE_HOSTS = frozenset(
         "www.youtube-nocookie.com",
     }
 )
+_LOCAL_NAMES = (".local", ".internal", ".localhost")
 _VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 _LIST_ID = re.compile(r"[A-Za-z0-9_-]+")
 
@@ -59,6 +62,32 @@ def parse(text: str) -> Video | Collection | OtherUrl | Text:
     if host in YOUTUBE_HOSTS:
         return _youtube(url, host) or OtherUrl(link)
     return OtherUrl(link)
+
+
+def host_of(url: str) -> str:
+    """The host as programs that open `url` see it, or "" if they might disagree about it."""
+    host = urlsplit(url).hostname or ""
+    # Some programs end the host at a backslash, and some decode percent signs in it.
+    if "\\" in url or "%" in host or not host.isprintable():
+        return ""
+    if not host.isascii():
+        try:
+            host = host.encode("idna").decode().lower()  # "１２７。0.0.1" is 127.0.0.1
+        except UnicodeError:
+            return ""
+    return host.rstrip(".")
+
+
+def is_public(host: str) -> bool:
+    """False for this machine and its network, as far as the name tells: nothing is looked up."""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            address = ipaddress.ip_address(socket.inet_aton(host))  # 127.1, 0x7f.1, 2130706433
+        except OSError:
+            return "." in host and not host.endswith(_LOCAL_NAMES)
+    return address.is_global and not address.is_multicast
 
 
 def _youtube(url: SplitResult, host: str) -> Video | Collection | None:

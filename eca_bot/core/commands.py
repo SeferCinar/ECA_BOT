@@ -1,0 +1,336 @@
+"""What users can do, the same for every place they do it from."""
+
+import asyncio
+import logging
+import re
+import time
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import Any
+
+from eca_bot.core.errors import UserError
+from eca_bot.core.events import EventBus
+from eca_bot.model import Actor, Priority, QueueItem, Track
+from eca_bot.player.audio import FILTERS
+from eca_bot.player.interfaces import State
+from eca_bot.player.player import Player
+from eca_bot.player.queue import LOOP_MODES
+from eca_bot.youtube import links
+from eca_bot.youtube.client import YouTube
+from eca_bot.youtube.errors import TEXTS, YouTubeError
+
+logger = logging.getLogger(__name__)
+
+COLLECTION_LIMIT = 500
+
+_UNEXPECTED = "❌ Beklenmeyen bir hata oluştu, tekrar dene."
+_CANCELLED = "🚫 Komut yarıda kesildi."
+_BAD_SEEK = "❌ Geçersiz konum! Örnek: `1:30`, `90`, `+15`, `-10`"
+_SEEK = re.compile(r"([+-]?)\s*(?:(?:(\d{1,9}):)?(\d{1,9}):)?(\d{1,9})", re.ASCII)
+
+
+@dataclass(frozen=True, slots=True)
+class Added:
+    items: list[QueueItem]
+    paused: bool  # nothing will be heard until someone resumes
+    position: int  # of the first item in the queue, from 1; 0: it is the current song
+    title: str | None  # of the list; None for a single song
+
+
+@dataclass(slots=True)
+class _Call:
+    """One use of a command, as its event tells it."""
+
+    action: str
+    guild_id: int | None
+    actor: Actor | None
+    op: str | None = None  # the item it is about, if it is about one
+
+
+class Commands:
+    """Every failure reaches the caller as a UserError, and every use sends one event."""
+
+    def __init__(
+        self, youtube: YouTube, bus: EventBus, make_player: Callable[[int], Player]
+    ) -> None:
+        self._youtube = youtube
+        self._bus = bus
+        self._make_player = make_player
+        self._players: dict[int, Player] = {}
+        self._lookups: set[asyncio.Task] = set()
+
+    @property
+    def players(self) -> list[Player]:
+        """Those that exist already."""
+        return list(self._players.values())
+
+    def player(self, guild_id: int) -> Player:
+        if guild_id not in self._players:
+            self._players[guild_id] = self._make_player(guild_id)
+        return self._players[guild_id]
+
+    async def close(self) -> None:
+        """Stop looking up the details of queued links."""
+        for task in self._lookups:
+            task.cancel()
+        await asyncio.gather(*self._lookups, return_exceptions=True)
+
+    # --- Adding songs ---
+
+    async def play(self, guild_id: int, text: str, actor: Actor) -> Added:
+        """Queue what `text` stands for: a link, a list or the first search result."""
+        with self._recorded(_Call("play", guild_id, actor)) as call:
+            match links.parse(text):
+                case links.Text(query):
+                    return self._add(call, (await self._search(query))[:1])
+                case links.Collection(ref):
+                    title, tracks = await self._youtube.collection(ref, COLLECTION_LIMIT)
+                    if not tracks:
+                        raise UserError("📭 Bu listede çalınabilecek şarkı yok!")
+                    return self._add(call, tracks, title)
+                case links.Video(video_id):
+                    link = f"https://www.youtube.com/watch?v={video_id}"
+                    return self._add_link(call, f"yt:{video_id}", link)
+                case links.OtherUrl(link):
+                    _require_playable_address(link)
+                    return self._add_link(call, f"url:{link}", link)
+
+    async def add_track(self, guild_id: int, track: Track, actor: Actor) -> Added:
+        """Queue a song that search() found."""
+        with self._recorded(_Call("add_track", guild_id, actor)) as call:
+            return self._add(call, [track])
+
+    async def search(
+        self, text: str, actor: Actor | None = None, guild_id: int | None = None
+    ) -> list[Track]:
+        """Songs to choose from, at least one. The last two arguments are for the log."""
+        with self._recorded(_Call("search", guild_id, actor)):
+            return await self._search(text)
+
+    async def _search(self, text: str) -> list[Track]:
+        query = text.strip()
+        if not query:
+            raise UserError("❌ Bir şarkı adı veya link yazmalısın!")
+        tracks = await self._youtube.search(query)
+        if not tracks:
+            raise UserError(f"🔍 Sonuç bulunamadı: {query[:200]}")
+        return tracks
+
+    def _add(self, call: _Call, tracks: list[Track], title: str | None = None) -> Added:
+        items = [QueueItem(track, call.actor.requester) for track in tracks]
+        if len(items) == 1:
+            call.op = items[0].id
+        player = self.player(call.guild_id)
+        player.add(items)
+        waiting = player.queue.items
+        position = waiting.index(items[0]) + 1 if items[0] in waiting else 0
+        return Added(items, player.state is State.PAUSED, position, title)
+
+    def _add_link(self, call: _Call, key: str, link: str) -> Added:
+        # The worker fills in the title of a track whose title is its address.
+        added = self._add(call, [Track(key, title=link, url=link)])
+        if added.position:  # else the player asks for it right now
+            task = asyncio.create_task(self._look_up(self.player(call.guild_id), added.items[0]))
+            self._lookups.add(task)
+            task.add_done_callback(self._lookups.discard)
+        return added
+
+    async def _look_up(self, player: Player, item: QueueItem) -> None:
+        """Find out what a waiting link is, and its audio address on the way."""
+        try:
+            stream = await self._youtube.resolve(item.track, Priority.BACKGROUND, item.id)
+        except Exception:
+            return  # if it fails again when the song is needed, the player tells
+        player.learn(item, stream)
+
+    # --- Everything else ---
+
+    async def do(self, guild_id: int, action: str, actor: Actor, **args) -> Any:
+        """Carry out one of ACTIONS. Which arguments and result it has, its function shows."""
+        if action not in ACTIONS:
+            raise ValueError(f"unknown action: {action!r}")
+        with self._recorded(_Call(action, guild_id, actor)) as call:
+            return await ACTIONS[action](self.player(guild_id), call, **args)
+
+    @contextmanager
+    def _recorded(self, call: _Call) -> Iterator[_Call]:
+        """Send the event of `call` when it is over, and turn what went wrong into a UserError."""
+        started = time.monotonic()
+        error, level = None, "info"
+        try:
+            yield call
+        except asyncio.CancelledError:
+            error = _CANCELLED
+            raise
+        except UserError as failure:
+            error = str(failure)
+            raise
+        except YouTubeError as failure:
+            error = TEXTS.get(failure.kind, TEXTS["other"])
+            raise UserError(error) from failure
+        except Exception as failure:
+            logger.exception("the command %s failed unexpectedly", call.action)
+            error, level = _UNEXPECTED, "error"
+            raise UserError(error) from failure
+        finally:
+            requester = call.actor.requester if call.actor else None
+            who = f" ({requester.name})" if requester else ""
+            message = f"🎮 Komut: {call.action}{who}"
+            self._bus.emit(
+                "command",
+                f"{message}: {error}" if error else message,
+                level=level,
+                guild_id=call.guild_id,
+                op=call.op,
+                action=call.action,
+                via=call.actor.via if call.actor else None,
+                user_id=requester.id if requester else None,
+                user_name=requester.name if requester else None,
+                seconds=round(time.monotonic() - started, 2),
+                **({"error": error} if error else {}),
+            )
+
+
+def parse_seek(text: str, current: float) -> float:
+    """'1:30' is a position, '+15' and '-1:00' count from `current`."""
+    match = _SEEK.fullmatch(text.strip())
+    if match is None:
+        raise UserError(_BAD_SEEK)
+    sign, *parts = match.groups()
+    hours, minutes, seconds = (int(part or 0) for part in parts)
+    if (parts[0] and minutes >= 60) or (parts[1] and seconds >= 60):
+        raise UserError(_BAD_SEEK)
+    value = float(hours * 3600 + minutes * 60 + seconds)
+    if sign:
+        return max(0.0, current + value if sign == "+" else current - value)
+    return value
+
+
+def _require_playable_address(link: str) -> None:
+    host = links.host_of(link)
+    if not links.is_public(host):
+        raise UserError("🚫 Bu adres açılamaz, herkese açık bir link yapıştır!")
+    if host == "googlevideo.com" or host.endswith(".googlevideo.com"):
+        raise UserError("⌛ Bu adres kısa sürede geçersiz olur, videonun kendi linkini yapıştır!")
+
+
+# --- Actions of Commands.do() ---
+
+
+def _note_current(player: Player, call: _Call) -> None:
+    if player.current is not None:
+        call.op = player.current.id
+
+
+async def _skip(player: Player, call: _Call) -> QueueItem:
+    _note_current(player, call)
+    return player.skip(call.actor.requester)
+
+
+async def _previous(player: Player, call: _Call) -> QueueItem:
+    item = player.previous()
+    call.op = item.id
+    return item
+
+
+async def _pause(player: Player, call: _Call) -> None:
+    _note_current(player, call)
+    player.pause()
+
+
+async def _resume(player: Player, call: _Call) -> None:
+    _note_current(player, call)
+    player.resume()
+    _note_current(player, call)  # it may have started the queue
+
+
+async def _stop(player: Player, call: _Call) -> None:
+    player.stop()
+
+
+async def _seek(player: Player, call: _Call, to: str) -> float:
+    _note_current(player, call)
+    position = parse_seek(to, player.position)
+    await player.seek(position)
+    return position
+
+
+async def _filter(player: Player, call: _Call, name: str | None) -> None:
+    if name == "off":
+        name = None
+    if name is not None and name not in FILTERS:
+        raise UserError(f"❌ Geçersiz filtre! Seçenekler: off, {', '.join(FILTERS)}")
+    await player.set_filter(name)
+
+
+async def _volume(player: Player, call: _Call, level: int) -> None:
+    if not 0 <= level <= 100:
+        raise UserError("❌ Ses seviyesi 0-100 arasında olmalı!")
+    player.set_volume(level)
+
+
+async def _loop(player: Player, call: _Call, mode: str) -> None:
+    if mode not in LOOP_MODES:
+        raise UserError(f"❌ Geçersiz döngü modu! Seçenekler: {', '.join(LOOP_MODES)}")
+    player.set_loop(mode)
+
+
+async def _crossfade(player: Player, call: _Call, seconds: int) -> None:
+    if not 0 <= seconds <= 12:
+        raise UserError("❌ Şarkı geçişi 0-12 saniye arasında olmalı!")
+    player.set_crossfade(seconds)
+
+
+async def _autoplay(player: Player, call: _Call, on: bool | None = None) -> bool:
+    on = not player.autoplay if on is None else on
+    player.set_autoplay(on)
+    return on
+
+
+async def _shuffle(player: Player, call: _Call) -> None:
+    if len(player.queue.items) < 2:
+        raise UserError("❌ Karıştırmak için en az 2 şarkı olmalı!")
+    player.shuffle()
+
+
+async def _remove(
+    player: Player, call: _Call, position: int | None = None, item_id: str | None = None
+) -> QueueItem:
+    """By `item_id`, or else by the place in the queue, from 1."""
+    if item_id is None:
+        if position is None:
+            raise TypeError("remove needs a position or an item_id")
+        waiting = player.queue.items
+        if not waiting:
+            raise UserError("📭 Kuyruk boş!")
+        if not 1 <= position <= len(waiting):
+            raise UserError(f"❌ Geçersiz sıra! 1-{len(waiting)} arasında olmalı.")
+        item_id = waiting[position - 1].id
+    item = player.remove(item_id)
+    if item is None:
+        raise UserError("❌ Bu şarkı artık kuyrukta değil!")
+    call.op = item.id
+    return item
+
+
+async def _clear(player: Player, call: _Call) -> int:
+    return player.clear()
+
+
+ACTIONS: dict[str, Callable[..., Awaitable[Any]]] = {
+    "skip": _skip,
+    "previous": _previous,
+    "pause": _pause,
+    "resume": _resume,
+    "stop": _stop,
+    "seek": _seek,
+    "filter": _filter,
+    "volume": _volume,
+    "loop": _loop,
+    "crossfade": _crossfade,
+    "autoplay": _autoplay,
+    "shuffle": _shuffle,
+    "remove": _remove,
+    "clear": _clear,
+}

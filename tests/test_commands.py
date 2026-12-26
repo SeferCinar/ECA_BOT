@@ -1,0 +1,538 @@
+import asyncio
+import logging
+import time
+
+import pytest
+from fakes import FakeResolver, Rig, settle, song, stream_of
+
+from eca_bot.core.commands import ACTIONS, Commands, parse_seek
+from eca_bot.core.errors import UserError
+from eca_bot.model import Actor, Priority, Requester, Track
+from eca_bot.player.player import State
+from eca_bot.youtube.errors import TEXTS, YouTubeError
+
+ID = "dQw4w9WgXcQ"
+LINK = f"https://youtu.be/{ID}?si=abc"
+ALI = Actor(Requester(1, "Ali"), "discord")
+VELI = Actor(Requester(7, "Veli"), "card")
+GUILD = 5
+
+
+class FakeYouTube(FakeResolver):
+    """`found` and `lists[ref]` are results, or exceptions to raise."""
+
+    def __init__(self):
+        super().__init__()
+        self.found = []
+        self.lists = {}
+        self.asked = []
+
+    async def search(self, query, limit=5):
+        self.asked.append(query)
+        if isinstance(self.found, asyncio.Future):
+            return await self.found
+        return self._give(self.found)
+
+    async def collection(self, ref, limit=500):
+        self.asked.append((ref, limit))
+        return self._give(self.lists[ref])
+
+    @staticmethod
+    def _give(result):
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+@pytest.fixture
+async def rig(caplog):
+    rig = Rig()
+    rig.youtube = rig.player._resolver = rig.resolver = FakeYouTube()
+    rig.commands = Commands(rig.youtube, rig.bus, lambda guild_id: rig.player)
+    yield rig
+    await rig.commands.close()
+    await rig.player.detach()
+    await settle()
+    assert rig.open_decks == []
+    assert "never retrieved" not in caplog.text
+
+
+@pytest.fixture
+async def playing(rig):
+    """A is playing, B and C wait."""
+    await rig.play(song("A"), song("B"), song("C"))
+    rig.deck.play(60)
+    rig.events.clear()
+    return rig
+
+
+def tracks(*names):
+    return [Track(f"yt:{name}", name, "Sanatçı", 200) for name in names]
+
+
+def last_command(rig):
+    (event,) = rig.of_kind("command")
+    return event
+
+
+async def refused(work):
+    with pytest.raises(UserError) as caught:
+        await work
+    return str(caught.value)
+
+
+# --- play ---
+
+
+async def test_link_is_queued_without_waiting(playing):
+    rig = playing
+    held = rig.youtube.results[f"yt:{ID}"] = asyncio.get_running_loop().create_future()
+    added = await rig.commands.play(GUILD, LINK, ALI)
+    (item,) = added.items
+    assert rig.player.queue.items[-1] is item and item.requester is ALI.requester
+    assert (added.position, added.paused, added.title) == (3, False, None)
+    # The worker replaces a title only if it is the address.
+    assert item.track.title == item.track.url == f"https://www.youtube.com/watch?v={ID}"
+    await settle()
+    assert rig.youtube.calls[-1] == (f"yt:{ID}", Priority.BACKGROUND, item.id)
+
+    rig.events.clear()
+    full = Track(f"yt:{ID}", "Başlık", "Sanatçı", 200)
+    held.set_result(stream_of(full))
+    await settle()
+    assert item.track == full and item.stream.track == full
+    assert [e.kind for e in rig.events] == ["player_changed"]
+
+
+async def test_link_that_plays_at_once_is_looked_up_only_by_the_player(rig):
+    await rig.player.attach(rig.output)
+    added = await rig.commands.play(GUILD, LINK, ALI)
+    await settle()
+    assert added.position == 0 and rig.player.current is added.items[0]
+    assert [priority for _, priority, _ in rig.youtube.calls] == [Priority.NOW]
+
+
+async def test_looked_up_address_is_used_when_the_song_plays(playing):
+    rig = playing
+    await rig.commands.play(GUILD, LINK, ALI)
+    await settle()
+    calls = len(rig.youtube.calls)
+    rig.player.queue.items = rig.player.queue.items[-1:]
+    await rig.commands.do(GUILD, "skip", ALI)
+    await settle()
+    assert rig.deck.key == f"yt:{ID}"
+    assert len(rig.youtube.calls) == calls
+
+
+async def test_failed_lookup_is_silent(playing, caplog):
+    rig = playing
+    rig.youtube.results[f"yt:{ID}"] = YouTubeError("unavailable", "Private video")
+    rig.youtube.results["url:https://example.com/a"] = RuntimeError("boom")
+    await rig.commands.play(GUILD, LINK, ALI)
+    await rig.commands.play(GUILD, "https://example.com/a", ALI)
+    await settle()
+    assert not rig.commands._lookups and caplog.records == []
+    assert len(rig.player.queue.items) == 4
+    assert all(e.level != "warning" for e in rig.events)
+
+
+async def test_lookup_of_a_removed_song_changes_nothing(playing):
+    rig = playing
+    held = rig.youtube.results[f"yt:{ID}"] = asyncio.get_running_loop().create_future()
+    (item,) = (await rig.commands.play(GUILD, LINK, ALI)).items
+    await settle()
+    await rig.commands.do(GUILD, "remove", ALI, item_id=item.id)
+    rig.events.clear()
+    held.set_result(stream_of(Track(f"yt:{ID}", "Başlık")))
+    await settle()
+    assert item.stream is None and rig.events == []
+
+
+async def test_close_cancels_lookups(playing):
+    rig = playing
+    held = rig.youtube.results[f"yt:{ID}"] = asyncio.get_running_loop().create_future()
+    await rig.commands.play(GUILD, LINK, ALI)
+    await settle()
+    await rig.commands.close()
+    assert held.cancelled() and not rig.commands._lookups
+
+
+async def test_text_plays_first_result(rig):
+    await rig.player.attach(rig.output)
+    rig.youtube.found = tracks("A", "B")
+    added = await rig.commands.play(GUILD, "  bir şarkı ", ALI)
+    await settle()
+    assert rig.youtube.asked == ["bir şarkı"]
+    assert [item.track.title for item in added.items] == ["A"]
+    assert added.items[0].track.artist == "Sanatçı"
+    assert (added.position, added.title) == (0, None)
+    assert rig.player.state is State.PLAYING
+
+
+async def test_no_results(rig):
+    assert await refused(rig.commands.play(GUILD, "yok", ALI)) == "🔍 Sonuç bulunamadı: yok"
+    assert await refused(rig.commands.search("yok")) == "🔍 Sonuç bulunamadı: yok"
+    assert rig.player.queue.items == []
+
+
+async def test_empty_text_is_not_searched(rig):
+    for text in ("", "   "):
+        assert "yazmalısın" in await refused(rig.commands.play(GUILD, text, ALI))
+        assert "yazmalısın" in await refused(rig.commands.search(text))
+    assert rig.youtube.asked == []
+
+
+async def test_collection_adds_all_in_order(playing):
+    rig = playing
+    rig.youtube.lists["PLabc"] = ("Listem", tracks("X", "Y", "Z"))
+    added = await rig.commands.play(GUILD, "https://www.youtube.com/playlist?list=PLabc", ALI)
+    assert rig.youtube.asked == [("PLabc", 500)]
+    assert (added.title, added.position, len(added.items)) == ("Listem", 3, 3)
+    assert rig.queued == ["B", "C", "X", "Y", "Z"]
+    assert last_command(rig).op is None
+    await settle()
+    assert len(rig.youtube.calls) == 1  # nothing is looked up for lists
+
+
+async def test_empty_collection(rig):
+    rig.youtube.lists["PLabc"] = ("Listem", [])
+    text = await refused(rig.commands.play(GUILD, "youtube.com/playlist?list=PLabc", ALI))
+    assert text.startswith("📭")
+
+
+async def test_paused_flag(playing):
+    rig = playing
+    await rig.commands.do(GUILD, "pause", ALI)
+    assert (await rig.commands.add_track(GUILD, tracks("X")[0], ALI)).paused is True
+    await rig.commands.do(GUILD, "resume", ALI)
+    assert (await rig.commands.add_track(GUILD, tracks("Y")[0], ALI)).paused is False
+
+
+async def test_songs_wait_without_an_output(rig):
+    first = await rig.commands.add_track(GUILD, tracks("X")[0], ALI)
+    second = await rig.commands.play(GUILD, LINK, ALI)
+    assert (first.position, second.position) == (1, 2)
+    assert rig.player.state is State.IDLE
+
+
+async def test_user_songs_replace_autoplay_songs(playing):
+    rig = playing
+    rig.player.queue.items = [song("Pick", autoplay=True)]
+    added = await rig.commands.add_track(GUILD, tracks("X")[0], ALI)
+    assert added.position == 1 and rig.queued == ["X"]
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "http://localhost:8080/a",
+        "http://LOCALHOST./a",
+        "http://localhost../a",
+        "http://pot-provider:4416/",
+        "http://nas.local/a.mp3",
+        "http://db.internal",
+        "http://x.localhost",
+        "http://127.0.0.1/",
+        "http://user:pw@127.0.0.1/",
+        "http://10.0.0.5",
+        "http://192.168.1.1:80",
+        "http://169.254.169.254/latest",
+        "http://100.64.0.1",
+        "http://0.0.0.0",
+        "http://224.0.0.1",
+        "http://[::1]/",
+        "http://[fe80::1]",
+        "http://[fc00::1]:80/x",
+        "http://[::ffff:10.0.0.1]",
+        "http://127.1",
+        "http://2130706433",
+        "http://0x7f.0.0.1",
+        "http://0177.0.0.1",
+        "http://１２７。0.0.1/",
+        "http://127%2E0.0.1/",
+        "http://127.0.0.1\\@example.com/",
+        "http://a..é/",
+    ],
+)
+async def test_local_addresses_are_refused(rig, link):
+    assert "herkese açık" in await refused(rig.commands.play(GUILD, link, ALI))
+    assert rig.player.queue.items == [] and rig.youtube.calls == []
+
+
+@pytest.mark.parametrize("host", ["rr1---sn-x.googlevideo.com", "GOOGLEVIDEO.com."])
+async def test_expiring_addresses_are_refused(rig, host):
+    text = await refused(rig.commands.play(GUILD, f"https://{host}/videoplayback?expire=1", ALI))
+    assert "geçersiz olur" in text and rig.player.queue.items == []
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://soundcloud.com/a/b",
+        "https://8.8.8.8/a.mp3",
+        "http://[2606:4700::1111]/a",
+        "https://müzik.example/a",
+        "https://notgooglevideo.com/a",
+    ],
+)
+async def test_other_addresses_are_queued(rig, link):
+    (item,) = (await rig.commands.play(GUILD, link, ALI)).items
+    assert item.track == Track(f"url:{link}", link, url=link)
+
+
+# --- Failures ---
+
+
+async def test_youtube_error_becomes_user_error(rig):
+    rig.youtube.found = YouTubeError("bot_check", "Sign in")
+    assert await refused(rig.commands.play(GUILD, "x", ALI)) == TEXTS["bot_check"]
+    event = last_command(rig)
+    assert (event.level, event.data["error"]) == ("info", TEXTS["bot_check"])
+    assert "Sign in" not in str(event)
+
+
+async def test_unexpected_error_is_logged_and_hidden(rig, caplog):
+    rig.youtube.found = RuntimeError("boom")
+    text = await refused(rig.commands.play(GUILD, "x", ALI))
+    assert "boom" not in text
+    event = last_command(rig)
+    assert (event.level, event.data["error"]) == ("error", text)
+    assert [r.exc_info[0] for r in caplog.records] == [RuntimeError]
+
+
+async def test_cancelled_command_does_not_look_successful(rig, caplog):
+    caplog.set_level(logging.DEBUG)
+    rig.youtube.found = asyncio.get_running_loop().create_future()
+    task = asyncio.create_task(rig.commands.play(GUILD, "x", ALI))
+    await settle()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert "error" in last_command(rig).data
+    assert caplog.records == []
+
+
+async def test_unknown_action(rig):
+    with pytest.raises(ValueError, match="dance"):
+        await rig.commands.do(GUILD, "dance", ALI)
+
+
+@pytest.mark.parametrize(
+    "action,args,needle",
+    [
+        ("volume", {"level": 101}, "0-100"),
+        ("volume", {"level": -1}, "0-100"),
+        ("crossfade", {"seconds": 13}, "0-12"),
+        ("crossfade", {"seconds": -1}, "0-12"),
+        ("remove", {"position": 0}, "1-2"),
+        ("remove", {"position": 3}, "1-2"),
+        ("remove", {"item_id": "gone"}, "kuyrukta değil"),
+        ("loop", {"mode": "both"}, "off, song, queue"),
+        ("filter", {"name": "loud"}, "off, bassboost"),
+        ("seek", {"to": "abc"}, "1:30"),
+        ("seek", {"to": "3:20"}, "3:20"),
+    ],
+)
+async def test_limits(playing, action, args, needle):
+    player = playing.player
+
+    def settings():
+        return (player.volume, player.crossfade, player.queue.loop, player.filter, player.position)
+
+    before = settings()
+    text = await refused(playing.commands.do(GUILD, action, ALI, **args))
+    assert needle in text
+    assert settings() == before and playing.queued == ["B", "C"]
+    assert last_command(playing).data["error"] == text
+    assert last_command(playing).level == "info"
+    assert not playing.of_kind("player_changed")
+
+
+async def test_commands_that_need_songs(rig):
+    for action, args in (("skip", {}), ("seek", {"to": "5"}), ("pause", {}), ("stop", {})):
+        assert "çalmıyor" in await refused(rig.commands.do(GUILD, action, ALI, **args))
+    assert "Kuyruk boş" in await refused(rig.commands.do(GUILD, "remove", ALI, position=1))
+    assert "en az 2" in await refused(rig.commands.do(GUILD, "shuffle", ALI))
+    assert await rig.commands.do(GUILD, "clear", ALI) == 0
+
+
+# --- Actions ---
+
+
+async def test_skip_and_previous(playing):
+    rig, a = playing, playing.player.current
+    assert await rig.commands.do(GUILD, "skip", VELI) is a
+    assert last_command(rig).op == a.id
+    (ended,) = rig.of_kind("play_ended")
+    assert (ended.data["by_id"], ended.data["by_name"]) == (7, "Veli")
+    await settle()
+    rig.events.clear()
+    assert await rig.commands.do(GUILD, "previous", VELI) is a
+    assert last_command(rig).op == a.id and rig.player.current is a
+
+
+async def test_pause_resume_stop(playing):
+    rig, a = playing, playing.player.current
+    for action, state in (("pause", State.PAUSED), ("resume", State.PLAYING)):
+        assert await rig.commands.do(GUILD, action, ALI) is None
+        assert rig.player.state is state
+    assert await rig.commands.do(GUILD, "stop", ALI) is None
+    assert rig.player.state is State.IDLE and rig.queued == []
+    assert [e.op for e in rig.of_kind("command")] == [a.id, a.id, None]
+
+
+async def test_seek_returns_the_new_position(playing):
+    assert await playing.commands.do(GUILD, "seek", ALI, to="+15") == 75
+    assert playing.deck.start == 75
+    assert await playing.commands.do(GUILD, "seek", ALI, to="-1:20") == 0
+
+
+async def test_settings(playing):
+    do, player = playing.commands.do, playing.player
+    assert await do(GUILD, "filter", ALI, name="nightcore") is None
+    assert player.filter == "nightcore" and playing.deck.filter == "nightcore"
+    for name in ("off", None):
+        await do(GUILD, "filter", ALI, name=name)
+        assert player.filter is None
+    await do(GUILD, "volume", ALI, level=100)
+    await do(GUILD, "crossfade", ALI, seconds=12)
+    await do(GUILD, "loop", ALI, mode="queue")
+    assert (player.volume, player.crossfade, player.queue.loop) == (100, 12, "queue")
+    assert await do(GUILD, "autoplay", ALI, on=None) is True
+    assert await do(GUILD, "autoplay", ALI, on=True) is True
+    assert await do(GUILD, "autoplay", ALI, on=None) is False
+    assert player.autoplay is False
+
+
+async def test_queue_actions(playing):
+    do, (b, c) = playing.commands.do, playing.player.queue.items
+    assert await do(GUILD, "remove", ALI, position=2) is c
+    assert await do(GUILD, "remove", ALI, item_id=b.id) is b
+    assert [e.op for e in playing.of_kind("command")] == [c.id, b.id]
+    playing.player.add([b, c])
+    await do(GUILD, "shuffle", ALI)
+    assert sorted(playing.queued) == ["B", "C"]
+    playing.events.clear()
+    assert await do(GUILD, "clear", ALI) == 2
+    assert playing.queued == [] and playing.title == "A"
+    assert len(playing.of_kind("player_changed")) == 1
+
+
+ARGUMENTS = {
+    "seek": {"to": "10"},
+    "filter": {"name": "8d"},
+    "volume": {"level": 10},
+    "loop": {"mode": "song"},
+    "crossfade": {"seconds": 3},
+    "remove": {"position": 1},
+}
+
+
+@pytest.mark.parametrize("action", [*ACTIONS, "play", "add_track", "search"])
+async def test_every_action_is_logged_with_actor(playing, action):
+    rig = playing
+    rig.youtube.found = tracks("X")
+    match action:
+        case "play":
+            await rig.commands.play(GUILD, "x", VELI)
+        case "add_track":
+            await rig.commands.add_track(GUILD, tracks("X")[0], VELI)
+        case "search":
+            assert await rig.commands.search("x", VELI, GUILD) == tracks("X")
+        case "resume":
+            rig.player.pause()
+            await rig.commands.do(GUILD, action, VELI)
+        case _:
+            await rig.commands.do(GUILD, action, VELI, **ARGUMENTS.get(action, {}))
+    event = last_command(rig)
+    assert (event.level, event.guild_id) == ("info", GUILD)
+    assert event.data.pop("seconds") >= 0
+    assert event.data == {"action": action, "via": "card", "user_id": 7, "user_name": "Veli"}
+    if action in ("play", "add_track"):
+        assert event.op == rig.player.queue.items[-1].id
+
+
+def test_players_are_created_on_first_use():
+    made = []
+
+    def make(guild_id):
+        made.append(guild_id)
+        return Rig().player
+
+    commands = Commands(FakeYouTube(), Rig().bus, make)
+    assert commands.players == []
+    first = commands.player(1)
+    assert commands.player(1) is first and commands.players == [first]
+    assert made == [1]
+
+
+# --- parse_seek ---
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("1:30", 90),
+        ("90", 90),
+        (" 1:02:03 ", 3723),
+        ("0:05", 5),
+        ("90:00", 5400),
+        ("+15", 75.5),
+        ("+ 15", 75.5),
+        ("+1:00", 120.5),
+        ("-10", 50.5),
+        ("-90", 0),
+        ("-1:00:00", 0),
+    ],
+)
+def test_parse_seek(text, expected):
+    assert parse_seek(text, 60.5) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", " ", "abc", "+", "-", "1:", ":30", "1:2:3:4", "1.5", "1:60", "1:60:00", "1:-30", "--5",
+     "²", "9" * 5000, "1 30", "1:30\n5"],
+)  # fmt: skip
+def test_parse_seek_rejects_nonsense(text):
+    with pytest.raises(UserError, match="1:30"):
+        parse_seek(text, 60)
+
+
+# --- What the player offers for this ---
+
+
+async def test_player_queue_methods_announce_changes(playing):
+    player, (b, c) = playing.player, playing.player.queue.items
+    changes = [
+        lambda: player.reorder([c.id, b.id]),
+        player.shuffle,
+        lambda: player.remove(b.id),
+        player.clear,
+    ]
+    for number, change in enumerate(changes, 1):
+        change()
+        assert len(playing.of_kind("player_changed")) == number
+    assert player.remove(b.id) is None and player.clear() == 0
+    assert len(playing.of_kind("player_changed")) == len(changes)
+
+
+async def test_reorder_drops_a_song_prepared_too_early(playing):
+    player, (b, c) = playing.player, playing.player.queue.items
+    await playing.reach(12)
+    prepared = playing.decks[-1]
+    assert prepared.key == "yt:B" and not prepared.closed
+    player.reorder([c.id, b.id])
+    assert prepared.closed
+
+
+async def test_learn_only_for_items_that_matter(playing):
+    player, (b, _) = playing.player, playing.player.queue.items
+    stream = stream_of(Track("yt:B", "Yeni ad"), time.time() + 9000)
+    player.learn(b, stream)
+    assert b.stream is stream and b.track.title == "Yeni ad"
+    player.learn(player.current, stream_of(Track("yt:A", "Yeni A", duration=200)))
+    assert playing.title == "Yeni A"
+    gone = song("Gone")
+    player.learn(gone, stream)
+    assert gone.stream is None

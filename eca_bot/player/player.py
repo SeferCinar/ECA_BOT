@@ -219,6 +219,36 @@ class Player:
         else:
             self._announce.changed()
 
+    def remove(self, item_id: str) -> QueueItem | None:
+        item = self.queue.remove(item_id)
+        if item is not None:
+            self._queue_changed()
+        return item
+
+    def clear(self) -> int:
+        """Empty the queue. The current song plays on."""
+        count = self.queue.clear()
+        if count:
+            self._queue_changed()
+        return count
+
+    def shuffle(self) -> None:
+        self.queue.shuffle()
+        self._queue_changed()
+
+    def reorder(self, ids: list[str]) -> None:
+        self.queue.reorder(ids)
+        self._queue_changed()
+
+    def _queue_changed(self) -> None:
+        self._discard_stale_next()
+        self._announce.changed()
+
+    def learn(self, item: QueueItem, stream: Stream) -> None:
+        """Keep an address and details that were found elsewhere, if `item` still matters."""
+        if item is self.current or item in self.queue.items:
+            self._store_stream(item, stream)
+
     def skip(self, by: Requester) -> QueueItem:
         """Go to the next song. Returns the skipped one."""
         if self._play is None:

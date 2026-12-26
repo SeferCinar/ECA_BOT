@@ -4,7 +4,7 @@ from collections.abc import Iterable
 
 from eca_bot.model import QueueItem
 
-_LOOP_MODES = ("off", "song", "queue")
+LOOP_MODES = ("off", "song", "queue")
 _REASONS = ("ended", "skipped", "failed", "stopped", "back")
 
 
@@ -22,7 +22,7 @@ class Queue:
 
     @loop.setter
     def loop(self, mode: str) -> None:
-        if mode not in _LOOP_MODES:
+        if mode not in LOOP_MODES:
             raise ValueError(f"unknown loop mode: {mode!r}")
         self._loop = mode
 
