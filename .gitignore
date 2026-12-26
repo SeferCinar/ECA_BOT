@@ -1,6 +1,8 @@
 .env
 data/
 cookies/
+cookies.txt
+*.cookies
 .venv/
 panel/node_modules/
 __pycache__/

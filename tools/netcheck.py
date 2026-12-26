@@ -13,6 +13,7 @@ import contextlib
 import functools
 import importlib.util
 import io
+import itertools
 import json
 import re
 import shutil
@@ -28,7 +29,9 @@ from pathlib import Path
 
 HOSTS = ("discord.com", "gateway.discord.gg", "www.youtube.com")
 GATEWAY_URL = "https://discord.com/api/v10/gateway"
-VIDEO_URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+VIDEO_IDS = ("dQw4w9WgXcQ", "4wOLVrGHiIU")
+# None leaves the choice to yt-dlp. The clients differ in whether their addresses can be fetched.
+CLIENTS = {"default": None, "visionos": "visionos"}
 # Discord's edge rejects the default urllib agent.
 USER_AGENT = "DiscordBot (netcheck, 1.0)"
 AUDIO_BYTES = 256 * 1024
@@ -129,13 +132,13 @@ class Log:
     """Collects yt-dlp output instead of letting it reach the terminal."""
 
     def __init__(self):
-        self.debugs, self.problems = [], []
+        self.problems = []
 
     def debug(self, message):
-        self.debugs.append(message)
+        pass
 
     def info(self, message):
-        self.debugs.append(message)
+        pass
 
     def warning(self, message):
         self.problems.append(message)
@@ -144,7 +147,24 @@ class Log:
         self.problems.append(message)
 
 
-def extract(runtime, cookiefile, pot_url):
+def has_po_token(url):
+    """A token that was really produced ends up in the address, as a parameter or path part."""
+    parts = urllib.parse.urlsplit(url)
+    return "pot" in urllib.parse.parse_qs(parts.query) or "/pot/" in parts.path
+
+
+def extractor_args(player_client, pot_url):
+    args = {"youtube": {}}
+    if player_client:
+        args["youtube"]["player_client"] = [player_client]
+    if pot_url:
+        # "always" so that the provider is exercised even if the client could do without.
+        args["youtube"]["fetch_pot"] = ["always"]
+        args["youtubepot-bgutilhttp"] = {"base_url": [pot_url]}
+    return args
+
+
+def extract(video_id, player_client, runtime, cookiefile, pot_url):
     import yt_dlp
 
     log = Log()
@@ -155,18 +175,13 @@ def extract(runtime, cookiefile, pot_url):
         "cachedir": False,
         "socket_timeout": TIMEOUT,
         "js_runtimes": {runtime: {}},
+        "extractor_args": extractor_args(player_client, pot_url),
     }
     if cookiefile:
         options["cookiefile"] = cookiefile
-    if pot_url:
-        # "always" so that the provider is exercised even if the client could do without.
-        options["extractor_args"] = {
-            "youtube": {"fetch_pot": ["always"]},
-            "youtubepot-bgutilhttp": {"base_url": [pot_url]},
-        }
     try:
         with yt_dlp.YoutubeDL(options) as ydl:
-            info = ydl.extract_info(VIDEO_URL, download=False)
+            info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
     except Exception as error:
         warnings = "; ".join(log.problems[:2])
         raise RuntimeError(f"{error} | {warnings}") from None
@@ -179,8 +194,7 @@ def extract(runtime, cookiefile, pot_url):
         f"cookies={'yes' if cookiefile else 'no'}"
     )
     if pot_url:
-        generated = any("PO Token for" in message for message in log.debugs)
-        detail += f", pot-token={'yes' if generated else 'no'}"
+        detail += f", pot-token={'yes' if has_po_token(info['url']) else 'no'}"
     if log.problems:
         detail += f", warning: {log.problems[0]}"
     return detail, (info["url"], info.get("http_headers") or {})
@@ -222,8 +236,13 @@ def main():
         if args.cookies:
             copy = Path(workdir, "cookies.txt")
             cookiefile = check("cookies", lambda: load_cookies(args.cookies, copy))
-        stream = check("yt-extract", lambda: extract(args.js_runtime, cookiefile, pot_url))
-    check("yt-audio", lambda: download_start(stream))
+        for video_id, (mode, player_client) in itertools.product(VIDEO_IDS, CLIENTS.items()):
+            name = f"{video_id}:{mode}"
+            run = functools.partial(
+                extract, video_id, player_client, args.js_runtime, cookiefile, pot_url
+            )
+            stream = check(f"yt-extract:{name}", run)
+            check(f"yt-audio:{name}", functools.partial(download_start, stream))
     return 1 if failed else 0
 
 
