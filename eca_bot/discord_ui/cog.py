@@ -153,11 +153,13 @@ class MusicCog(
 
     # --- Adding songs ---
 
-    @ext.slash_command(description="Müzik çal: şarkı adı veya link")
+    @ext.slash_command(description="Müzik çal: şarkı adı, link, liste veya kendi dosyan")
     async def play(
         self,
         inter: disnake.ApplicationCommandInteraction,
-        query: str = ext.Param(description="Şarkı adı veya YouTube linki"),
+        query: str = ext.Param(
+            description="Şarkı adı, link, YouTube listesi veya müzik klasöründeki dosyanın tam adı"
+        ),
         download: str = ext.Param(
             default="off",
             choices={"aç": "on", "kapat": "off"},

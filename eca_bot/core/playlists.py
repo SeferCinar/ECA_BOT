@@ -1,6 +1,7 @@
 """Playlists: saved ones, whose songs the bot keeps, and linked ones, which YouTube keeps."""
 
 import asyncio
+import logging
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 
@@ -13,6 +14,8 @@ from eca_bot.storage.library import KEY_PREFIX, Library
 from eca_bot.storage.playlists import Playlist, PlaylistStore, folded
 from eca_bot.youtube import links
 from eca_bot.youtube.client import YouTube
+
+logger = logging.getLogger(__name__)
 
 LIMIT = COLLECTION_LIMIT  # songs of one list
 MAX_NAME = 60
@@ -205,7 +208,11 @@ class Playlists:
 
     def _without_missing_files(self, tracks: list[Track]) -> list[Track]:
         """Reads the music folder, so not for the event loop."""
-        files = self._library.paths(tracks)
+        try:
+            files = self._library.paths(tracks)
+        except OSError as error:  # then none is known to be missing
+            logger.warning("could not look for the songs of a playlist: %s", error)
+            return tracks
         return [
             track for track in tracks if not track.key.startswith(KEY_PREFIX) or track.key in files
         ]

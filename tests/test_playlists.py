@@ -394,6 +394,19 @@ async def test_missing_local_file_is_left_out_with_a_note(rig):
     assert rig.queued == ["A", "Yerel"]
 
 
+async def test_no_song_is_left_out_while_the_folder_cannot_be_read(rig, caplog):
+    def refuse(tracks):
+        raise PermissionError(13, "Permission denied")
+
+    rig.library.files["yerel"] = LOCAL
+    await rig.fill("Yaz", "A")
+    await rig.lists.add(GUILD, "Yaz", "yerel", ALI)
+    rig.library.paths = refuse
+    played = await rig.lists.play(GUILD, "Yaz", ALI)
+    assert played.missing == 0 and rig.queued == ["A", "Yerel"]
+    assert "Permission denied" in caplog.text
+
+
 @pytest.fixture
 async def playing(rig):
     """A list "Bağlı" that is linked, a saved one "Yaz" with B, and A is playing."""

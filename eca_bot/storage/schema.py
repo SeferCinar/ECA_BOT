@@ -66,7 +66,8 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
             position REAL NOT NULL,
             PRIMARY KEY (guild_id, place)
         )""",
-        # `folded` is the name as texts.fold() makes it, `ref` the address of a linked list.
+        # `folded` is the name as storage.playlists.folded() makes it, `ref` the address of a
+        # linked list.
         """CREATE TABLE playlists (
             id INTEGER PRIMARY KEY,
             guild_id INTEGER NOT NULL,

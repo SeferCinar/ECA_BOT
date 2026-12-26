@@ -18,7 +18,10 @@ class Sources:
     async def resolve(self, track: Track, priority: Priority, op: str | None) -> Stream:
         if not track.key.startswith(KEY_PREFIX):
             return await self._youtube.resolve(track, priority, op)
-        found = await asyncio.to_thread(self._library.load, track)
+        try:
+            found = await asyncio.to_thread(self._library.load, track)
+        except OSError as error:
+            raise YouTubeError("file_unreadable", f"music folder: {error}") from error
         if found is None:
             raise YouTubeError("file_missing", f"not in the music folder: {track.key}")
         path, track = found

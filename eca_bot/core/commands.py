@@ -166,7 +166,12 @@ class Commands:
         """Like find(), but a list can be empty, and of a link only the address is known."""
         match links.parse(text):
             case links.Text(query):
-                if (track := await self._library.find(query)) is not None:
+                try:
+                    track = await self._library.find(query)
+                except OSError as error:  # songs of YouTube need no folder
+                    logger.warning("could not look for a song in the music folder: %s", error)
+                    track = None
+                if track is not None:
                     return None, [track]
                 return None, (await self._search(query))[:1]
             case links.Collection(ref):

@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 from typing import NamedTuple
@@ -76,7 +77,8 @@ class Library:
     """Finds files by the names that users type, and saves songs as new ones.
 
     Names from outside are only compared with those of the folder. The one name that becomes part
-    of a path is that of a new file, see _file_name(). The folder may be missing.
+    of a path is that of a new file, see _file_name(). The folder may be missing. But if it cannot
+    be read, looking for a file raises an OSError: nobody may take that for a file that is gone.
     """
 
     def __init__(self, folder: Path) -> None:
@@ -136,7 +138,12 @@ class Library:
 
     def remove_leftovers(self) -> None:
         """Remove what a killed process was saving. Only while nothing is being saved."""
-        for name in self._list():
+        try:
+            names = names_in(self._folder)
+        except OSError as error:
+            logger.warning("could not read the music folder: %s", error)
+            return
+        for name in names:
             file = self._folder / name
             if _IS_PART.fullmatch(name) and file.is_file() and not file.is_symlink():
                 _remove(file)
@@ -149,8 +156,8 @@ class Library:
         if length > MAX_SECONDS:
             raise UserError(_TOO_LONG)
         name = _file_name(track)
-        self._require_new(name)
         try:
+            self._require_new(name)
             self._folder.mkdir(exist_ok=True)
             free = shutil.disk_usage(self._folder).free
         except OSError as error:
@@ -214,31 +221,29 @@ class Library:
             full = [name for name in names if _comparable(name) == wanted]
             short = [name for name in names if _comparable(_stem(name)) == wanted]
             for hit in full + short:
-                if (file := self._file(hit)) is not None:
+                try:
+                    file = self._file(hit)
+                except OSError as error:
+                    logger.warning("could not look at the music file %s: %s", hit, error)
+                    continue
+                if file is not None:
                     return self._describe(hit, file)
         return None
 
     def _names(self) -> list[str]:
-        return [name for name in self._list() if os.path.splitext(name)[1].lower() in SUFFIXES]
-
-    def _list(self) -> list[str]:
-        try:
-            return os.listdir(self._folder)
-        except FileNotFoundError:
-            return []
-        except OSError as error:
-            logger.warning("could not read the music folder: %s", error)
-            return []
+        names = names_in(self._folder)
+        return [name for name in names if os.path.splitext(name)[1].lower() in SUFFIXES]
 
     def _file(self, name: str) -> Path | None:
         """The file behind `name`, one of _names(). Not if it is a link that leaves the folder."""
-        try:
-            file = (self._folder / name).resolve()
-            inside = file.is_relative_to(self._folder.resolve())
-        except OSError as error:
-            logger.warning("could not look at the music file %s: %s", name, error)
+        file = (self._folder / name).resolve()
+        if not file.is_relative_to(self._folder.resolve()):
             return None
-        return file if inside and file.is_file() else None
+        try:
+            mode = file.stat().st_mode  # is_file() would hide an error
+        except FileNotFoundError:
+            return None
+        return file if stat.S_ISREG(mode) else None
 
     def _describe(self, name: str, file: Path) -> Track | None:
         try:
@@ -254,6 +259,15 @@ class Library:
         track = _track(name, about)
         self._known[name] = file, changed, track
         return track
+
+
+def names_in(folder: Path) -> list[str]:
+    """What is in there: nothing if there is no such folder. Raises an OSError if it cannot be
+    read, as what is in it is then not known. (glob() would find nothing.)"""
+    try:
+        return os.listdir(folder)
+    except FileNotFoundError:
+        return []
 
 
 def name_of(track: Track) -> str:

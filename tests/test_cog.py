@@ -73,6 +73,8 @@ async def test_every_command_is_registered():
         for option in command.options:
             assert 0 < len(option.description) <= 100
             options[command.name, option.name] = option
+    query = options["play", "query"].description
+    assert "liste" in query and "dosya" in query
     assert set(options) == {
         ("play", "query"),
         ("play", "download"),

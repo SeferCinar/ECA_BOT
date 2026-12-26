@@ -8,7 +8,6 @@ own: it is imported once, at the first start that finds it whole.
 import asyncio
 import json
 import logging
-import os
 import re
 import shutil
 import sqlite3
@@ -25,7 +24,7 @@ from eca_bot.core.playlists import LIMIT, MAX_NAME
 from eca_bot.core.texts import without_unseen
 from eca_bot.model import Track
 from eca_bot.storage.db import Database
-from eca_bot.storage.library import KEY_PREFIX, Library
+from eca_bot.storage.library import KEY_PREFIX, Library, names_in
 from eca_bot.storage.playlists import folded
 from eca_bot.storage.recorder import storable, upsert_track
 from eca_bot.youtube import links
@@ -119,6 +118,7 @@ async def _import_parts(
     marks = dict(await db.run(lambda con: con.execute(query, (f"{_MARK}*",)).fetchall()))
     if _PLAYS_MARK not in marks and (plays := await asyncio.to_thread(_read_plays, folder)):
         marks[_PLAYS_MARK] = await db.run(lambda con: _write_plays(con, plays))
+        logger.info("imported stats.db of v1: %d plays", len(plays.rows))
         yield Imported(len(plays.rows), 0, 0, [])
 
     files = await asyncio.to_thread(_list_files, folder / "playlists")
@@ -132,7 +132,16 @@ async def _import_parts(
     for file in files:
         if (old_list := await asyncio.to_thread(_read_list, file)) is None:
             continue
-        if (songs := await _find_songs(old_list, library)) is None:
+        try:
+            songs = await _find_songs(old_list, library)
+        except OSError as error:
+            logger.warning(
+                "the v1 playlist %s waits, the music folder cannot be read: %s",
+                old_list.name,
+                error,
+            )
+            continue
+        if songs is None:
             logger.warning(
                 "the v1 playlist %s waits for its songs: copy the music to DATA_DIR/music first",
                 old_list.name,
@@ -148,6 +157,7 @@ async def _import_parts(
                 ", ..." if len(missing) > SHOWN else "",
             )
         await db.run(partial(_write_list, _mark_of(file), guild_id, old_list.name, tracks))
+        logger.info("imported the v1 playlist %s: %d songs", old_list.name, len(tracks))
         yield Imported(0, 1, len(tracks), missing)
 
 
@@ -168,7 +178,8 @@ def _guild_of_lists(plays_mark: str | None, guild_ids: list[int]) -> int | None:
 
 async def _find_songs(old_list: _OldList, library: Library) -> tuple[list[Track], list[str]] | None:
     """The songs v2 can play, and what the others are called. None if there are files among them
-    but the library has not a single one: then the music was not copied yet."""
+    but the library has not a single one: then the music was not copied yet. Raises an OSError if
+    the library cannot be read."""
     found: dict[str, Track] = {}
     left_out = []
     files, files_found = 0, 0
@@ -215,10 +226,8 @@ def _watch_link(video_id: str) -> str:
 
 
 def _list_files(folder: Path) -> list[Path]:
-    try:  # not glob(), which finds nothing in a folder that it may not read
-        names = os.listdir(folder)
-    except FileNotFoundError:
-        return []
+    try:
+        names = names_in(folder)
     except OSError as error:
         logger.warning("could not read the playlists of v1, the next start tries again: %s", error)
         return []
@@ -285,13 +294,28 @@ def _opened(file: Path) -> Iterator[sqlite3.Connection]:
     beside = [each for each in beside if each.is_file() and each.stat().st_size]
     if not beside:
         with _connected(f"{file.absolute().as_uri()}?mode=ro&immutable=1") as connection:
+            _require_whole(connection, file)
             yield connection
         return
     with tempfile.TemporaryDirectory() as temporary:
         for each in (file, *beside):
             shutil.copyfile(each, Path(temporary, each.name))
-        with _connected(Path(temporary, file.name).absolute().as_uri()) as connection:
+        copy = Path(temporary, file.name)
+        with _connected(copy.absolute().as_uri()) as connection:
+            # The newest pages can still be in the other file, and the size counts below.
+            connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            _require_whole(connection, copy)
             yield connection
+
+
+def _require_whole(connection: sqlite3.Connection, file: Path) -> None:
+    """SQLite takes the end that is missing in the last page for zeros, and then does not see the
+    rows that were there."""
+    (pages,) = connection.execute("PRAGMA page_count").fetchone()
+    (page_size,) = connection.execute("PRAGMA page_size").fetchone()
+    size = file.stat().st_size
+    if size < pages * page_size:
+        raise sqlite3.DatabaseError(f"it has only {size} of {pages * page_size} bytes")
 
 
 @contextmanager

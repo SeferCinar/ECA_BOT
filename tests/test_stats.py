@@ -205,7 +205,14 @@ async def test_artists_are_grouped(plays):
     await plays.add("B", artist="Sezen Aksu")
     await plays.add("C", artist="Sezen Aksu, Tarkan")
     await plays.add("D", artist=" ")
-    assert (await plays.summary()).artists == [("Sezen Aksu", 3), ("Sezen Aksu, Tarkan", 1)]
+    await plays.add("E", artist="\t")
+    await plays.add("F", artist="\u00a0")
+    await plays.add("G", artist="\u00a0Tarkan\n")
+    assert (await plays.summary()).artists == [
+        ("Sezen Aksu", 3),
+        ("Tarkan", 1),
+        ("Sezen Aksu, Tarkan", 1),
+    ]
 
 
 # --- The embed ---

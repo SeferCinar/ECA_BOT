@@ -90,8 +90,9 @@ def _summary(
     most_played = song_counts.most_common(TOP)
     wanted = json.dumps([key for key, _ in most_played + most_skipped])
     tracks = {key: Track(key, *rest) for key, *rest in connection.execute(_TRACKS, (wanted,))}
-    artist_of = dict(connection.execute("SELECT key, trim(artist) FROM tracks"))
-    artists = ((artist_of[key], count) for key, count in song_counts.items())
+    artist_of = dict(connection.execute("SELECT key, artist FROM tracks"))
+    # Not trim() of SQLite, which takes away nothing but spaces.
+    artists = ((artist_of[key].strip(), count) for key, count in song_counts.items())
     return Summary(
         plays=len(songs),
         listened=total,

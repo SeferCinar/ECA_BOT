@@ -302,6 +302,34 @@ async def test_lists_wait_for_the_music(v1, caplog):
     assert await v1.run() is None
 
 
+@pytest.mark.parametrize("name", ["load", "find"])
+async def test_lists_wait_while_the_music_cannot_be_read(v1, monkeypatch, caplog, name):
+    """Else its songs would be left out for good."""
+
+    def refuse(*args):
+        raise PermissionError(13, "Permission denied")
+
+    v1.list("Yerel", "/app/music/a.mp3", "/app/music/yok.mp3")
+    v1.list("Web", LINK)
+    with monkeypatch.context() as patch:
+        patch.setattr(v1.library, name, refuse)
+        assert await v1.run() == Imported(0, 1, 1, [])
+    assert await v1.names() == ["Web"]
+    assert "Yerel" in caplog.text and "Permission denied" in caplog.text
+    assert await v1.run() == Imported(0, 1, 1, ["yok.mp3"])
+
+
+async def test_each_finished_part_is_logged(v1, caplog):
+    caplog.set_level(logging.INFO, "eca_bot")
+    v1.plays(play(), play(ended_at=1001.0))
+    v1.list("Yerel", "/app/music/a.mp3")
+    v1.list("Web", LINK)
+    await v1.run()
+    lines = [record.getMessage() for record in caplog.records]
+    assert len(lines) == 3 and "stats.db" in lines[0] and "2" in lines[0]
+    assert "Web" in lines[1] and "Yerel" in lines[2]
+
+
 async def test_exact_file_name_comes_first(v1, tmp_path, monkeypatch):
     def probe(file):
         if file.read_text("utf-8") != "audio":
@@ -534,7 +562,7 @@ async def test_failure_leaves_no_half_import(v1, caplog, table, expected, left):
     assert await v1.run() is None
 
 
-@pytest.mark.parametrize("cut", [100, 4096, 20_000, None])
+@pytest.mark.parametrize("cut", [1, 7, 100, 4096, 20_000, None])
 async def test_half_copied_stats_are_tried_again(v1, caplog, cut):
     v1.list("Liste")
     v1.plays(*(play(ended_at=1000.0 + n) for n in range(3000)))

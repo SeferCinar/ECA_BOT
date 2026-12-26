@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import logging
 import os
 import shutil
@@ -219,6 +220,60 @@ async def test_files_of_many_tracks_take_one_look_at_the_folder(music, library, 
     assert library.paths([Track("yt:a", "a")]) == {} and len(looks) == 1
 
 
+@pytest.fixture
+def lock(monkeypatch):
+    """Makes the music folder unreadable until the function that comes back is called."""
+    listdir, locked = os.listdir, [True]
+
+    def refuse(path):
+        if locked and Path(path).name == "music":
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return listdir(path)
+
+    def start():
+        monkeypatch.setattr(os, "listdir", refuse)
+        return locked.clear
+
+    return start
+
+
+async def test_unreadable_folder_is_not_an_empty_one(music, library, lock, caplog):
+    put(music, "a.mp3")
+    track = await library.find("a")
+    unlock = lock()
+    for look in (library.path, library.load, lambda track: library.paths([track])):
+        with pytest.raises(PermissionError):
+            look(track)
+    with pytest.raises(PermissionError):
+        await library.find("a")
+    with pytest.raises(UserError, match="yazılamadı"):
+        await library.check(named())
+    library.remove_leftovers()  # part of the start of the bot
+    assert "music folder" in caplog.text
+    with pytest.raises(YouTubeError) as caught:
+        await Sources(FakeYouTube(), library).resolve(track, Priority.NOW, "op")
+    assert caught.value.kind == "file_unreadable"
+    unlock()
+    assert library.path(track) is not None
+
+
+async def test_file_that_cannot_be_looked_at_is_not_a_missing_one(music, library, monkeypatch):
+    bad, good = put(music, "a.mp3"), put(music, "a.wav")
+    track, stat = Track("file:a.mp3", "a"), Path.stat
+
+    def refuse(path, **options):
+        if path.name == "a.mp3":
+            raise OSError(errno.EIO, "Input/output error")
+        return stat(path, **options)
+
+    monkeypatch.setattr(Path, "stat", refuse)
+    with pytest.raises(OSError):
+        library.path(track)
+    assert (await library.find("a")).key == f"file:{good.name}"
+    monkeypatch.undo()
+    assert library.path(track) == bad.resolve()
+
+
 async def test_missing_folder_is_an_empty_one(tmp_path, caplog):
     library = Library(tmp_path / "none")
     assert await library.find("a") is None
@@ -334,6 +389,28 @@ async def test_sources_ask_the_right_one(music, library):
     with pytest.raises(YouTubeError) as caught:
         await sources.resolve(track, Priority.NOW, "op")
     assert caught.value.kind == "file_missing"
+
+
+async def test_local_song_outlasts_an_unreadable_folder(music, rig, lock):
+    put(music, "a.mp3")
+    rig.player.add([song("first")])
+    await until(lambda: rig.player.state is State.PLAYING)
+    await rig.commands.play(GUILD, "a", ALI)
+    unlock = lock()
+    rig.player.skip(ALI.requester)
+    await until(lambda: rig.of_kind("track_failed"))
+    (failure,) = rig.of_kind("track_failed")
+    assert failure.message == TEXTS["file_unreadable"]
+    assert [item.track.key for item in rig.player._failures.songs] == ["file:a.mp3"]
+    unlock()
+
+
+async def test_unreadable_folder_does_not_keep_songs_of_youtube_away(music, rig, lock):
+    put(music, "a.mp3")
+    lock()
+    rig.youtube.found = [named()]
+    added = await rig.commands.play(GUILD, "a", ALI)
+    assert [item.track.key for item in added.items] == ["yt:a"]
 
 
 async def test_song_that_was_found_half_copied_is_played_whole(music, rig):

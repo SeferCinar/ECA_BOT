@@ -15,7 +15,7 @@ class YouTubeError(Exception):
 # about the reason.
 ACCESS_PROBLEMS = ("cookies", "bot_check", "blocked")
 
-# All but the first two are also used for other sites, and the last one only for local files.
+# All but the first two are also used for other sites, and the last two only for local files.
 TEXTS = {
     "cookies": "🍪 YouTube çerezleri geçersiz olduğu için YouTube oturumu yenilenmeli.",
     "bot_check": "🤖 YouTube bot doğrulaması istiyor, YouTube oturumu yenilenmeli.",
@@ -25,6 +25,7 @@ TEXTS = {
     "timeout": "⏱️ Site zamanında yanıt vermedi, tekrar dene.",
     "other": "❌ Bilgi alınırken beklenmeyen bir hata oluştu, tekrar dene.",
     "file_missing": "📁 Dosya artık kütüphanede yok.",
+    "file_unreadable": "📁 Müzik klasörü şu an okunamıyor, biraz sonra tekrar dene.",
 }
 
 # First match wins. A private or age-restricted video also says "sign in ... use --cookies",
