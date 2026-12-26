@@ -1,4 +1,5 @@
 import asyncio
+import gc
 import logging
 import os
 import sys
@@ -51,8 +52,8 @@ def of_kind(youtube, kind):
     return [event for event in youtube.seen if event.kind == kind]
 
 
-def song(title):
-    return Track("yt:x", title)
+def song(title, key=None):
+    return Track(f"yt:{key or title}", title)
 
 
 async def pid(youtube):
@@ -270,10 +271,10 @@ def assert_every_job_was_closed(youtube):
 
 async def test_cancelled_job_interrupted_by_a_restart_is_closed(start):
     youtube = start(timeout=0.5)
-    first = asyncio.create_task(youtube.resolve(song("hang"), op="1"))
+    first = asyncio.create_task(youtube.resolve(song("hang", "a"), op="1"))
     await wait_until(lambda: youtube.jobs)
     await asyncio.sleep(0.1)
-    second = asyncio.create_task(youtube.resolve(song("hang"), op="2"))
+    second = asyncio.create_task(youtube.resolve(song("hang", "b"), op="2"))
     await wait_until(lambda: len(youtube.jobs) == 2)
     second.cancel()
     with pytest.raises(YouTubeError):
@@ -305,6 +306,151 @@ async def test_cancelled_job_still_times_out(start):
     cancelled.cancel()
     await wait_until(lambda: "worker_restarted" in kinds(youtube))
     assert not youtube.jobs
+
+
+# --- Shared jobs ---
+
+
+async def hold(youtube, path):
+    """Keep one slot busy until `path` exists."""
+    blocker = asyncio.create_task(youtube.search(f"wait-for:{path}"))
+    await wait_until(lambda: youtube.jobs)
+    return blocker
+
+
+async def ask(youtube, title, priority=Priority.NOW, op=None):
+    task = asyncio.create_task(youtube.resolve(song(title), priority, op))
+    await asyncio.sleep(0)
+    return task
+
+
+def resolves(youtube):
+    """(kind, op) of all events of resolve jobs."""
+    return [(e.kind, e.op) for e in youtube.seen if e.data.get("name") == "resolve"]
+
+
+async def test_same_track_is_resolved_once(start, tmp_path):
+    youtube = start()
+    title = f"wait-for:{tmp_path / 'go'}"
+    first = await ask(youtube, title, Priority.BACKGROUND, "1")
+    await wait_until(lambda: youtube.jobs)
+    joined = [await ask(youtube, title, Priority.NOW, "2") for _ in range(2)]
+    other = await ask(youtube, "other", op="other")
+    await other
+    (tmp_path / "go").touch()
+    streams = await asyncio.gather(first, *joined)
+    assert [stream.track.title for stream in streams] == [title] * 3
+    assert [kind for kind, op in resolves(youtube) if op == "1"] == [
+        "youtube_job_started",
+        "youtube_job_finished",
+    ]
+    assert not [op for _, op in resolves(youtube) if op == "2"]
+
+
+async def test_finished_job_is_not_reused(start):
+    youtube = start()
+    for _ in range(2):
+        await youtube.resolve(song("a"))
+    assert len(of_kind(youtube, "youtube_job_started")) == 2
+
+
+async def test_urgent_caller_raises_a_waiting_job(start, tmp_path):
+    youtube = start(slots=1)
+    blocker = await hold(youtube, tmp_path / "go")
+    raised = [await ask(youtube, "raised", Priority.BACKGROUND, "raised")]
+    tasks = [
+        await ask(youtube, "prefetch", Priority.PREFETCH, "prefetch"),
+        await ask(youtube, "now", Priority.NOW, "now"),
+    ]
+    raised.append(await ask(youtube, "raised", Priority.NOW))
+    raised.append(await ask(youtube, "raised", Priority.PREFETCH))  # does not lower it again
+    tasks.append(await ask(youtube, "last", Priority.NOW, "last"))
+    (tmp_path / "go").touch()
+    await asyncio.gather(blocker, *raised, *tasks)
+    order = [op for kind, op in resolves(youtube) if kind == "youtube_job_started"]
+    assert order == ["now", "raised", "last", "prefetch"]
+
+
+async def test_cancelled_caller_does_not_affect_the_others(start, tmp_path):
+    youtube = start(slots=1)
+    blocker = await hold(youtube, tmp_path / "go")
+    waiting = [await ask(youtube, "a", op="a") for _ in range(3)]
+    waiting[0].cancel()  # the one that started the job, while it is queued
+    await asyncio.sleep(0)
+    title = f"wait-for:{tmp_path / 'go2'}"
+    sent = [await ask(youtube, title, op="b") for _ in range(2)]
+    (tmp_path / "go").touch()
+    await blocker
+    assert [(await task).track.title for task in waiting[1:]] == ["a", "a"]
+    await wait_until(lambda: youtube.jobs)
+    sent[0].cancel()  # while it is running
+    await asyncio.sleep(0)
+    (tmp_path / "go2").touch()
+    assert (await sent[1]).track.title == title
+    assert waiting[0].cancelled() and sent[0].cancelled()
+    assert resolves(youtube) == [
+        ("youtube_job_started", "a"),
+        ("youtube_job_finished", "a"),
+        ("youtube_job_started", "b"),
+        ("youtube_job_finished", "b"),
+    ]
+
+
+async def test_shared_job_is_dropped_when_every_caller_was_cancelled(start, tmp_path):
+    youtube = start(slots=1)
+    blocker = await hold(youtube, tmp_path / "go")
+    tasks = [await ask(youtube, "a") for _ in range(2)]
+    for task in tasks:
+        task.cancel()
+    await asyncio.wait(tasks)
+    assert not youtube._queue
+    again = await ask(youtube, "a", op="again")
+    (tmp_path / "go").touch()
+    await asyncio.gather(blocker, again)
+    assert resolves(youtube) == [
+        ("youtube_job_started", "again"),
+        ("youtube_job_finished", "again"),
+    ]
+
+
+async def test_abandoned_running_job_is_taken_up_again(start, tmp_path):
+    youtube = start()
+    title = f"wait-for:{tmp_path / 'go'}"
+    abandoned = await ask(youtube, title, op="1")
+    await wait_until(lambda: youtube.jobs)
+    abandoned.cancel()
+    await asyncio.wait([abandoned])
+    again = await ask(youtube, title, op="2")
+    (tmp_path / "go").touch()
+    assert (await again).track.title == title
+    assert [op for _, op in resolves(youtube)] == ["1", "1"]
+
+
+async def test_shared_job_survives_a_crash_if_one_caller_is_left(start, tmp_path):
+    youtube = start()
+    title = f"crash-once:{tmp_path / 'seen'}"
+    tasks = [await ask(youtube, title) for _ in range(3)]
+    await wait_until(lambda: youtube.jobs)
+    tasks[0].cancel()
+    assert [(await task).track.title for task in tasks[1:]] == [title] * 2
+    assert [kind for kind, _ in resolves(youtube)] == [
+        "youtube_job_started",
+        "youtube_job_finished",
+    ]
+
+
+async def test_every_caller_gets_the_error(start, caplog):
+    caplog.set_level(logging.DEBUG)
+    youtube = start()
+    tasks = [await ask(youtube, "error:Private video") for _ in range(3)]
+    tasks[1].cancel()
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    assert isinstance(results[1], asyncio.CancelledError)
+    assert [results[0].kind, results[2].kind] == ["unavailable"] * 2
+    assert [kind for kind, _ in resolves(youtube)] == ["youtube_job_started", "youtube_job_failed"]
+    del results, tasks
+    gc.collect()
+    assert "Traceback" not in caplog.text and "never retrieved" not in caplog.text
 
 
 # --- Answers ---

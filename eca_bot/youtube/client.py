@@ -45,6 +45,8 @@ class _Call:
     priority: Priority
     op: str | None
     future: asyncio.Future
+    key: str | None = None  # callers that ask for the same key share the job
+    callers: int = 0  # those still waiting; with none left it is abandoned
     started: float | None = None  # when it was first sent
     retried: bool = False
     timer: asyncio.TimerHandle | None = None
@@ -150,6 +152,8 @@ class YouTube:
     async def resolve(
         self, track: Track, priority: Priority = Priority.NOW, op: str | None = None
     ) -> Stream:
+        """Calls for the same track at the same time share one job, with the `op` of the first."""
+
         def convert(answer: dict) -> Stream:
             return Stream(
                 url=answer["url"],
@@ -158,7 +162,8 @@ class YouTube:
                 expires_at=answer["expires_at"],
             )
 
-        return await self._run("resolve", {"track": asdict(track)}, convert, priority, op)
+        args = {"track": asdict(track)}
+        return await self._run("resolve", args, convert, priority, op, key=track.key)
 
     async def search(self, query: str, limit: int = 5) -> list[Track]:
         return await self._run("search", {"query": query, "limit": limit}, _tracks)
@@ -196,28 +201,48 @@ class YouTube:
         convert: Callable[[dict], T],
         priority: Priority = Priority.USER,
         op: str | None = None,
+        key: str | None = None,
     ) -> T:
         if self._closed:
             raise YouTubeError("other", "the YouTube worker is closed")
-        future = asyncio.get_running_loop().create_future()
-        call = _Call(next(self._ids), name, args, priority, op, future)
-        heapq.heappush(self._queue, call)
+        call = self._find(key) if key is not None else None
+        if call is None:
+            future = asyncio.get_running_loop().create_future()
+            call = _Call(next(self._ids), name, args, priority, op, future, key)
+            heapq.heappush(self._queue, call)
+        elif priority < call.priority:
+            self._raise_priority(call, priority)
+        call.callers += 1
         self._pump()
         try:
-            answer = await future
+            # Awaiting the future itself would let one cancelled caller cancel it for all.
+            await asyncio.wait([call.future])
         except asyncio.CancelledError:
+            call.callers -= 1
             # A job that was already sent keeps its slot: the worker is still busy with it.
-            if call in self._queue:
+            if not call.callers and call in self._queue:
                 self._queue.remove(call)
                 heapq.heapify(self._queue)
                 self._update_idle_timer()
                 if call.started is not None:  # it was waiting for its second try
                     self._fail(call, YouTubeError("other", "cancelled by the caller"))
             raise
+        answer = call.future.result()
         try:
             return convert(answer)
         except (AttributeError, KeyError, TypeError) as error:
             raise YouTubeError("other", f"unexpected answer from the worker: {error!r}") from error
+
+    def _find(self, key: str) -> _Call | None:
+        """The unfinished job for `key`. An abandoned one can be taken up again."""
+        calls = (*self._running.values(), *self._queue)
+        return next((call for call in calls if call.key == key), None)
+
+    def _raise_priority(self, call: _Call, priority: Priority) -> None:
+        call.priority = priority  # of a job already sent too: a restart may queue it again
+        if call in self._queue:
+            call.id = next(self._ids)  # its place among equals is that of a new job
+            heapq.heapify(self._queue)
 
     def _pump(self) -> None:
         """Send waiting jobs as far as there is room, starting the worker if needed."""
@@ -305,7 +330,7 @@ class YouTube:
         )
         if not call.future.done():
             call.future.set_exception(error)
-            call.future.exception()  # its caller may be cancelled before it looks
+            call.future.exception()  # there may be no caller left to look
 
     def _time_out(self, call: _Call) -> None:
         del self._running[call.id]
@@ -387,7 +412,7 @@ class YouTube:
         self._bus.emit("worker_restarted", message, level="warning", reason=reason)
         for call in interrupted:
             call.timer.cancel()
-            if call.retried or call.future.cancelled():
+            if call.retried or not call.callers:
                 self._fail(call, YouTubeError("other", details))
             else:
                 call.retried = True
