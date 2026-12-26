@@ -28,8 +28,8 @@ class Actor:
 
 @dataclass(frozen=True, slots=True)
 class Stream:
-    url: str
-    headers: dict[str, str]
+    url: str = field(repr=False)  # signed address: must never reach logs
+    headers: dict[str, str] = field(repr=False)  # may carry cookies
     track: Track
     expires_at: float | None
 

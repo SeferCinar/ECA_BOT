@@ -5,7 +5,7 @@ import pytest
 
 from eca_bot.config import Config
 from eca_bot.core.events import EventBus
-from eca_bot.model import QueueItem, Requester, Track
+from eca_bot.model import QueueItem, Requester, Stream, Track
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -77,3 +77,11 @@ def test_only_queue_item_is_mutable():
 def test_player_and_core_do_not_import_disnake(package):
     files = [*(ROOT / "eca_bot" / package).rglob("*.py")]
     assert files and not [f for f in files if "disnake" in f.read_text("utf-8")]
+
+
+def test_signed_url_and_headers_stay_out_of_repr():
+    track = Track("yt:a", "A")
+    stream = Stream("https://x.test/a?sig=s3cret", {"Cookie": "SID=s3cret"}, track, None)
+    item = QueueItem(track, Requester(1, "u"), stream=stream)
+    for text in (repr(stream), repr(item)):
+        assert "s3cret" not in text and "headers" not in text
