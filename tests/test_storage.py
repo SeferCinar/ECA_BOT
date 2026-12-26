@@ -382,3 +382,100 @@ async def test_close_flushes(tmp_path, bus):
     con = sqlite3.connect(path)
     assert con.execute("SELECT count(*) FROM events").fetchone() == (3,)
     con.close()
+
+
+class HeldDatabase:
+    """Lets a write wait on the database thread until `release` is set."""
+
+    def __init__(self, db, monkeypatch):
+        self.entered, self.release = threading.Event(), threading.Event()
+        run = db.run
+
+        async def held(fn):
+            def wait_first(connection):
+                self.entered.set()
+                assert self.release.wait(5)
+                return fn(connection)
+
+            return await run(wait_first)
+
+        monkeypatch.setattr(db, "run", held)
+
+    async def busy(self):
+        assert await asyncio.to_thread(self.entered.wait, 5)
+
+
+async def test_close_during_a_flush_writes_everything_once(db, bus, recorder, monkeypatch):
+    with monkeypatch.context() as patch:
+        held = HeldDatabase(db, patch)
+        bus.emit("track_added", "0")
+        flush = asyncio.create_task(recorder.flush())
+        await held.busy()
+        bus.emit("track_added", "1")
+        closing = asyncio.create_task(recorder.close())
+        await asyncio.sleep(0)
+        end_play(bus)  # starts a write of its own
+        held.release.set()
+        await asyncio.gather(flush, closing)
+        assert len(asyncio.all_tasks()) == 1
+    assert await rows(db, "SELECT message FROM events ORDER BY id LIMIT 2") == [("0",), ("1",)]
+    assert (await count(db, "events"), await count(db, "plays")) == (3, 1)
+
+
+async def test_cancelled_close_still_writes_and_can_be_repeated(db, bus, recorder, monkeypatch):
+    with monkeypatch.context() as patch:
+        held = HeldDatabase(db, patch)
+        bus.emit("track_added", "0")
+        closing = asyncio.create_task(recorder.close())
+        await held.busy()
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+        held.release.set()
+        await recorder.close()
+    assert await count(db, "events") == 1
+
+
+async def test_close_right_after_a_failed_flush_tries_again(db, bus, recorder, caplog):
+    await break_writes(db)
+    bus.emit("track_added", "0")
+    await recorder.flush()
+    await repair_writes(db)
+    await recorder.close()
+    assert await count(db, "events") == 1
+    assert "lost" not in caplog.text
+
+
+async def test_close_counts_all_lost_events(db, bus, recorder, caplog, monkeypatch):
+    monkeypatch.setattr(recorder_module, "PENDING_LIMIT", 10)
+    await break_writes(db)
+    for number in range(25):
+        bus.emit("track_added", f"{number}")
+    await recorder.flush()
+    await recorder.close()
+    assert [r.args for r in caplog.records if "lost" in r.getMessage()] == [(25,)]
+
+
+async def test_close_during_the_first_prune_leaves_nothing_running(db, bus, monkeypatch):
+    with monkeypatch.context() as patch:
+        held = HeldDatabase(db, patch)
+        recorder = Recorder(db, bus)
+        starting = asyncio.create_task(recorder.start())
+        await held.busy()
+        closing = asyncio.create_task(recorder.close())
+        await asyncio.sleep(0)
+        held.release.set()
+        await asyncio.gather(starting, closing)
+    assert len(asyncio.all_tasks()) == 1
+
+
+async def test_second_start_does_nothing(db, bus, monkeypatch):
+    recorder = Recorder(db, bus)
+    calls = counted_runs(db, monkeypatch)
+    await recorder.start()
+    await recorder.start()
+    assert len(calls) == 1
+    assert len(asyncio.all_tasks()) == 3
+    await recorder.close()
+    await recorder.start()
+    assert len(asyncio.all_tasks()) == 1

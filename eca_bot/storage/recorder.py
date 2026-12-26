@@ -49,32 +49,41 @@ class Recorder:
         self._pending: list[Event] = []
         self._dropped = 0  # since the last successful write
         self._failing = False
-        self._closed = False
+        self._closing = False
+        self._closed = False  # collects nothing any more
         self._writing = asyncio.Lock()
         self._loops: list[asyncio.Task] = []
         self._flushes: set[asyncio.Task] = set()
         bus.subscribe(self._collect)
 
     async def start(self) -> None:
-        await self.prune()
+        if self._loops or self._closing:
+            return
+        # Before the first wait, so that close() finds them whenever it is called.
         self._loops = [
             asyncio.create_task(self._every(FLUSH_INTERVAL, self.flush)),
             asyncio.create_task(self._every(PRUNE_INTERVAL, self.prune)),
         ]
+        await self.prune()
 
     async def close(self) -> None:
         if self._closed:
             return
+        self._closing = True
         for task in self._loops:
             task.cancel()
         await asyncio.gather(*self._loops, return_exceptions=True)
-        # Events may arrive while a write is under way.
-        while await self._write() and self._pending:
-            pass
+        self._start_write()
+        while self._flushes:
+            await asyncio.wait(self._flushes)  # does not cancel them if we are cancelled
+            # Events may have arrived in the meantime.
+            if self._pending and not self._flushes and not self._failing:
+                self._start_write()
         self._closed = True
-        if self._pending:
-            logger.error("%d events could not be written and are lost", len(self._pending))
+        if lost := self._dropped + len(self._pending):
+            logger.error("%d events could not be written and are lost", lost)
             self._pending.clear()
+            self._dropped = 0
 
     async def flush(self) -> None:
         # Shielded: a cancelled caller must not leave us unsure whether the rows were written.
@@ -134,11 +143,11 @@ class Recorder:
         task.add_done_callback(self._flushes.discard)
         return task
 
-    async def _write(self) -> bool:
-        """Write what is pending. False if that failed and it is all still pending."""
+    async def _write(self) -> None:
+        """Write what is pending. If that fails it is all still pending."""
         async with self._writing:
             if not self._pending:
-                return True
+                return
             batch, self._pending = self._pending, []
             try:
                 events, plays = _to_rows(batch)
@@ -157,12 +166,11 @@ class Recorder:
                 level = logging.DEBUG if self._failing else logging.ERROR
                 logger.log(level, "could not write events, keeping them", exc_info=True)
                 self._failing = True
-                return False
+                return
             self._failing = False
             if self._dropped:
                 logger.warning("dropped %d events that could not be kept", self._dropped)
                 self._dropped = 0
-            return True
 
     async def _every(self, seconds: float, job) -> None:
         while True:
