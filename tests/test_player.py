@@ -813,7 +813,7 @@ async def test_interrupted_autoplay_song_gives_way_to_songs_of_users(rig):
 def assert_voice_lost(rig, *queued):
     """The player let go of its output and kept every song."""
     player = rig.player
-    assert (player.state, player.current, player._output) == (State.IDLE, None, None)
+    assert (player.state, player.current, player.output) == (State.IDLE, None, None)
     assert player.queue.items == list(queued)
     assert rig.open_decks == [] and rig.of_kind("track_failed") == []
     (lost,) = rig.of_kind("voice_lost")
@@ -920,13 +920,13 @@ async def test_output_that_cannot_stop_changes_nothing_else(rig, action, caplog)
     if action != "attach":
         assert rig.player.state is State.IDLE and len(rig.ends) == 1
     if action == "detach":
-        assert rig.output.closed and rig.player._output is None
+        assert rig.output.closed and rig.player.output is None
         assert rig.player.queue.items == [a]
     assert "stop failed" in caplog.text and rig.of_kind("voice_lost") == []
 
 
 async def test_output_that_never_closes_is_given_up(rig, monkeypatch, caplog):
-    monkeypatch.setattr("eca_bot.player.player.CLOSE_TIMEOUT", 0.01)
+    monkeypatch.setattr("eca_bot.player.connection.CLOSE_TIMEOUT", 0.01)
     rig.output.close = held
     await rig.play(song("A"))
     await soon(rig.player.detach())
@@ -1164,9 +1164,9 @@ async def random_run(seed, steps):
             broken_search = None
 
     async def attach():
-        if player._output is not None and rng.random() < 0.8:
+        if player.output is not None and rng.random() < 0.8:
             return
-        waiting, first = player.queue.items, player._output is None
+        waiting, first = player.queue.items, player.output is None
         only_autoplay = waiting and all(item.autoplay for item in waiting)
         rig.output = FakeOutput()
         rig.output.connected = rng.random() < 0.9
@@ -1311,7 +1311,7 @@ async def random_run(seed, steps):
         if player._loader is None:
             assert deck is None or deck.filter == player.filter
 
-        attached, connected = player._output is not None, rig.output.connected
+        attached, connected = player.output is not None, rig.output.connected
         assert (state is State.IDLE) == (current is None)
         assert (state in (State.PLAYING, State.PAUSED)) == (deck is not None)
         assert player.state is (State.RECONNECTING if current and not connected else state)

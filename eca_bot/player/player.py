@@ -12,6 +12,7 @@ from eca_bot.model import Priority, QueueItem, Requester, Stream
 from eca_bot.player.announcer import VOICE_LOST, Announcer
 from eca_bot.player.audio import FILTERS, Deck, DeckError, open_deck
 from eca_bot.player.autoplay import Autoplay
+from eca_bot.player.connection import Connection
 from eca_bot.player.interfaces import Output, Resolver, State
 from eca_bot.player.mixer import Mixer
 from eca_bot.player.queue import Queue
@@ -22,7 +23,6 @@ from eca_bot.youtube.errors import YouTubeError
 logger = logging.getLogger(__name__)
 
 RESTART_SECONDS = 5  # previous() restarts a song that is further in than this
-CLOSE_TIMEOUT = 5.0
 
 EARLY_END = 10  # a song that ends more than this before its duration was cut off
 STALL_TIMEOUT = 15
@@ -75,21 +75,19 @@ class Player:
         self._watch = Watch(clock)
         self._mixer = Mixer(self._on_end)
         self._mixer.volume = self.volume / 100
+        self._connection = Connection(self._mixer)
         self._state = State.IDLE
         self._play: Play | None = None
         self._loader: Load | None = None
         self._next: Load | None = None
         self._swap: Swap | None = None
-        self._output: Output | None = None
-        self._output_started = False
         self._failures = Streak()
         self._autoplay = Autoplay(resolver, self._autoplay_searched)
-        self._closing: set[asyncio.Task] = set()  # outputs closed in the background
         self._loop: asyncio.AbstractEventLoop | None = None
 
     @property
     def state(self) -> State:
-        if self._state is not State.IDLE and not self._output.connected:
+        if self._state is not State.IDLE and not self.output.connected:
             return State.RECONNECTING
         return self._state
 
@@ -115,7 +113,7 @@ class Player:
     @property
     def output(self) -> Output | None:
         """What it plays to. None once it let go of that."""
-        return self._output
+        return self._connection.output
 
     async def attach(self, output: Output) -> None:
         """Play to `output` from now on, and start if songs of users are waiting.
@@ -123,12 +121,9 @@ class Player:
         Autoplay songs alone wait for resume(): with add() they would only be in the way.
         """
         self._loop = asyncio.get_running_loop()
-        old, self._output = self._output, output
-        replaced = old is not None and old is not output
-        if replaced:
+        old = self._connection.replace(output)
+        if old is not None:
             self._watch.reset()
-            if self._output_started:
-                self._stop_output(old)
         try:
             self._start_output()
         except UserError:
@@ -139,14 +134,14 @@ class Player:
                 self._start_next()
             else:
                 self._announce.changed()
-        if replaced:
-            await self._close(old)
+        if old is not None:
+            await self._connection.close(old)
 
     async def detach(self) -> None:
         """Let go of the output. The current song goes back to the queue, see put_back()."""
         output = self._drop_output()
         if output is not None:
-            await self._close(output)
+            await self._connection.close(output)
 
     def _lose_output(self, details: str) -> None:
         """detach() for a connection that is gone; `details` says why, for the logs."""
@@ -154,18 +149,13 @@ class Player:
         if output is None:
             return
         self._announce.voice_lost(details)
-        task = asyncio.get_running_loop().create_task(self._close(output))
-        self._closing.add(task)
-        task.add_done_callback(self._closing.discard)
+        self._connection.close_later(output)
 
     def _drop_output(self) -> Output | None:
         """The state change of detach(). The caller has to close the output."""
-        output = self._output
+        output = self._connection.drop()  # before any event: a subscriber may add songs
         if output is None:
             return None
-        if self._output_started:
-            self._stop_output(output)
-        self._output = None  # before any event: a subscriber may add songs
         self._watch.reset()
         self._autoplay.cancel()
         if self._play is not None:
@@ -174,17 +164,9 @@ class Player:
         return output
 
     def _start_output(self) -> None:
-        """Let the output read the mixer, once there is something to hear and a connection.
-
-        Raises UserError like _operate().
-        """
-        output = self._output
-        if self._output_started or self._mixer.current is None or not output.connected:
-            return
-        self._operate(lambda: output.start(self._mixer))
-        self._output_started = True
-        if self._state is State.PAUSED:
-            self._operate(output.pause)
+        """Let the output play if it can. Raises UserError like _operate()."""
+        paused = self._state is State.PAUSED
+        self._operate(lambda: self._connection.start(paused=paused))
 
     def _operate(self, action: Callable[[], None]) -> None:
         """Start, pause or resume the output. If that fails the connection is unusable: the
@@ -195,23 +177,6 @@ class Player:
             logger.exception("the voice output failed")
             self._lose_output(str(error) or type(error).__name__)
             raise UserError(VOICE_LOST) from error
-
-    def _stop_output(self, output: Output) -> None:
-        self._output_started = False
-        try:
-            output.stop()
-        except Exception:
-            logger.exception("stopping the output failed")
-
-    @staticmethod
-    async def _close(output: Output) -> None:
-        try:
-            async with asyncio.timeout(CLOSE_TIMEOUT):
-                await output.close()
-        except TimeoutError:
-            logger.warning("the output did not close within %g s", CLOSE_TIMEOUT)
-        except Exception:
-            logger.exception("closing the output failed")
 
     # --- Commands ---
 
@@ -226,7 +191,7 @@ class Player:
         self.queue.add(items)
         self._discard_stale_next()
         self._announce.added(items)
-        if self._state is State.IDLE and self._output is not None and self.queue.items:
+        if self._state is State.IDLE and self.output is not None and self.queue.items:
             self._failures.reset()
             self._start_next()
         else:
@@ -273,7 +238,7 @@ class Player:
 
     def previous(self) -> QueueItem:
         """Restart the song, or go back if it has only just begun. Returns what plays then."""
-        if self._output is None:
+        if self.output is None:
             raise UserError(_NOT_CONNECTED)
         # A restart that is still loading counts, so pressing twice always goes back.
         if self._play is not None and self.target_position > RESTART_SECONDS:
@@ -302,8 +267,7 @@ class Player:
         self._require_audio()
         if self._state is State.PAUSED:
             raise UserError("❌ Müzik zaten duraklatılmış!")
-        if self._output_started:  # else it is paused when it starts
-            self._operate(self._output.pause)
+        self._operate(self._connection.pause)
         self._state = State.PAUSED
         self._announce.changed()
 
@@ -316,15 +280,14 @@ class Player:
             raise UserError("❌ Müzik duraklatılmamış!")
         elif not self.queue.items:
             raise UserError("📭 Kuyruk boş!")
-        elif self._output is None:
+        elif self.output is None:
             raise UserError(_NOT_CONNECTED)
         else:
             self._failures.reset()
             self._start_next()
 
     def _unpause(self) -> None:
-        if self._output_started:
-            self._operate(self._output.resume)
+        self._operate(self._connection.resume)
         self._state = State.PLAYING
 
     async def seek(self, seconds: float) -> None:
@@ -381,7 +344,7 @@ class Player:
 
     def tick(self) -> None:
         """Called every 0.5 s. The place for every rule that depends on time."""
-        if self._output is None or not self._check_connection():
+        if self.output is None or not self._check_connection():
             return
         try:
             self._start_output()  # a song that got ready during an outage
@@ -403,13 +366,13 @@ class Player:
 
     def _check_connection(self) -> bool:
         """Can sound flow? Lets go of an output that is gone for good."""
-        if not self._output.alive:
+        if not self.output.alive:
             self._lose_output("the voice connection has ended")
             return False
-        if self._output.connected:
+        if self.output.connected:
             if self._watch.outage_over():
                 self._announce.changed()
-            return self._output is not None  # a subscriber may have detached
+            return self.output is not None  # a subscriber may have detached
         seconds = self._watch.outage()
         if seconds is None:
             self._announce.reconnecting()
@@ -441,7 +404,7 @@ class Player:
             item = self._pick_autoplay(repeat=True)
         self._switch(item, reason, **options)
         if reason != "stopped" and self.autoplay and self._autoplay.gave_up:
-            if self._state is State.IDLE and self._output is not None:
+            if self._state is State.IDLE and self.output is not None:
                 self._announce.autoplay_failed(None)
 
     def _fail(self, error: Exception) -> None:
@@ -491,8 +454,7 @@ class Player:
         play = self._play = Play(item) if item is not None else None
         if item is None:
             self._state = State.IDLE
-            if self._output_started:
-                self._stop_output(self._output)
+            self._connection.stop()
         else:
             if item in self._failures.songs:  # somebody went back to it
                 self._failures.songs.remove(item)
@@ -517,8 +479,8 @@ class Player:
             else:
                 self._announce.preparing(item)
         self._announce.changed()
-        if resume and self._output_started:  # else a subscriber stopped it
-            self._operate(self._output.resume)
+        if resume and self._connection.started:  # else a subscriber stopped it
+            self._operate(self._connection.resume)
         else:
             self._start_output()  # attached while there was nothing to hear
 
@@ -615,7 +577,7 @@ class Player:
 
     def _pick_autoplay(self, *, repeat: bool = False) -> QueueItem | None:
         """A song to go on with. If none is at hand, a search starts, see Autoplay.search()."""
-        if not self.autoplay or self._output is None:
+        if not self.autoplay or self.output is None:
             return None
         item = self._take_autoplay()
         if item is None:
