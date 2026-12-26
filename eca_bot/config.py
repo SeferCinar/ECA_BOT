@@ -9,7 +9,6 @@ class Config:
     data_dir: Path
     pot_url: str | None  # None: no PO token provider
     port: int
-    cookies: Path = Path("cookies/cookies.txt")  # for YouTube; may be missing
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Config:
@@ -24,6 +23,11 @@ class Config:
             pot_url=env.get("POT_PROVIDER_BASE_URL") or None,
             port=_port(env.get("PORT") or "8080"),
         )
+
+    @property
+    def cookies(self) -> Path:
+        """For YouTube. The file may be missing."""
+        return self.data_dir / "cookies.txt"
 
 
 def data_dir(env: Mapping[str, str]) -> Path:

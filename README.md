@@ -20,9 +20,9 @@ her push'ta derler, dener ve `ghcr.io/sefercinar/eca_bot:v2` olarak yayınlar.
 - Dışarıya port açılmaz. Bot, Docker ağı içinde 8080'i dinler; `/health` bağlıyken 200, değilken
   503 döner.
 - Veritabanı `eca-data` adlı volume'dadır ve deploy'lar arasında kalır.
-- YouTube çerezi (isteğe bağlı): dosyayı compose dosyasının yanındaki `cookies` klasörüne
-  `cookies.txt` adıyla koy ve 1000 numaralı kullanıcının okuyabildiğinden emin ol
-  (`chown 1000 cookies.txt`). Bot dosyayı değiştirmez.
+- YouTube çerezi (isteğe bağlı): Coolify'da uygulamanın **Files** sayfasını aç, `data` klasörüne
+  gir ve dosyayı `cookies.txt` adıyla yükle, sonra botu yeniden başlat. Dosya deploy'lar arasında
+  kalır, bot onu değiştirmez.
 
 ## Ortam değişkenleri
 
@@ -62,8 +62,8 @@ gerekmez. Coolify'da kapsayıcının terminalinde de çalışır.
 docker run --rm --init eca-bot:local python -m eca_bot.selfcheck
 ```
 
-**netcheck:** makine Discord'a ve YouTube'a ulaşabiliyor mu? Çerezle denemek için `cookies`
-klasörünü de bağla ve `--cookies` ile dosyanın yolunu ver.
+**netcheck:** makine Discord'a ve YouTube'a ulaşabiliyor mu? Çerezle denemek için
+dosyanın klasörünü de bağla ve `--cookies` ile yolunu ver.
 
 ```sh
 docker run --rm --init -v ./tools:/tools:ro eca-bot:local python /tools/netcheck.py

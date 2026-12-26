@@ -18,7 +18,6 @@ services:
       POT_PROVIDER_BASE_URL: ${POT_PROVIDER_BASE_URL:-}
     volumes:
       - eca-data:/app/data
-      - ./cookies:/app/cookies:ro
 
 volumes:
   eca-data:

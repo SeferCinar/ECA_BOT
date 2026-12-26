@@ -21,7 +21,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libopus0 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 1000 --create-home app \
-    && install --directory --owner=app --group=app /app/data /app/cookies
+    && install --directory --owner=app --group=app /app/data
 COPY --from=ffmpeg /ffmpeg /usr/local/bin/
 COPY --from=deno /deno /usr/local/bin/
 COPY --from=build /app/.venv /app/.venv

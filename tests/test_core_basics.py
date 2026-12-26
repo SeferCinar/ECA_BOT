@@ -85,3 +85,8 @@ def test_signed_url_and_headers_stay_out_of_repr():
     item = QueueItem(track, Requester(1, "u"), stream=stream)
     for text in (repr(stream), repr(item)):
         assert "s3cret" not in text and "headers" not in text
+
+
+def test_cookies_are_kept_with_the_data(tmp_path):
+    config = Config.from_env({"DISCORD_TOKEN": "x", "DATA_DIR": str(tmp_path)})
+    assert config.cookies == tmp_path / "cookies.txt"
