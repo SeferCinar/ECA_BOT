@@ -106,3 +106,11 @@ Discord'da denendi (9aeb386), hepsi çalıştı: ad, link ve 500 şarkılık lis
 döngü, karıştırma, `/seek`, `/filter`, kanaldan atma ve `/join`.
 Bir şarkıda `visionos` üç kez sakat adres verdi, yedek yol açtı; ses 20 sn'de geldi. Bütün `visionos` adresleri
 reddedilince eski kod 6 denemenin 0'ını, yenisi 6'sını açtı.
+
+Sakat adreste bekleme, bu bilgisayarda, yedek yol sunucudaki gibi 11 sn sürecek biçimde yavaşlatılarak (3'er deneme):
+
+| İlk kaç adres sakat | Sırayla | Aynı anda |
+|---|---|---|
+| 2 | 6,1–6,4 sn | 3,2–3,5 sn |
+| 3 | 6,7–19,0 sn | 3,4–11,9 sn |
+| 4 | 15,5–17,2 sn | 11,8–12,7 sn |
