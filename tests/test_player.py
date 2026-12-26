@@ -1004,7 +1004,7 @@ async def random_run(seed, steps):
     def random_deck(stream, **options):
         if rng.random() < 0.05:
             raise DeckError("cannot start")
-        rig.outcomes = [outcome(DeckError("x"))]
+        rig.outcomes = [outcome(DeckError("x", empty=rng.random() < 0.5))]
         return make_deck(stream, **options)
 
     rig.resolver.resolve = resolve
@@ -1024,6 +1024,10 @@ async def random_run(seed, steps):
         if duration is None:
             return deck.ended
         longest_fade = 12 * 1.25
+        if deck.ended and any(  # its reload may have found that nothing is left
+            other.key == deck.key and other.start == deck.position for other in rig.decks
+        ):
+            return True
         return duration - deck.position <= (10 if deck.ended else longest_fade)
 
     def follow(event):
@@ -1109,7 +1113,7 @@ async def random_run(seed, steps):
 
     def end():
         if deck := heard():
-            deck.finish(rng.choice([None, deck.position]))
+            deck.finish(rng.choice([None, deck.position]), clean=rng.random() < 0.5)
             rig.output.pump()
 
     def end_and_pause():
@@ -1212,8 +1216,6 @@ async def random_run(seed, steps):
         assert not any(d.closed for d in owned)
 
     async def check():
-        await settle(12)
-        player.tick()  # it comes twice a second anyway
         await settle(12)
         if player.state is State.PLAYING:
             rig.output.pump()

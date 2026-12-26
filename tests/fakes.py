@@ -82,6 +82,7 @@ class FakeDeck:
         self.heard = 0.0
         self.closed = False
         self.ended = False
+        self.ended_cleanly = False
         self.error_tail = ""
         self._outcome = outcome
 
@@ -105,13 +106,13 @@ class FakeDeck:
         self.heard += seconds
         self.position += seconds * self.speed
 
-    def finish(self, at=None):
+    def finish(self, at=None, clean=True):
         """The song runs out: at the track's full duration, or early `at` a position."""
         end = self.stream.track.duration if at is None else at
         if end is not None:
             self.play(max(0.0, end - self.position) / self.speed)
             self.position = end
-        self.ended = True
+        self.ended, self.ended_cleanly = True, clean
 
     def close(self):
         self.closed = True
@@ -191,8 +192,8 @@ class Rig:
         self.player.add(list(items))
         await settle()
 
-    async def finish(self, at=None):
-        self.deck.finish(at)
+    async def finish(self, at=None, clean=True):
+        self.deck.finish(at, clean)
         self.output.pump()
         await settle()
 

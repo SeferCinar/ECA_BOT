@@ -34,7 +34,14 @@ NORMALIZE = "dynaudnorm=f=500:g=31:p=0.95:m=4:r=0.2"
 
 
 class DeckError(Exception):
-    """A deck could not produce audio; the text says why and is safe to log."""
+    """A deck could not produce audio; the text says why and is safe to log.
+
+    `empty`: FFmpeg found nothing wrong, there just was no audio from that position on.
+    """
+
+    def __init__(self, message: str, *, empty: bool = False) -> None:
+        super().__init__(message)
+        self.empty = empty
 
 
 def _one_line(text: object) -> str:
@@ -132,6 +139,12 @@ class Deck:
         return self._frames_read * FRAME_SECONDS
 
     @property
+    def ended_cleanly(self) -> bool:
+        """FFmpeg is done and reported no failure. It can still have lost the connection."""
+        with self._changed:
+            return self._ended and not self._closed and self._process.returncode == 0
+
+    @property
     def error_tail(self) -> str:
         with self._changed:
             return "\n".join(self._error_lines)
@@ -161,8 +174,10 @@ class Deck:
         if closed:
             raise DeckError("deck was closed")
         if not has_output:
+            empty = self.ended_cleanly
             self.close()
-            raise DeckError(self.error_tail or "ffmpeg ended without producing audio")
+            text = self.error_tail or "ffmpeg ended without producing audio"
+            raise DeckError(text, empty=empty)
 
     def read(self) -> bytes:
         """The next frame; silence while FFmpeg is behind; b"" once the song is over."""

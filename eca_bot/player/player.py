@@ -28,6 +28,7 @@ STALL_TIMEOUT = 15
 RECONNECT_TIMEOUT = 60
 MAX_FAILURES = 3  # in a row, then playback stops
 PROVEN_SECONDS = 30  # heard this long, a song has shown that playing works
+REST_SECONDS = 1  # a reload that gives no more than this had nothing left to play
 
 # Seconds before the moment the next song should start.
 ADDRESS_LEAD = 45
@@ -380,7 +381,7 @@ class Player:
             return True
         self._watch.silent()
         if was_read:
-            self._cut_off(DeckError(f"no audio for {STALL_TIMEOUT} s"))
+            self._cut_off(DeckError(f"no audio for {STALL_TIMEOUT} s"), at=None)
         else:
             self._lose_output(f"the audio was not read for {STALL_TIMEOUT} s")
         return False
@@ -419,8 +420,8 @@ class Player:
         """End the current play, if any, for `reason` and prepare `item`; None goes idle.
 
         If `item` is ready it plays at once, fading over `fade` seconds. After a pause the
-        output must be resumed. If that fails, `item` waits in the queue and a UserError is
-        raised.
+        output must be resumed, and one that waited for a song be started. If that fails,
+        `item` waits in the queue and a UserError is raised.
         """
         ended, old = self._play, self._mixer.current
         resume = item is not None and self._state is State.PAUSED
@@ -467,6 +468,8 @@ class Player:
         self._announce.changed()
         if resume and self._output_started:  # else a subscriber stopped it
             self._operate(self._output.resume)
+        else:
+            self._start_output()  # attached while there was nothing to hear
 
     def _on_end(self, deck: Deck) -> None:
         """Called by the mixer on the audio thread."""
@@ -480,10 +483,12 @@ class Player:
             return  # it was replaced in the meantime
         duration = self._play.item.track.duration
         try:
-            if duration is not None and duration - deck.position > EARLY_END:
+            early = duration is not None and duration - deck.position > EARLY_END
+            if early and not (deck.ended_cleanly and self._was_whole(deck.position)):
                 text = f"the audio ended at {deck.position:.0f} of {duration} s"
                 tail = deck.error_tail
-                self._cut_off(DeckError(f"{text}: {tail}" if tail else text))
+                error = DeckError(f"{text}: {tail}" if tail else text)
+                self._cut_off(error, at=deck.position)
             else:
                 self._advance("ended")
         except UserError:
@@ -646,9 +651,13 @@ class Player:
                 logger.error("loading a song failed unexpectedly", exc_info=error)
             if load is self._loader:
                 self._loader = None
-                self._load_failed(error)
+                try:
+                    self._load_failed(load, error)
+                except UserError:
+                    pass  # voice_lost was sent
             elif load is self._next:
                 load.failed = True
+                item.stream = None  # the song's turn starts with a fresh one
                 logger.warning("could not prepare the next song: %s", redact(str(error)))
         finally:
             if deck is not None:
@@ -684,16 +693,20 @@ class Player:
 
     # --- When audio fails ---
 
-    def _load_failed(self, error: Exception) -> None:
+    def _load_failed(self, load: Load, error: Exception) -> None:
         play = self._play
         if self._swap is not None:
             logger.warning("could not reload the playing song: %s", redact(str(error)))
             self.filter = play.filter
+            play.item.stream = None
             self._settle_swap(False)
             if self._mixer.current is None:  # it was cut off in the meantime
                 self._recover(error)
             else:
                 self._announce.changed()
+            return
+        if isinstance(error, DeckError) and error.empty and self._was_whole(load.start):
+            self._advance("ended")
             return
         gone = isinstance(error, YouTubeError) and error.kind == "unavailable"
         if play.started or play.retried or gone:
@@ -704,8 +717,21 @@ class Player:
         self._start_loader(play.position)
         self._announce.retry(play.item, error)
 
-    def _cut_off(self, error: DeckError) -> None:
-        """The song broke off in the middle, or no audio comes any more."""
+    def _was_whole(self, position: float) -> bool:
+        """The audio is over at `position` too. Is that because the known duration is wrong?
+
+        It is if a reload from the end just before found nothing more.
+        """
+        play = self._play
+        if play.cut_at is None or play.heard < PROVEN_SECONDS:
+            return False
+        if not 0 <= position - play.cut_at <= REST_SECONDS:
+            return False
+        logger.info("the song is over at %.0f s, before its known duration", position)
+        return True
+
+    def _cut_off(self, error: DeckError, *, at: float | None) -> None:
+        """The song broke off in the middle, or no audio comes any more (`at` is None)."""
         logger.warning("a song was cut off: %s", error)
         if self._state is State.PAUSED:  # its last frame was read just before the pause
             self._unpause()
@@ -713,6 +739,7 @@ class Player:
         self._mixer.clear()
         play.heard += deck.heard
         play.position = deck.position
+        play.cut_at = at
         self._state = State.PREPARING
         if self._swap is None:
             self._recover(error)

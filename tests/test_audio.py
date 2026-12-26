@@ -138,6 +138,43 @@ async def test_silent_failure_still_says_something(start_deck):
         await start_deck("").prime()
 
 
+@pytest.mark.parametrize(
+    "code,empty",
+    [
+        ("", True),
+        ("err.write('Output file is empty, nothing was encoded')", True),
+        ("sys.exit(1)", False),
+        ("out.close(); os.close(1); import time; time.sleep(60)", False),
+        (HANG, False),
+    ],
+)
+async def test_only_a_clean_end_without_output_is_empty(start_deck, monkeypatch, code, empty):
+    monkeypatch.setattr(audio, "EXIT_GRACE", 0.2)
+    deck = start_deck(code)
+    with pytest.raises(DeckError) as caught:
+        await deck.prime(timeout=0.5 if code == HANG else 10)
+    assert caught.value.empty is empty
+
+
+async def test_closed_deck_is_not_empty(start_deck):
+    deck = start_deck("")
+    wait_until(lambda: is_gone(deck))
+    deck.close()
+    with pytest.raises(DeckError) as caught:
+        await deck.prime()
+    assert caught.value.empty is False
+
+
+@pytest.mark.parametrize("code,clean", [("", True), ("sys.exit(3)", False)])
+async def test_deck_knows_whether_it_ended_cleanly(start_deck, code, clean):
+    deck = start_deck(frames(1) + code)
+    assert not deck.ended_cleanly
+    await deck.prime()
+    wait_until(lambda: is_gone(deck))
+    deck.read()
+    assert deck.read() == b"" and deck.ended_cleanly is clean
+
+
 async def test_prime_times_out_and_kills_process(start_deck):
     deck = start_deck(HANG)
     with pytest.raises(DeckError, match=r"no audio within 0\.3 s"):

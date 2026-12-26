@@ -4,7 +4,7 @@ import asyncio
 import time
 
 import pytest
-from fakes import Rig, settle, song, stream_of
+from fakes import FakeOutput, Rig, settle, song, stream_of
 
 from eca_bot.core.errors import UserError
 from eca_bot.model import Priority, Requester, Track
@@ -94,6 +94,16 @@ async def test_failed_preparation_is_left_to_the_normal_load(rig):
     assert len(rig.of_kind("track_retry")) == 1
 
 
+async def test_failed_preparation_drops_the_address(rig):
+    await rig.play(song("A"), song("B"))
+    rig.outcomes = [DeckError("403")]
+    await rig.reach(14)
+    assert resolved(rig)[1:] == [("yt:B", Priority.PREFETCH)]
+    await rig.finish()
+    assert resolved(rig)[2:] == [("yt:B", Priority.NOW)]
+    assert rig.title == "B" and rig.of_kind("track_retry") == []
+
+
 @pytest.mark.parametrize("remaining", [50, 14])
 @pytest.mark.parametrize("action", ["skip", "end"])
 async def test_song_that_starts_goes_on_with_its_running_preparation(rig, remaining, action):
@@ -146,6 +156,35 @@ async def test_skip_uses_the_prepared_deck_at_once(rig):
     assert [e.op for e in rig.of_kind("track_started")][1:] == [rig.player.current.id]
     await rig.finish(at=195)
     assert rig.ends == [("A", "skipped"), ("B", "ended")]
+
+
+@pytest.mark.parametrize("works", [True, False])
+@pytest.mark.parametrize("action", ["skip", "failed reload"])
+async def test_prepared_song_starts_a_waiting_output(rig, action, works):
+    """The song before broke off, and another output came before it was back."""
+    a, b = song("A"), song("B")
+    await rig.play(a, b)
+    await rig.reach(14)
+    ready = held()
+    rig.outcomes = [ready]
+    await rig.finish(at=189)
+    new = rig.output = FakeOutput(*[] if works else ["start"])
+    await rig.player.attach(new)
+    if action == "failed reload":
+        task = rig.player._loader.task
+        ready.set_result(DeckError("403"))
+        await settle()
+        assert task.exception() is None
+    elif works:
+        rig.player.skip(VELI)
+    else:
+        with pytest.raises(UserError):
+            rig.player.skip(VELI)
+    if works:
+        assert rig.player.current is b and new.calls == ["start"]
+    else:
+        assert rig.player.state is State.IDLE and rig.player.queue.items == [b]
+        assert len(rig.of_kind("voice_lost")) == 1
 
 
 async def test_song_skipped_by_a_subscriber_is_not_announced_as_playing(rig):
@@ -419,6 +458,48 @@ async def test_failing_autoplay_songs_halt(radio):
     assert len(rig.of_kind("playback_halted")) == 1 and rig.player.state is State.IDLE
 
 
+async def test_failures_count_on_when_autoplay_starts_again(radio):
+    rig = radio
+    for name, following in ("A", "X"), ("X", "Y"), ("Y", "Z"), ("Z", "Q"):
+        rig.resolver.radios[name] = tracks(following)  # every pick needs a search, while idle
+        rig.resolver.results[f"yt:{following}"] = YouTubeError("unavailable", "x")
+    await rig.play(song("A"))
+    rig.player.skip(VELI)
+    await settle(60)
+    assert len(rig.of_kind("track_failed")) == 3 and len(rig.of_kind("playback_halted")) == 1
+
+
+async def test_halt_cancels_the_autoplay_search(radio):
+    rig = radio
+    answer = rig.resolver.radios["A"] = held()
+    for name in "12":
+        rig.resolver.results[f"yt:{name}"] = YouTubeError("unavailable", "x")
+    await rig.play(song("1"), song("2"), song("A", 40))
+    await rig.listen(1)
+    assert len(rig.resolver.searches) == 1
+    rig.outcomes = [DeckError("x")]
+    await rig.finish(at=5)
+    assert len(rig.of_kind("playback_halted")) == 1
+    if not answer.done():
+        answer.set_result(tracks("X"))
+    await settle()
+    assert rig.player.state is State.IDLE and rig.queued == []
+
+
+async def test_search_ends_when_another_song_starts(radio):
+    rig = radio
+    answer = rig.resolver.radios["A"] = held()
+    a = song("A")
+    await rig.play(a)
+    await rig.finish()
+    assert rig.player.state is State.IDLE and rig.player._autoplay.searching
+    assert rig.player.previous() is a
+    if not answer.done():
+        answer.set_result(tracks("X"))
+    await settle()
+    assert rig.player.current is a and rig.queued == []  # it has only just begun
+
+
 @pytest.mark.parametrize("result", [[], tracks("A"), YouTubeError("network", "x")])
 async def test_fruitless_search_is_reported_once(radio, result):
     rig = radio
@@ -566,6 +647,33 @@ async def test_last_of_several_user_songs_is_the_seed(radio):
     await settle()
     await rig.reach(50)
     assert rig.resolver.searches[1:] == [("C", 25)] and rig.queued == ["N"]
+
+
+async def test_removed_user_song_stays_the_seed(radio):
+    rig = radio
+    rig.resolver.radios["C"] = tracks("N", "M")
+    c = song("C")
+    await rig.play(song("A"), song("B"))
+    rig.player.add([c])
+    rig.player.skip(VELI)
+    await settle()
+    rig.player.queue.remove(c.id)
+    await rig.reach(50)
+    assert rig.title == "B" and rig.resolver.searches == [("C", 25)] and rig.queued == ["N"]
+    for _ in "NMP":  # from here on, autoplay songs follow each other
+        rig.player.skip(VELI)
+        await settle()
+    assert [seed for seed, _ in rig.resolver.searches][:2] == ["C", "M"]
+
+
+async def test_user_song_that_was_never_added_is_a_seed_too(radio):
+    rig = radio
+    await rig.player.attach(rig.output)
+    rig.player.queue.add([song("A")])
+    rig.player.resume()
+    await settle()
+    await rig.reach(50)
+    assert rig.resolver.searches == [("A", 25)]
 
 
 async def test_current_autoplay_song_is_not_interrupted(radio):

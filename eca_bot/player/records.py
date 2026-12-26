@@ -21,6 +21,7 @@ class Play:
     started: bool = False  # its first audio was there
     retried: bool = False  # the second attempt to get its first audio was used
     resumed_at: float | None = None  # `heard` when it was last cut off and loaded again
+    cut_at: float | None = None  # position where its audio ended too early; None after a stall
 
     @property
     def speed(self) -> float:

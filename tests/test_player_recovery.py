@@ -162,6 +162,104 @@ async def test_unknown_duration_end_is_normal(rig):
     assert rig.ends == [("live", "ended")] and rig.player.current is b
 
 
+EMPTY = DeckError("no output", empty=True)
+
+
+def assert_next(rig, a, b, loop):
+    """`a` ended normally, whatever the loop mode makes of that."""
+    assert rig.ends == [("A", "ended")] and rig.of_kind("track_failed") == []
+    assert rig.player.state is State.PLAYING
+    assert rig.player.current is (a if loop == "song" else b)
+    assert (a in rig.player.queue.items) == (loop == "queue")
+    assert (a in rig.player.queue.history) == (loop != "song")
+
+
+@pytest.mark.parametrize("loop", ["off", "song", "queue"])
+@pytest.mark.parametrize("reload", ["empty", "a few frames"])
+async def test_song_shorter_than_its_duration_ends_normally(rig, loop, reload):
+    a, b = song("A", 200), song("B")
+    await rig.play(a, b)
+    rig.player.set_loop(loop)
+    if reload == "empty":
+        rig.outcomes = [EMPTY]
+    await rig.finish(at=185)
+    if reload != "empty":
+        assert rig.deck.start == 185
+        await rig.finish(at=185.04)
+    assert_next(rig, a, b, loop)
+
+
+async def test_short_song_whose_end_came_during_a_seek(rig):
+    a, b = song("A", 200), song("B")
+    await rig.play(a, b)
+    ready = held()
+    rig.outcomes = [ready, EMPTY]
+    seek = await background(rig.player.seek(195))
+    await rig.finish(at=185)
+    ready.set_result(EMPTY)
+    await settle()
+    assert isinstance(seek.exception(), UserError)
+    assert_next(rig, a, b, "off")
+
+
+@pytest.mark.parametrize("why", ["403", "heard too little", "stall", "restarted"])
+async def test_empty_reload_is_a_failure_otherwise(rig, why):
+    await rig.play(song("A", 200), song("B"))
+    if why == "heard too little":
+        await rig.player.seek(170)
+    if why == "stall":
+        await rig.listen(185)
+    ready = held()
+    rig.outcomes = [ready]
+    if why == "stall":
+        rig.output.pump()
+        await rig.tick(15)
+    else:
+        await rig.finish(at=185)
+    if why == "restarted":
+        rig.player.previous()
+        rig.outcomes = [EMPTY]
+    else:
+        ready.set_result(DeckError("403") if why == "403" else EMPTY)
+    await settle()
+    assert rig.ends == [("A", "failed")] and rig.title == "B"
+
+
+@pytest.mark.parametrize("at,clean", [(185.04, False), (187, True)])
+async def test_second_drop_is_a_failure_unless_nothing_was_left(rig, at, clean):
+    await rig.play(song("A", 200), song("B"))
+    await rig.finish(at=185)
+    await rig.finish(at=at, clean=clean)
+    assert rig.ends == [("A", "failed")]
+
+
+async def test_stalled_song_of_unknown_length_starts_over(rig):
+    await rig.play(song("live", None))
+    await rig.listen(60)
+    ready = held()
+    rig.outcomes = [ready]
+    rig.output.pump()
+    await rig.tick(15)
+    assert rig.player.position == 60
+    ready.set_result(None)
+    await settle()
+    assert rig.deck.start == 0 and rig.player.state is State.PLAYING
+
+
+@pytest.mark.parametrize("change", ["seek", "filter"])
+async def test_failed_change_drops_the_address(rig, change):
+    await rig.play(song("A"))
+    for error in (DeckError("403"), None):
+        rig.outcomes = [error]
+        work = rig.player.seek(100) if change == "seek" else rig.player.set_filter("8d")
+        if error:
+            with pytest.raises(UserError):
+                await work
+        else:
+            await work
+    assert len(rig.resolver.calls) == 2
+
+
 async def test_filter_survives_a_drop(rig):
     await rig.play(song("A"))
     await rig.player.set_filter("nightcore")

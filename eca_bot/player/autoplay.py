@@ -24,7 +24,7 @@ class Autoplay:
         self._on_result = on_result
         self._played: deque[str] = deque(maxlen=REMEMBERED)
         self._pool: deque[Track] = deque()
-        self._seed: QueueItem | None = None  # always a YouTube song
+        self._seed: QueueItem | None = None  # a YouTube song: the last one of a user or a pick
         self._fruitless: QueueItem | None = None  # a seed that is not worth another search
         self._search: asyncio.Task | None = None
 
@@ -36,7 +36,9 @@ class Autoplay:
         """`item` is the current song now. A search for the one before is pointless."""
         self.cancel()
         self._played.append(item.track.key)
-        self._set_seed(item)
+        # The last song that a user queued stays the seed, even if others play before it.
+        if item.autoplay or self._seed is None or self._seed.autoplay:
+            self._set_seed(item)
         if not item.autoplay:
             self._pool.clear()
 
