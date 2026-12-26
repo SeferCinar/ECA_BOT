@@ -2,9 +2,11 @@ import asyncio
 
 import disnake
 import pytest
+from discord_fakes import not_found
 from discord_rig import GUILD, DiscordRig
 from fakes import settle
 
+from eca_bot.discord_ui.pickers import QueueView
 from eca_bot.model import Actor, Requester, Track
 from eca_bot.storage.db import Database
 from eca_bot.storage.history import Heard, History
@@ -256,6 +258,33 @@ async def test_controls_go_away(rig):
     await view.on_timeout()
     assert chosen.last == {"content": None, "view": None}
     view.stop()
+
+
+async def test_press_that_was_not_answered_does_not_count_as_a_use(rig):
+    rig.history.songs = heard(*"ABCDEFGHIJKLM")
+    inter, view = await ask(rig)
+    menu = view.children[SELECT]
+    await press_too_late(rig, view, view.children[1], "defer")
+    await press_too_late(rig, view, menu, "edit_message", values=[menu.options[0].value])
+    await view.on_timeout()
+    assert inter.last == {"content": None, "view": None}
+    view.stop()
+
+    asked = rig.inter()
+    view = QueueView(rig.player, asked)
+    await press_too_late(rig, view, view.children[1], "edit_message")
+    await view.on_timeout()
+    assert asked.last == {"content": None, "view": None}
+    view.stop()
+
+
+async def press_too_late(rig, view, item, answer, values=()):
+    """Discord does not know the interaction any more when it gets its `answer`."""
+    late = rig.inter(component=True)
+    late.values, late.errors[answer] = values, not_found(10062)
+    await view._scheduled_task(item, late)
+    await settle()
+    assert late.log == []
 
 
 # --- Around it ---

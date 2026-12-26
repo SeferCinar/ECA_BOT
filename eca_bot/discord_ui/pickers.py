@@ -78,6 +78,8 @@ class _PagesView(disnake.ui.View):
 
     def __init__(self, asked: disnake.Interaction) -> None:
         super().__init__(timeout=PAGES_TIMEOUT)
+        # The latest interaction that was answered. Discord takes changes of a reply only for
+        # 15 minutes after one, and none at all for one that expired unanswered.
         self._last_use = asked
         self._page = 0
         self._back = self._add_button("◀️", -1)
@@ -96,11 +98,6 @@ class _PagesView(disnake.ui.View):
 
     async def _turn(self, step: int, inter: disnake.MessageInteraction) -> None:
         raise NotImplementedError
-
-    async def interaction_check(self, interaction: disnake.MessageInteraction) -> bool:
-        # Discord takes changes of a reply only for 15 minutes after an interaction.
-        self._last_use = interaction
-        return True
 
     async def on_timeout(self) -> None:
         await remove_buttons(self._last_use)
@@ -123,6 +120,7 @@ class QueueView(_PagesView):
         self._be_at(self._page + step, page_count(self._player))
         embed = queue_embed(self._player, self._page)
         await inter.response.edit_message(embed=embed, view=self, allowed_mentions=NO_MENTIONS)
+        self._last_use = inter
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,6 +162,7 @@ class TracksView(_PagesView):
 
     async def _turn(self, step: int, inter: disnake.MessageInteraction) -> None:
         await inter.response.defer()  # loading can take longer than Discord waits
+        self._last_use = inter
         page = await self._load(max(0, self._page + step))
         self._show(page)
         await inter.edit_original_response(
@@ -174,6 +173,7 @@ class TracksView(_PagesView):
         track = self._offered[int(inter.values[0])]
         # Sent again, the menu has no choice any more, so that the same song can be chosen again.
         await inter.response.edit_message(view=self)
+        self._last_use = inter
         await self._choose(inter, track)
 
 

@@ -1,5 +1,6 @@
 """The songs that were played, as the plays of the Recorder tell it."""
 
+import json
 from dataclasses import dataclass
 
 from eca_bot.core.texts import fold
@@ -35,8 +36,9 @@ songs AS (
 ),
 found AS (
     SELECT *, count(*) OVER () AS total FROM songs
-    WHERE :wanted = '' OR track_key IN (
-        SELECT key FROM tracks WHERE instr(fold(title || char(10) || artist), :wanted)
+    WHERE :words = '[]' OR track_key IN (
+        SELECT key FROM (SELECT key, fold(title || char(10) || artist) AS text FROM tracks)
+        WHERE NOT EXISTS (SELECT 1 FROM json_each(:words) WHERE NOT instr(text, value))
     )
     ORDER BY ended_at DESC, track_key LIMIT :size OFFSET :start
 )
@@ -63,12 +65,13 @@ class History:
     ) -> tuple[list[Heard], int]:
         """Each song once, the latest first, and how many pages there are, at least one.
 
-        `query` is looked for in title and artist. A `number` past the end gives the last page.
+        Every word of `query` has to be in the title or the artist, in any order. A `number` past
+        the end gives the last page.
         """
-        wanted = fold(" ".join(query.split()))
+        words = json.dumps(list(dict.fromkeys(fold(query).split())))
 
         def read(connection, number: int) -> tuple[list[tuple], int]:
-            values = {"guild_id": guild_id, "wanted": wanted, "size": size, "start": number * size}
+            values = {"guild_id": guild_id, "words": words, "size": size, "start": number * size}
             rows = connection.execute(_PAGE, values).fetchall()
             if rows or not number:
                 return rows, -(-rows[0][0] // size) if rows else 1

@@ -107,6 +107,19 @@ async def test_search_ignores_case_and_marks(played):
     assert len(await played.titles("  ")) == 5
 
 
+async def test_every_word_is_found_in_title_or_artist(played):
+    await played.add("Kara  Sevda", artist="Barış Manço")
+    await played.add("Sevda Çiçeği", artist="Sezen Aksu")
+    await played.add("Kara", artist="Sevda Ekibi")
+    both = [("Kara", 1), ("Kara  Sevda", 1)]
+    assert await played.titles("barış manço kara sevda") == [("Kara  Sevda", 1)]
+    assert await played.titles("SEVDA  baris") == [("Kara  Sevda", 1)]
+    assert await played.titles("kara sevda") == await played.titles(" sevda\tkara ") == both
+    assert await played.titles("kara sezen") == []  # each has one of the two
+    assert await played.titles("karasevda") == []
+    assert await played.titles("kara " * 1200) == both
+
+
 async def test_pages(played):
     assert await played.history.page(GUILD) == ([], 1)
     for number in range(5):
