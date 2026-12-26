@@ -592,7 +592,7 @@ def parse_seek(text: str, current: float) -> float    # v1 kuralları: 1:30, 90,
 **Files:** Modify: `docs/asama-0-sonuclari.md` (ölçümler)
 
 - [ ] **Step 1: Yerelde, test botuyla.** `docker compose up`. Kullanıcı ses kanalındayken: link, metin, playlist linki, skip, seek, filtre, crossfade, autoplay, duraklat/devam, botu kanaldan atma. Her adımda `/logs` beklenen olayları gösterir.
-- [ ] **Step 2: Hata denemesi.** Çalarken FFmpeg sürecini öldür → şarkı kaldığı yerden sürer. İşçiyi öldür → sıradaki istek çalışır. İki iyi şarkının arasına gizli bir video ekle → nedeni kartta yazar, sıradaki çalar. Arama sürerken `/leave` yaz → yanıt botun kanalda olmadığını söyler. Bilgisayarın ağını 30 sn kes → müzik kendiliğinden sürer.
+- [ ] **Step 2: Hata denemesi.** Çalarken FFmpeg sürecini öldür → şarkı kaldığı yerden sürer. İşçiyi öldür → sıradaki istek çalışır. İki iyi şarkının arasına gizli bir video ekle → nedeni kartta yazar, sıradaki çalar. Arama sürerken `/leave` yaz → yanıt botun kanalda olmadığını söyler. Bilgisayarın ağını 30 sn kes → müzik kendiliğinden sürer ya da Discord yeni oturum açtıysa bot kanala haber verir, kuyruk durur, `/join` ile devam eder (kendiliğinden dönme Aşama 2'de).
 - [ ] **Step 3: Ölç.** `docker stats`: boşta 10 dk sonra ve çalarken 10 dk ortalama. Hedefle ve v1 ile karşılaştırıp yaz.
 - [ ] **Step 4 (kullanıcı onayıyla): Push ve Coolify.** `v2` dalı gönderilir, Coolify'da **ayrı** bir uygulama olarak test botuyla kurulur. v1'e dokunulmaz. Redeploy süresi ölçülür.
 - [ ] **Step 5: Bir akşam kullanım.** Bitti ölçütü: sebepsiz atlanan veya kuyruğa girmeyen şarkı yok; her `track_failed` olayının nedeni dolu. Sonuç yazılır, commit'lenir.
