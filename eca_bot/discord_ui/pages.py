@@ -9,6 +9,7 @@ from disnake.ext import commands as ext
 
 from eca_bot.core.commands import Added
 from eca_bot.core.events import Event
+from eca_bot.core.playlists import LIMIT, Imported, Played
 from eca_bot.core.settings import SETTINGS
 from eca_bot.core.texts import format_time
 from eca_bot.discord_ui.text import plain_title, public_address, safe, title_of
@@ -16,10 +17,12 @@ from eca_bot.model import Track
 from eca_bot.player.audio import FILTERS
 from eca_bot.player.player import Player
 from eca_bot.storage.history import Heard
+from eca_bot.storage.playlists import Playlist
 from eca_bot.storage.stats import Summary
 
 RESULTS = 5
 PAGE = 10
+LISTS = 25
 
 _LEVEL_SIGNS = {"debug": "⚪", "info": "🟢", "warning": "🟡", "error": "🔴"}
 _LOOP_NAMES = {"off": "kapalı", "song": "şarkı", "queue": "kuyruk"}
@@ -43,6 +46,25 @@ def added_text(added: Added) -> str:
         text += "\n⏸️ Müzik duraklatılmış, `/resume` ile devam edebilirsin."
     if not added.connected:
         text += "\n🔌 Ses kanalında değilim, `/join` yazınca çalmaya başlar."
+    return text
+
+
+def played_text(played: Played) -> str:
+    """added_text() for a playlist, with what was left out of it."""
+    text = added_text(played.added)
+    if played.missing:
+        text += f"\n📁 {played.missing} şarkının dosyası artık kütüphanede yok, atlandı."
+    if played.cut:
+        text += f"\n✂️ Liste daha uzun, yalnızca ilk {LIMIT} şarkısı alındı."
+    return text
+
+
+def imported_text(imported: Imported, name: str) -> str:
+    text = f"📥 **{safe(name, 200)}** listesine {imported.count} şarkı aktarıldı!"
+    if imported.repeated:
+        text += f"\n🔁 {imported.repeated} şarkı zaten listede olduğu için atlandı."
+    if imported.cut:
+        text += f"\n✂️ Bir listede en fazla {LIMIT} şarkı olabilir, gerisi alınmadı."
     return text
 
 
@@ -99,6 +121,38 @@ def history_embed(songs: list[Heard], query: str, number: int, pages: int) -> di
     )
     embed.set_footer(text=f"Sayfa {number + 1}/{pages} · Menüden seçilen şarkı kuyruğa eklenir")
     return embed
+
+
+def playlist_embed(
+    playlist: Playlist, tracks: list[Track], total: int, number: int, pages: int
+) -> disnake.Embed:
+    """Page `number`, from 0, of its `total` songs. `tracks` are those of the page."""
+    lines = [
+        f"**{place}.** {_song(track)}" for place, track in enumerate(tracks, number * PAGE + 1)
+    ]
+    if playlist.kind == "linked":
+        lines = [f"🔗 <{playlist.ref}>", "", *lines]
+    embed = disnake.Embed(
+        title=f"📃 {safe(playlist.name, 200)}",
+        description="\n".join(lines),
+        color=disnake.Color.blurple(),
+    )
+    embed.set_footer(
+        text=f"Sayfa {number + 1}/{pages} · {total} şarkı · Menüden seçilen şarkı kuyruğa eklenir"
+    )
+    return embed
+
+
+def playlists_embed(playlists: list[Playlist]) -> disnake.Embed:
+    lines = []
+    for playlist in playlists[:LISTS]:
+        about = "🔗 bağlı liste" if playlist.kind == "linked" else f"{playlist.count} şarkı"
+        lines.append(f"**{safe(playlist.name, 120)}** · {about}")
+    if (more := len(playlists) - LISTS) > 0:
+        lines.append(f"… ve {more} liste daha. Adını yazmaya başlayınca önerilerde çıkar.")
+    return disnake.Embed(
+        title="📃 Listeler", description="\n".join(lines), color=disnake.Color.blurple()
+    )
 
 
 def stats_embed(summary: Summary, title: str) -> disnake.Embed:
@@ -166,8 +220,11 @@ def _listened(seconds: float) -> str:
 
 
 def _line(track: Track, requester_name: str) -> str:
-    title = title_of(track, 100, address_limit=200)
-    return f"{title} · {_length(track)} · {safe(requester_name, 40) or 'Bilinmiyor'}"
+    return f"{_song(track)} · {safe(requester_name, 40) or 'Bilinmiyor'}"
+
+
+def _song(track: Track) -> str:
+    return f"{title_of(track, 100, address_limit=200)} · {_length(track)}"
 
 
 def _length(track: Track) -> str:

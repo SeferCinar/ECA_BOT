@@ -19,6 +19,7 @@ from eca_bot.core.commands import Commands
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
 from eca_bot.core.keeper import Keeper
+from eca_bot.core.playlists import Playlists
 from eca_bot.core.settings import Settings
 from eca_bot.core.sources import Sources
 from eca_bot.discord_ui.channels import bot_channel, stop_look_ups
@@ -37,6 +38,7 @@ from eca_bot.storage.files import DATABASE, require_writable, set_aside
 from eca_bot.storage.history import History
 from eca_bot.storage.library import Library
 from eca_bot.storage.meta import Meta
+from eca_bot.storage.playlists import PlaylistStore
 from eca_bot.storage.queues import QueueStore
 from eca_bot.storage.recorder import Recorder
 from eca_bot.storage.settings import SettingsStore
@@ -180,6 +182,7 @@ class App:
                 settings,
                 History(self.database),
                 Stats(self.database),
+                Playlists(self.commands, PlaylistStore(self.database), self.youtube, library),
                 self.cog.cards,
                 self.cog.notices,
             )

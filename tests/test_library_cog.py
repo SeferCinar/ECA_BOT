@@ -4,13 +4,19 @@ import disnake
 import pytest
 from discord_fakes import not_found
 from discord_rig import GUILD, DiscordRig
+from disnake.ext import commands as ext
 from fakes import settle
+from test_playlists import Folder
 
+from eca_bot.core.playlists import Playlists
+from eca_bot.discord_ui import library_cog
 from eca_bot.discord_ui.pickers import QueueView
 from eca_bot.model import Actor, Requester, Track
 from eca_bot.storage.db import Database
 from eca_bot.storage.history import Heard, History
+from eca_bot.storage.playlists import PlaylistStore
 from eca_bot.storage.recorder import Recorder
+from eca_bot.youtube.errors import TEXTS, YouTubeError
 
 VELI = Actor(Requester(7, "Veli"), "discord")
 SELECT = 2  # the place of the menu in the view, after the two buttons
@@ -301,3 +307,217 @@ async def test_history_counts_as_a_use_of_the_channel(rig, monkeypatch):
     await rig.choose(view, SELECT, 0)
     assert used[2:] == [("card", GUILD, rig.text)]
     view.stop()
+
+
+# --- /playlist ---
+
+LIST = "https://www.youtube.com/playlist?list=PL1"
+
+
+@pytest.fixture
+async def lists(rig, tmp_path):
+    """The rig with a database for playlists."""
+    db = await Database.open(tmp_path / "bot.db")
+    rig.folder = rig.commands._library = Folder()
+    rig.library_cog._playlists = Playlists(rig.commands, PlaylistStore(db), rig.youtube, rig.folder)
+    yield rig
+    await db.close()
+
+
+async def use(rig, sub_command, author=None, **options):
+    """Use a sub command of /playlist the way disnake does."""
+    cog, inter = rig.library_cog, rig.inter(author)
+    child = cog.playlist.children[sub_command]
+    try:
+        await cog.playlist.callback(cog, inter)
+        await child.callback(cog, inter, **options)
+    except Exception as error:
+        await cog.cog_slash_command_error(inter, ext.CommandInvokeError(error))
+    await settle()
+    return inter
+
+
+async def fill(rig, name, *titles):
+    rig.youtube.lists["PL1"] = ("", [Track(f"yt:{title}", title, "", 200) for title in titles])
+    return await use(rig, "import", name=name, url=LIST)
+
+
+def test_playlist_commands_are_registered():
+    children = DiscordRig().library_cog.playlist.children
+    options = {
+        name: [option.name for option in child.body.options] for name, child in children.items()
+    }
+    assert options == {
+        "list": [],
+        "create": ["name"],
+        "show": ["name"],
+        "play": ["name"],
+        "add": ["name", "song"],
+        "remove": ["name", "position"],
+        "link": ["name", "url"],
+        "import": ["name", "url"],
+        "delete": ["name"],
+    }
+    for name, child in children.items():
+        assert 0 < len(child.description) <= 100
+        for option in child.body.options:
+            assert option.required and 0 < len(option.description) <= 100
+        suggests = "name" in child.autocompleters
+        assert suggests == (name not in ("list", "create", "link"))
+
+
+async def test_playlist_from_start_to_end(lists):
+    rig = lists
+    created = await use(rig, "create", name="Yaz")
+    assert created.names == ["defer", "edit"] and "**Yaz**" in created.text
+    rig.youtube.found = [Track("yt:A", "A*", "S", 200)]
+    assert r"**A\***" in (await use(rig, "add", name="yaz", song="a")).text
+    assert "zaten" in (await use(rig, "add", name="yaz", song="a")).text
+    imported = (await fill(rig, "yaz", "A", "B", "C")).text
+    assert "2 şarkı aktarıldı" in imported and "1 şarkı zaten" in imported
+    assert "**B**" in (await use(rig, "remove", name="yaz", position=2)).text
+
+    shown = await use(rig, "list")
+    assert shown.last["embed"].description == "**Yaz** · 2 şarkı"
+    played = await use(rig, "play", name="yaz")
+    assert "**Yaz** listesinden 2 şarkı" in played.text
+    assert rig.title == "A*" and rig.queued == ["C"]
+    assert rig.guild.me.voice.channel is rig.voice
+
+    deleted = await use(rig, "delete", name="yaz")
+    assert "**Yaz**" in deleted.text and "2 şarkı" in deleted.text
+    empty = await use(rig, "list")
+    assert empty.text.startswith("📭") and is_private(empty)
+
+
+async def test_play_needs_a_voice_channel(lists):
+    await fill(lists, "Yaz", "A")
+    lists.events.clear()
+    refused = await use(lists, "play", lists.veli, name="Yaz")
+    assert "Önce bir ses kanalına" in refused.text and is_private(refused)
+    (event,) = lists.of_kind("command")
+    assert (event.data["action"], event.data["error"]) == ("playlist_play", refused.text)
+    assert lists.player.current is None
+
+
+async def test_names_with_markdown_are_shown_literally(lists):
+    name, shown = "**x** @everyone", r"\*\*x\*\* @everyone"
+    inters = [await use(lists, "create", name=name), await fill(lists, name, "A", "B")]
+    lists.youtube.found = [Track("yt:C", "C", "", 200)]
+    inters += [
+        await use(lists, "add", name=name, song="c"),
+        await use(lists, "remove", name=name, position=2),
+        await use(lists, "play", name=name),
+        await use(lists, "show", name=name),
+        await use(lists, "list"),
+        await use(lists, "delete", name=name),
+        await use(lists, "link", name=name, url=LIST),
+    ]
+    for inter in inters:
+        answer = inter.last
+        embed = answer.get("embed")
+        text = f"{embed.title} {embed.description}" if embed else answer["content"]
+        assert shown in text and answer["allowed_mentions"].to_dict() == {"parse": []}
+    inters[5].last["view"].stop()
+
+
+async def test_what_is_left_out_is_told(lists):
+    lost = lists.folder.files["eski"] = Track("file:eski.mp3", "Eski", source="file")
+    await fill(lists, "Yaz", "A")
+    await use(lists, "add", name="Yaz", song="eski")
+    del lists.folder.files["eski"]
+    played = await use(lists, "play", name="Yaz")
+    assert "1 şarkı kuyruğa" in played.text and "1 şarkının dosyası" in played.text
+    shown = await use(lists, "show", name="Yaz")
+    assert lost.title in shown.last["embed"].description
+    shown.last["view"].stop()
+
+    text = (await fill(lists, "Büyük", *map(str, range(600)))).text
+    assert "500 şarkı aktarıldı" in text and "gerisi alınmadı" in text
+    await use(lists, "link", name="Bağlı", url=LIST)
+    text = (await use(lists, "play", name="Bağlı")).text
+    assert "500 şarkı kuyruğa" in text and "ilk 500" in text
+
+
+async def test_show_turns_the_pages_of_a_saved_list(lists):
+    await fill(lists, "Yaz", *(f"şarkı {number}" for number in range(1, 13)))
+    shown = await use(lists, "show", name="yaz")
+    embed, view = shown.last["embed"], shown.last["view"]
+    assert embed.title == "📃 Yaz" and embed.description.startswith("**1.** şarkı 1 · `3:20`\n")
+    assert "Sayfa 1/2 · 12 şarkı" in embed.footer.text
+    await use(lists, "remove", name="yaz", position=1)
+    turned = await lists.press(view, 1, lists.veli)
+    assert turned.last["embed"].description == "**11.** şarkı 12 · `3:20`"  # as it is now
+    await lists.choose(view, SELECT, 0)
+    assert lists.title == "şarkı 12"
+    await use(lists, "delete", name="yaz")
+    gone = await lists.press(view, 0)
+    assert "bir liste yok" in gone.text and is_private(gone)
+    view.stop()
+
+
+async def test_show_asks_youtube_once_for_a_linked_list(lists):
+    await fill(lists, "x", *map(str, range(25)))
+    await use(lists, "link", name="Bağlı", url=LIST)
+    lists.youtube.asked.clear()
+    shown = await use(lists, "show", name="Bağlı")
+    view = shown.last["view"]
+    assert f"<{LIST}>" in shown.last["embed"].description
+    await lists.press(view, 1)
+    turned = await lists.press(view, 1)
+    assert "Sayfa 3/3" in turned.last["embed"].footer.text
+    assert len(lists.youtube.asked) == 1
+    view.stop()
+
+
+async def test_show_that_fails(lists):
+    assert "bir liste yok" in (await use(lists, "show", name="yok")).text
+    await use(lists, "create", name="Boş")
+    assert "boş" in (await use(lists, "show", name="Boş")).text
+    await fill(lists, "x", "A")
+    await use(lists, "link", name="Bağlı", url=LIST)
+    lists.youtube.lists["PL1"] = YouTubeError("network", "x")
+    lists.events.clear()
+    failed = await use(lists, "show", name="Bağlı")
+    assert failed.text == TEXTS["network"] and is_private(failed)
+    (event,) = lists.of_kind("command")
+    assert event.data["action"] == "playlist_show"
+
+
+async def test_long_lists_stay_within_the_limits(lists):
+    for number in range(30):
+        await use(lists, "create", name=f"{number:02}" + "*" * 58)
+    embed = (await use(lists, "list")).last["embed"]
+    assert len(embed.description) <= 4096 and "5 liste daha" in embed.description
+
+    link = "https://x/" + "a" * 380
+    songs = [Track(f"url:{number}", link, "", 360_000, link) for number in range(10)]
+    lists.youtube.lists["PL1"] = ("", songs)
+    await use(lists, "link", name="*" * 60, url=LIST)
+    shown = await use(lists, "show", name="*" * 60)
+    assert len(shown.last["embed"].description) <= 4096 and len(shown.last["embed"]) <= 6000
+    shown.last["view"].stop()
+
+
+async def test_names_are_suggested(lists, monkeypatch):
+    for name in ("İSTANBUL **x**", "Yaz", "y" * 60):
+        await use(lists, "create", name=name)
+    lists.youtube.asked.clear()
+
+    async def suggested(typed):
+        command = lists.library_cog.playlist.children["play"]
+        return await command.autocompleters["name"](lists.library_cog, lists.inter(), typed)
+
+    assert await suggested(" istanbul ") == ["İSTANBUL **x**"]  # to be sent back as it is
+    assert await suggested("") == ["İSTANBUL **x**", "Yaz", "y" * 60]
+    assert await suggested("yok") == [] and lists.youtube.asked == []
+    for number in range(30):
+        await use(lists, "create", name=f"{number}")
+    assert len(await suggested("")) == 25
+
+    async def never(guild_id):
+        await asyncio.get_running_loop().create_future()
+
+    monkeypatch.setattr(library_cog, "SUGGEST_SECONDS", 0.01)
+    monkeypatch.setattr(lists.library_cog._playlists, "all", never)
+    assert await suggested("") == []

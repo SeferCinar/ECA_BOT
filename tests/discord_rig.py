@@ -63,7 +63,7 @@ class DiscordRig(Rig):
         self.health = SimpleNamespace(problem=None, since=None)
         self.settings_cog = SettingsCog(self.commands, self.settings, self.health)
         self.library_cog = LibraryCog(
-            self.commands, self.settings, None, None, self.cog.cards, self.cog.notices
+            self.commands, self.settings, None, None, None, self.cog.cards, self.cog.notices
         )
         for cog in (self.cog, self.library_cog, self.settings_cog):
             self.bot.all_slash_commands |= {c.name: c for c in cog.get_slash_commands()}
