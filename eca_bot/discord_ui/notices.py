@@ -11,7 +11,7 @@ import disnake
 from eca_bot.core.commands import Commands
 from eca_bot.core.events import Event
 from eca_bot.core.settings import Settings
-from eca_bot.discord_ui.channels import chosen_channel
+from eca_bot.discord_ui.channels import NotKnownYet, chosen_channel
 from eca_bot.discord_ui.replies import DISCORD_ERRORS, NO_MENTIONS
 
 logger = logging.getLogger(__name__)
@@ -92,8 +92,9 @@ class Notices:
     async def _post(self, notice: _Notice) -> None:
         try:
             await self._send(notice)
-        except _NETWORK_ERRORS as error:
-            logger.warning("could not post a notice yet: %r", error)
+        except (*_NETWORK_ERRORS, NotKnownYet) as error:
+            level = logging.DEBUG if isinstance(error, NotKnownYet) else logging.WARNING
+            logger.log(level, "could not post a notice yet: %r", error)
             waiting = self._unsent.get(notice.topic)
             if not self._running or (waiting and waiting.created > notice.created):
                 return
@@ -108,7 +109,7 @@ class Notices:
                 if time.monotonic() - notice.created < RETRY_LIMIT:
                     try:
                         await self._send(notice)
-                    except _NETWORK_ERRORS:
+                    except (*_NETWORK_ERRORS, NotKnownYet):
                         continue
                 else:
                     self._give_up(notice)

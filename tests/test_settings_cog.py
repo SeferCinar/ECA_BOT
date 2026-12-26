@@ -4,7 +4,7 @@ import logging
 import disnake
 import pytest
 from discord_fakes import FakeMember, FakeTextChannel
-from discord_rig import GUILD, DiscordRig
+from discord_rig import GUILD, DiscordRig, until
 from fakes import settle
 
 from eca_bot.core.settings import SETTINGS
@@ -285,6 +285,7 @@ def mentions(channel):
 
 
 async def test_notice_goes_to_the_chosen_channel(rig):
+    rig.cog.notices.use(GUILD, rig.text)
     await rig.configure("alerts", channel=rig.chosen)
     rig.cog.notices.post(GUILD, "🍪 uyarı", setting="alert_channel")
     rig.cog.notices.post(GUILD, "🛑 durdu")
@@ -293,6 +294,7 @@ async def test_notice_goes_to_the_chosen_channel(rig):
 
 
 async def test_notice_falls_back_to_the_last_channel(rig, caplog):
+    rig.cog.notices.use(GUILD, rig.text)
     await rig.configure("alerts", channel=rig.chosen)
     del rig.guild.channels[90]
     for _ in range(3):
@@ -322,6 +324,7 @@ async def test_closed_channel_is_logged_once_until_the_state_changes(rig, caplog
 
 
 async def test_notice_that_is_refused_goes_to_the_last_channel(rig, caplog):
+    rig.cog.notices.use(GUILD, rig.text)
     await rig.configure("alerts", channel=rig.chosen)
     rig.chosen.errors["send"] = disnake.DiscordException("refused all the same")
     rig.cog.notices.post(GUILD, "🍪 uyarı", setting="alert_channel")
@@ -373,16 +376,37 @@ async def test_leave_message_cannot_ping(rig):
     assert posted(rig.chosen) == [text] and mentions(rig.chosen) == {"parse": []}
 
 
-async def test_use_of_settings_counts_as_the_last_command(rig):
-    other = FakeTextChannel(91, rig.guild)
+async def test_use_of_settings_does_not_count_as_the_last_command(rig):
+    """It is often done in a channel of the admins, and notices are for those who listen."""
+    admins = FakeTextChannel(91, rig.guild)
     await rig.run("queue")
-    await rig.configure("show", inter=rig.inter(channel=other))
+    await rig.configure("show", inter=rig.inter(channel=admins))
     rig.cog.notices.post(GUILD, "x")
     await settle()
-    assert posted(other) == ["x"] and posted(rig.text) == []
+    assert posted(admins) == [] and posted(rig.text) == ["x"]
+
+
+async def test_notice_waits_while_discord_sends_the_guild_again(rig, monkeypatch, caplog):
+    monkeypatch.setattr("eca_bot.discord_ui.notices.RETRY_SECONDS", 0.01)
+    await rig.run("queue")
+    await rig.configure("alerts", channel=rig.chosen)
+    caplog.clear()
+    rig.guild.unavailable = True
+    del rig.guild.channels[90]
+    rig.cog.notices.post(GUILD, "🍪 uyarı", setting="alert_channel")
+    rig.cog.notices.post(GUILD, "🔌 koptu")  # this one has no channel to wait for
+    await asyncio.sleep(0.05)
+    assert posted(rig.chosen) == [] and posted(rig.text) == ["🔌 koptu"]
+
+    rig.guild.unavailable = False
+    rig.guild.channels[90] = rig.chosen
+    await until(lambda: rig.chosen.messages)
+    assert posted(rig.chosen) == ["🍪 uyarı"] and posted(rig.text) == ["🔌 koptu"]
+    assert caplog.records == []
 
 
 async def test_notice_of_another_kind_does_not_replace_one_that_waits(rig, monkeypatch):
+    rig.cog.notices.use(GUILD, rig.text)
     monkeypatch.setattr("eca_bot.discord_ui.notices.RETRY_SECONDS", 0.01)
     await rig.configure("alerts", channel=rig.chosen)
     rig.chosen.errors["send"] = rig.text.errors["send"] = OSError("no network")

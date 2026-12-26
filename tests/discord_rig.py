@@ -57,7 +57,7 @@ class DiscordRig(Rig):
             all_slash_commands={},
         )
         self.cog = MusicCog(self.bot, self.commands, self.settings, self.recorder)
-        self.settings_cog = SettingsCog(self.commands, self.settings, self.cog.notices)
+        self.settings_cog = SettingsCog(self.commands, self.settings)
         for cog in (self.cog, self.settings_cog):
             self.bot.all_slash_commands |= {c.name: c for c in cog.get_slash_commands()}
 
@@ -79,7 +79,6 @@ class DiscordRig(Rig):
     async def configure(self, sub_command, /, inter=None, **options):
         """Use a sub command of /settings the way disnake does, with the defaults of options."""
         cog, inter = self.settings_cog, inter or self.inter()
-        await cog.cog_before_slash_command_invoke(inter)
         try:
             await cog.settings.callback(cog, inter)
             await call_param_func(getattr(cog, sub_command).callback, inter, cog, **options)

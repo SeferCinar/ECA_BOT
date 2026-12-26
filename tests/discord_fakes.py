@@ -53,6 +53,7 @@ class FakeMember:
 class FakeGuild:
     def __init__(self):
         self.id = GUILD
+        self.unavailable = False  # True: a stub, as disnake has it early in a new session
         self.members = {}
         self.channels = {}  # text channels by id
         self.voice_client = None

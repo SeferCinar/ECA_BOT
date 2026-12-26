@@ -11,7 +11,7 @@ from eca_bot.core.commands import Commands
 from eca_bot.core.events import Event
 from eca_bot.core.settings import Settings
 from eca_bot.discord_ui.card import build_embed, card_buttons, stopped_embed
-from eca_bot.discord_ui.channels import chosen_channel
+from eca_bot.discord_ui.channels import NotKnownYet, chosen_channel
 from eca_bot.discord_ui.replies import DISCORD_ERRORS, NO_MENTIONS
 from eca_bot.discord_ui.text import title_of
 from eca_bot.model import QueueItem
@@ -82,6 +82,8 @@ class CardManager:
             if event.op != card.failed_op:
                 card.failure = None
             card.failed_op = None
+        elif event.kind == "setting_changed" and event.data["key"] == "card_channel":
+            card.refused = None
         elif event.kind != "player_changed":  # follows every change, also these two
             return
         card.refresh()
@@ -96,13 +98,17 @@ class _Card:
         channel: disnake.abc.Messageable,
         chosen: Callable[[], disnake.abc.Messageable | None],
     ) -> None:
-        """`chosen` gives the channel that goes before `channel`, if there is one right now."""
+        """`chosen` gives the channel that goes before `channel`, if there is one right now, or
+        raises NotKnownYet."""
         self.channel = channel
         self._chosen = chosen
+        self.refused: int | None = None  # the chosen channel that did not take the card
+        self._place_known = True
         self.failure: str | None = None
         self.failed_op: str | None = None  # of the play that failed, until its end is announced
         self._player = player
         self._message: disnake.Message | None = None
+        self._leftovers: list[disnake.Message] = []  # older ones that still have their buttons
         self._shown: QueueItem | None = None  # None: the message says that playback is over
         self._waiting = 0  # songs in the queue, as the message was last sent
         self._state: State | None = None  # of the player, at the last attempt to show it
@@ -116,7 +122,7 @@ class _Card:
         self._changed.set()
         if self._finished or (self._task is not None and not self._task.done()):
             return
-        if self._has_news():
+        if self._has_news() or self._leftovers:
             self._task = asyncio.create_task(self._keep_up())
 
     def _has_news(self) -> bool:
@@ -130,10 +136,13 @@ class _Card:
         self._finished = True
         async with self._updating:
             self.cancel()
-            if self._message is not None and (self._shown is not None or self._waiting):
-                await self._message.edit(
-                    embed=stopped_embed(), components=[], allowed_mentions=NO_MENTIONS
-                )
+            try:
+                if self._message is not None and (self._shown is not None or self._waiting):
+                    await self._message.edit(
+                        embed=stopped_embed(), components=[], allowed_mentions=NO_MENTIONS
+                    )
+            finally:
+                await self._remove_leftovers()
 
     def cancel(self) -> None:
         if self._task is not None:
@@ -145,6 +154,7 @@ class _Card:
             try:
                 async with self._updating:
                     if not self._finished:
+                        await self._remove_leftovers()
                         await self._update()
             except Exception as error:
                 self._log(error)
@@ -156,7 +166,10 @@ class _Card:
         """Wait until the card needs an update. False: not before the next event."""
         while not self._changed.is_set():
             if self._message is None:
-                return False
+                if self._place_known or self._player.current is None:
+                    return False
+                await self._change_within(RECHECK_INTERVAL)
+                return True
             state = self._player.state
             if state is not self._state:
                 return True
@@ -178,7 +191,10 @@ class _Card:
 
     async def _update(self) -> None:
         if self._message is not None and not await self._is_well_placed():
-            await self._delete()
+            old = self._message
+            self._forget()
+            if not await self._remove(old):
+                self._leftovers.append(old)
         if self._message is not None:
             if not self._has_news():
                 return
@@ -189,10 +205,38 @@ class _Card:
                 self._log(error)
                 self._forget()
         if self._player.current is not None:
-            self._message = await self._show(self._place().send)
+            self._message = await self._send()
 
-    def _place(self) -> disnake.abc.Messageable:
-        return self._chosen() or self.channel
+    async def _send(self) -> disnake.Message | None:
+        place = self._place(try_refused=True)
+        if place is None:
+            return None
+        try:
+            return await self._show(place.send)
+        except (disnake.NotFound, disnake.Forbidden) as error:
+            if place.id == self.channel.id:
+                raise
+            if place.id != self.refused:
+                self._log(error)
+            self.refused = place.id
+            return await self._show(self.channel.send)
+
+    def _place(self, *, try_refused: bool = False) -> disnake.abc.Messageable | None:
+        """Where the card belongs. None: not known yet, so it stays where it is.
+
+        A chosen channel that refused the card is only tried again when a new message is due.
+        """
+        try:
+            chosen = self._chosen()
+        except NotKnownYet:
+            self._place_known = False
+            return None
+        self._place_known = True
+        if chosen is None:
+            self.refused = None
+        elif try_refused or chosen.id != self.refused:
+            return chosen
+        return self.channel
 
     async def _show(self, send) -> disnake.Message:
         """Send or edit with the state as it is at this moment."""
@@ -212,6 +256,8 @@ class _Card:
         if song is None:
             return True
         place = self._place()
+        if place is None:
+            return True
         if message.channel.id != place.id:
             return False
         if song is self._shown:
@@ -223,19 +269,28 @@ class _Card:
             return False
         return message.id in recent
 
-    async def _delete(self) -> None:
-        message = self._message
-        self._forget()
+    async def _remove_leftovers(self) -> None:
+        for message in self._leftovers.copy():
+            if await self._remove(message, again=True):
+                self._leftovers.remove(message)
+
+    async def _remove(self, message: disnake.Message, *, again: bool = False) -> bool:
+        """Delete an old card, or at least its buttons. False: it still has them."""
         try:
             await message.delete()
         except disnake.NotFound:
             pass
         except DISCORD_ERRORS as error:
-            self._log(error)
-            try:  # at least there should not be two cards with buttons
+            if not again:
+                self._log(error)
+            try:
                 await message.edit(components=[], allowed_mentions=NO_MENTIONS)
+            except disnake.NotFound:
+                pass
             except DISCORD_ERRORS as failure:
                 logger.debug("could not take the buttons off an old card: %s", failure)
+                return False
+        return True
 
     def _forget(self) -> None:
         self._message = self._shown = None

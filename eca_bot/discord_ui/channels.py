@@ -136,13 +136,22 @@ async def _leave_for_sure(guild: disnake.Guild) -> None:
 # --- Text channels ---
 
 
+class NotKnownYet(Exception):
+    """Early in a new session disnake knows no more of a guild than its id."""
+
+
 def text_channel(
     guild: disnake.Guild, channel_id: int | None, *, embeds: bool = False
 ) -> disnake.abc.Messageable | None:
-    """The channel, or None if none was chosen, it is gone or the bot may not write there."""
+    """The channel, or None if none was chosen, it is gone or the bot may not write there.
+
+    Raises NotKnownYet if that cannot be told before Discord has sent the guild again.
+    """
     if channel_id is None:
         return None
     channel, key = guild.get_channel(channel_id), (guild.id, channel_id, embeds)
+    if channel is None and guild.unavailable:
+        raise NotKnownYet
     trouble = "it is gone" if channel is None else _missing_right(channel, embeds)
     if trouble is None:
         _unusable.pop(key, None)
@@ -158,7 +167,7 @@ def text_channel(
 def chosen_channel(
     bot: disnake.Client, settings: Settings, guild_id: int, key: str
 ) -> disnake.abc.Messageable | None:
-    """The text channel that the setting `key` names, if the bot can use it."""
+    """The text channel that the setting `key` names, if the bot can use it. See text_channel()."""
     guild = bot.get_guild(guild_id)
     if guild is None:
         return None

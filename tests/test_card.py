@@ -1,9 +1,10 @@
 import asyncio
 import logging
+from functools import partial
 
 import disnake
 import pytest
-from discord_fakes import WRITE, FakeTextChannel, forbidden, http_error
+from discord_fakes import WRITE, FakeTextChannel, forbidden, http_error, not_found
 from discord_rig import GUILD, DiscordRig, until
 from fakes import settle, song
 
@@ -487,6 +488,139 @@ async def test_old_card_in_a_closed_channel_loses_its_buttons(carded, chosen):
     rig.text.errors["delete"] = forbidden()
     await choose(rig, chosen.id)
     assert old.shown["components"] == [] and len(chosen.messages) == 1
+
+
+@pytest.mark.parametrize("paused", [False, True])
+async def test_changed_setting_moves_the_card_at_once(carded, chosen, paused):
+    rig = carded
+    if paused:
+        rig.player.pause()
+        await quiet(rig)
+    await rig.settings.set(GUILD, "card_channel", chosen.id)
+    await quiet(rig)
+    assert rig.text.messages == [] and len(chosen.messages) == 1
+    await rig.settings.set(GUILD, "card_channel", None)
+    await quiet(rig)
+    assert chosen.messages == [] and len(rig.text.messages) == 1
+
+
+async def test_card_stays_while_discord_sends_the_guild_again(carded, chosen, caplog):
+    rig = carded
+    await choose(rig, chosen.id)
+    (card,) = chosen.messages
+    caplog.clear()
+    rig.guild.unavailable, channels = True, dict(rig.guild.channels)
+    rig.guild.channels.clear()
+    rig.player.set_volume(7)
+    await quiet(rig)
+    rig.player.skip(Requester(1, "Ali"))
+    await quiet(rig)
+    assert chosen.messages == [card] and rig.text.messages == []
+    assert card.shown["embed"].title == "B" and "%7" in card.shown["embed"].footer.text
+
+    rig.guild.unavailable = False
+    rig.guild.channels.update(channels)
+    rig.player.set_volume(8)
+    await quiet(rig)
+    assert chosen.messages == [card] and caplog.records == []
+
+
+async def test_new_card_waits_until_discord_sent_the_guild(carded, chosen, monkeypatch):
+    rig = carded
+    monkeypatch.setattr(card_manager, "RECHECK_INTERVAL", INTERVAL)
+    await choose(rig, chosen.id)
+    chosen.messages.clear()  # somebody deleted the card
+    rig.guild.unavailable = True
+    del rig.guild.channels[chosen.id]
+    rig.player.set_volume(7)
+    await quiet(rig)
+    assert chosen.messages == rig.text.messages == []
+
+    rig.guild.unavailable = False
+    rig.guild.channels[chosen.id] = chosen
+    await until(lambda: chosen.messages)
+    assert rig.text.messages == []
+
+
+CHANNEL_GONE = partial(not_found, 10003)
+
+
+@pytest.mark.parametrize("error", [forbidden, CHANNEL_GONE], ids=["forbidden", "gone"])
+async def test_card_that_is_refused_goes_to_the_last_channel(carded, chosen, caplog, error):
+    """What disnake knows about the channel can be wrong, so the check before does not tell all."""
+    rig = carded
+    chosen.errors["send"] = error()
+    await choose(rig, chosen.id)
+    (card,) = rig.text.messages
+    for volume in range(3):  # it stays there and does not jump to and fro
+        rig.player.set_volume(volume)
+        await quiet(rig)
+    assert rig.text.messages == [card] and "%2" in shown(rig).footer.text
+    assert chosen.requests == ["send"]
+    assert len([r for r in caplog.records if r.levelno >= logging.WARNING]) == 1
+
+    chosen.errors.clear()
+    rig.text.messages.clear()  # a new card is due: it tries its own channel again
+    rig.player.set_volume(9)
+    await quiet(rig)
+    assert rig.text.messages == [] and len(chosen.messages) == 1
+
+
+@pytest.mark.parametrize("error", [http_error(), OSError("no network")], ids=["500", "network"])
+async def test_card_does_not_change_its_channel_for_an_outage(carded, chosen, error):
+    rig = carded
+    chosen.errors["send"] = error
+    await choose(rig, chosen.id)
+    assert rig.text.messages == []
+    chosen.errors.clear()
+    rig.player.set_volume(9)
+    await quiet(rig)
+    assert rig.text.messages == [] and len(chosen.messages) == 1
+
+
+async def fail_to_remove(rig, chosen):
+    """The card moves to `chosen`, but the old one can be neither deleted nor edited."""
+    (old,) = rig.text.messages
+    rig.text.errors = {"delete": OSError("no network"), "edit": OSError("no network")}
+    await choose(rig, chosen.id)
+    assert len(chosen.messages) == 1 and old.shown["components"]
+    return old
+
+
+async def test_old_card_is_tried_again_with_the_next_update(carded, chosen, caplog):
+    rig = carded
+    await fail_to_remove(rig, chosen)
+    for volume in range(3):
+        rig.player.set_volume(volume)
+        await quiet(rig)
+    assert len([r for r in caplog.records if r.levelno >= logging.WARNING]) == 1
+    rig.text.errors = {}
+    rig.player.set_volume(9)
+    await quiet(rig)
+    assert rig.text.messages == [] and len(chosen.messages) == 1
+    count = len(rig.text.requests)
+    rig.player.set_volume(10)
+    await quiet(rig)
+    assert len(rig.text.requests) == count  # that is done now
+
+
+async def test_old_card_is_tried_again_after_the_music(carded, chosen):
+    rig = carded
+    await fail_to_remove(rig, chosen)
+    rig.player.stop()
+    await quiet(rig)
+    rig.text.errors = {}
+    rig.player.set_volume(9)  # no news for the card itself
+    await quiet(rig)
+    assert rig.text.messages == []
+
+
+async def test_stopping_finishes_an_old_card_too(carded, chosen):
+    rig = carded
+    old = await fail_to_remove(rig, chosen)
+    rig.text.errors = {"delete": forbidden()}
+    await rig.manager.stop()
+    assert old.shown["components"] == [] and chosen.messages[0].shown["components"] == []
 
 
 # --- Addresses ---

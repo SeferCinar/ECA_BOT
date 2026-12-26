@@ -20,7 +20,6 @@ from eca_bot.core.settings import (
 )
 from eca_bot.core.texts import fold
 from eca_bot.discord_ui.channels import require_writable
-from eca_bot.discord_ui.notices import Notices
 from eca_bot.discord_ui.pages import settings_embed
 from eca_bot.discord_ui.replies import actor_of, answer, report_error
 from eca_bot.discord_ui.text import safe
@@ -36,17 +35,15 @@ def _timezones() -> list[str]:
 class SettingsCog(
     ext.Cog, slash_command_attrs={"contexts": disnake.InteractionContextTypes(guild=True)}
 ):
-    """Every answer is only for the one who asked, and tells what happens from now on."""
+    """Every answer is only for the one who asked, and tells what happens from now on.
 
-    def __init__(self, commands: Commands, settings: Settings, notices: Notices) -> None:
+    Notices do not go to the channel where these commands are used, unlike all others: it is
+    often one that only the admins see.
+    """
+
+    def __init__(self, commands: Commands, settings: Settings) -> None:
         self._commands = commands
         self._settings = settings
-        self._notices = notices
-
-    async def cog_before_slash_command_invoke(
-        self, inter: disnake.ApplicationCommandInteraction
-    ) -> None:
-        self._notices.use(inter.guild_id, inter.channel)
 
     async def cog_slash_command_error(
         self, inter: disnake.ApplicationCommandInteraction, error: Exception

@@ -143,7 +143,7 @@ class App:
         self.bot.add_listener(self._on_disconnect, "on_disconnect")
         self.cog = MusicCog(self.bot, self.commands, settings, self.recorder)
         self.bot.add_cog(self.cog)
-        self.bot.add_cog(SettingsCog(self.commands, settings, self.cog.notices))
+        self.bot.add_cog(SettingsCog(self.commands, settings))
         self.web = await serve_health(lambda: self.ready, config.port)
         self._connecting = True
         await self.bot.start(config.token)
