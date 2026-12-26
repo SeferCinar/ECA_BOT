@@ -1,0 +1,511 @@
+import asyncio
+
+import disnake
+import pytest
+from discord_fakes import ALL, forbidden, not_found
+from discord_rig import GUILD, DiscordRig, until
+from disnake.ext import commands as ext
+from fakes import settle, song
+
+from eca_bot.core.commands import Commands
+from eca_bot.core.events import Event, EventBus
+from eca_bot.discord_ui import channels, cog, pickers
+from eca_bot.discord_ui.cog import MusicCog
+from eca_bot.discord_ui.pages import queue_embed
+from eca_bot.discord_ui.pickers import QueueView
+from eca_bot.model import QueueItem, Requester, Track
+from eca_bot.youtube.errors import YouTubeError
+
+COMMANDS = (
+    "join leave play search skip previous stop pause resume queue nowplaying seek loop "
+    "filter crossfade volume remove clear shuffle autoplay logs help"
+).split()
+
+
+@pytest.fixture
+async def rig():
+    rig = DiscordRig()
+    await rig.cog.cog_load()
+    rig.youtube.found = found("Bir", "İki", "Üç", "Dört", "Beş", "Altı")
+    yield rig
+    await rig.close()
+
+
+@pytest.fixture
+async def playing(rig):
+    """The bot is with Ali and plays A; B and C wait."""
+    await rig.run("join")
+    rig.player.add([song("A"), song("B"), song("C")])
+    await settle()
+    rig.deck.play(60)
+    return rig
+
+
+def found(*titles):
+    return [Track(f"yt:{title}", title, "Sanatçı", 200) for title in titles]
+
+
+def is_private(inter):
+    """Only the asker sees the error, and nobody is left with "thinking..."."""
+    name, payload = inter.log[-1]
+    if inter.names[0] == "defer" and not inter.component:
+        assert inter.names[-2:] == ["delete", "followup"]
+    return payload["ephemeral"] and payload["allowed_mentions"].to_dict() == {"parse": []}
+
+
+# --- Registration ---
+
+
+async def test_every_command_is_registered():
+    flags = ext.CommandSyncFlags.none()
+    bot = ext.InteractionBot(intents=disnake.Intents.none(), command_sync_flags=flags)
+    bot.add_cog(MusicCog(bot, Commands(None, EventBus(), None), None))
+    await settle()
+    assert sorted(command.name for command in bot.slash_commands) == sorted(COMMANDS)
+    options = {}
+    for command in bot.slash_commands:
+        body = command.body.to_dict()
+        assert 0 < len(command.description) <= 100
+        assert body["contexts"] == [disnake.InteractionContextTypes(guild=True).values[0]]
+        for option in command.options:
+            assert 0 < len(option.description) <= 100
+            options[command.name, option.name] = option
+    assert set(options) == {
+        ("play", "query"),
+        ("search", "query"),
+        ("seek", "position"),
+        ("remove", "position"),
+        ("loop", "mode"),
+        ("filter", "effect"),
+        ("crossfade", "seconds"),
+        ("volume", "vol"),
+        ("autoplay", "state"),
+    }
+    limits = {name: (o.min_value, o.max_value) for (name, _), o in options.items()}
+    assert limits["volume"] == (0, 100) and limits["crossfade"] == (0, 12)
+    assert limits["remove"][0] == 1
+    assert [c.value for c in options["loop", "mode"].choices] == ["off", "song", "queue"]
+    assert options["filter", "effect"].choices and options["autoplay", "state"].choices
+
+    assert [type(view).__name__ for view in bot.persistent_views] == ["CardView"]
+    bot.remove_cog("MusicCog")
+    assert bot.slash_commands == set() or not list(bot.slash_commands)
+
+
+# --- Voice ---
+
+
+async def test_play_defers_first(rig):
+    order = []
+    play, connect = rig.commands.play, rig.voice.connect
+
+    async def spy_play(*args):
+        order.append(("play", inter.names.copy()))
+        return await play(*args)
+
+    async def spy_connect(**options):
+        order.append(("connect", inter.names.copy()))
+        return await connect(**options)
+
+    rig.commands.play, rig.voice.connect = spy_play, spy_connect
+    inter = rig.inter()
+    await rig.run("play", inter=inter, query="bir şarkı")
+    assert order == [("connect", ["defer"]), ("play", ["defer"])]
+    assert inter.names == ["defer", "edit"] and "**Bir**" in inter.text
+    assert rig.title == "Bir"
+    event = rig.of_kind("command")[-1]
+    assert (event.data["via"], event.data["user_id"]) == ("discord", 1)
+    await until(lambda: rig.text.messages)
+
+
+async def test_simultaneous_plays_connect_once(rig):
+    rig.voice.outcome = asyncio.get_running_loop().create_future()
+    rig.veli.enter(rig.voice)
+    runs = [
+        asyncio.create_task(rig.run("play", author, query="x")) for author in (rig.ali, rig.veli)
+    ]
+    await settle()
+    rig.voice.outcome.set_result(None)
+    inters = await asyncio.gather(*runs)
+    assert rig.voice.connects == 1
+    assert all("kuyruğa" in i.text or "birazdan" in i.text for i in inters)
+    assert rig.title == "Bir" and rig.queued == ["Bir"]
+
+
+@pytest.mark.parametrize("failure", ["error", "timeout", "cancel", "never connected"])
+async def test_failed_connect_leaves_nothing(rig, monkeypatch, failure):
+    monkeypatch.setattr(channels, "CONNECT_TIMEOUT", 0.02)
+    held = asyncio.get_running_loop().create_future()
+    rig.voice.outcome = disnake.ClientException("no") if failure == "error" else held
+    if failure == "never connected":
+        held = None
+        monkeypatch.setattr("discord_fakes.FakeVoiceClient.is_connected", lambda self: False)
+        rig.voice.outcome = None
+    task = asyncio.create_task(rig.run("play", query="x"))
+    if failure == "cancel":
+        await settle()
+        assert rig.guild.voice_client is not None
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        inter = await task
+        assert is_private(inter) and "bağlanamadım" in inter.text
+    assert rig.guild.voice_client is None and rig.guild.me.voice is None
+    assert rig.player.output is None
+
+    monkeypatch.undo()
+    rig.voice.outcome = None
+    await rig.run("join")
+    assert rig.player.output.alive
+
+
+async def test_user_error_is_ephemeral(rig):
+    rig.ali.enter(None)
+    inter = await rig.run("play", query="x")
+    assert inter.names == ["defer", "delete", "followup"]
+    assert is_private(inter) and "Önce bir ses kanalına" in inter.text
+    assert rig.voice.connects == 0 and rig.text.requests == []
+
+    inter = await rig.run("queue")
+    assert inter.names == ["send"] and is_private(inter)
+
+
+@pytest.mark.parametrize(
+    ("missing", "text"), [("view_channel", "görme"), ("connect", "bağlanma"), ("speak", "konuşma")]
+)
+async def test_missing_permission(rig, missing, text):
+    rig.voice.permissions = disnake.Permissions(ALL.value)
+    setattr(rig.voice.permissions, missing, False)
+    inter = await rig.run("join")
+    assert is_private(inter) and text in inter.text
+    assert rig.voice.connects == 0
+
+
+async def test_full_channel(rig):
+    rig.voice.user_limit = 1
+    assert "dolu" in (await rig.run("join")).text
+    rig.voice.permissions = disnake.Permissions(ALL.value, move_members=True)
+    assert "katıldım" in (await rig.run("join")).text
+
+
+async def test_stage_channel(rig):
+    rig.voice.type = disnake.ChannelType.stage_voice
+    assert "sahne" in (await rig.run("join")).text
+    assert rig.voice.connects == 0
+    rig.voice.permissions = disnake.Permissions(ALL.value, mute_members=True)
+    assert "katıldım" in (await rig.run("join")).text
+    assert rig.guild.me.voice.suppress is False
+
+
+async def test_stage_that_does_not_let_the_bot_speak(rig):
+    rig.voice.type = disnake.ChannelType.stage_voice
+    rig.voice.permissions = disnake.Permissions(ALL.value, mute_members=True)
+
+    async def edit(**_):
+        raise forbidden()
+
+    rig.guild.me.edit = edit
+    assert "sahne" in (await rig.run("join")).text
+    assert rig.guild.voice_client is None
+
+
+async def test_moves_only_if_nobody_listens(playing):
+    rig = playing
+    rig.veli.enter(rig.other_voice)
+    inter = await rig.run("play", rig.veli, query="x")
+    assert is_private(inter) and "Genel" in inter.text
+    assert rig.queued == ["B", "C"]
+
+    rig.ali.enter(None)
+    inter = await rig.run("join", rig.veli)
+    assert "**Oyun** kanalına taşındım" in inter.text
+    assert rig.guild.me.voice.channel is rig.other_voice
+    assert (rig.voice.connects, rig.other_voice.connects) == (1, 0)
+    assert rig.title == "A"
+
+
+async def test_play_after_a_kick_connects_again(playing, monkeypatch):
+    """disnake keeps the old client for a while; the queue goes on in a new one."""
+    rig = playing
+    monkeypatch.setattr("eca_bot.discord_ui.voice.AWAY_SECONDS", 0.05)
+    old = rig.guild.voice_client
+    rig.guild.me.enter(None)
+    old.up = False
+    await rig.run("play", query="x")
+    assert rig.voice.connects == 2 and rig.guild.voice_client is not old
+    assert rig.player.output.alive
+    assert rig.title == "A" and rig.queued == ["B", "C", "Bir"]
+    assert rig.of_kind("voice_lost") == []
+
+
+async def test_leave_keeps_the_queue(playing):
+    rig = playing
+    rig.veli.enter(rig.other_voice)
+    assert is_private(await rig.run("leave", rig.veli))
+    inter = await rig.run("leave")
+    assert "ayrıldım" in inter.text
+    assert rig.guild.voice_client is None and rig.player.output is None
+    assert rig.queued == ["A", "B", "C"]
+    assert "Zaten" in (await rig.run("leave")).text
+
+
+CHANGES = {
+    "skip": {},
+    "previous": {},
+    "stop": {},
+    "pause": {},
+    "resume": {},
+    "seek": {"position": "10"},
+    "loop": {"mode": None},
+    "filter": {"effect": "8d"},
+    "crossfade": {"seconds": 3},
+    "volume": {"vol": 3},
+    "remove": {"position": 1},
+    "clear": {},
+    "shuffle": {},
+    "autoplay": {"state": None},
+}
+
+
+@pytest.mark.parametrize("name", CHANGES)
+async def test_changes_need_the_same_voice_channel(playing, name):
+    rig = playing
+    rig.veli.enter(rig.other_voice)
+    rig.events.clear()
+    inter = await rig.run(name, rig.veli, **CHANGES[name])
+    assert is_private(inter) and "Genel" in inter.text
+    assert rig.events == []
+
+
+async def test_information_is_for_everybody(playing):
+    rig = playing
+    for name in ("queue", "nowplaying", "logs", "help"):
+        inter = await rig.run(name, rig.veli)
+        assert "embed" in inter.last
+    assert "%50" in (await rig.run("volume", rig.veli, vol=None)).text
+    assert "6 sn" in (await rig.run("crossfade", rig.veli, seconds=None)).text
+
+
+# --- Commands ---
+
+
+async def test_playback_commands(playing):
+    rig = playing
+    texts = [
+        ("pause", {}, "duraklatıldı"),
+        ("resume", {}, "devam ediyor"),
+        ("skip", {}, "**A**"),
+        ("previous", {}, "Önceki şarkı: **A**"),
+        ("remove", {"position": 1}, "**B**"),
+        ("volume", {"vol": 30}, "%30"),
+        ("crossfade", {"seconds": 0}, "kapalı"),
+        ("loop", {"mode": None}, "çalan şarkı"),
+        ("loop", {"mode": "off"}, "kapalı"),
+        ("autoplay", {"state": None}, "açık"),
+        ("autoplay", {"state": "off"}, "kapalı"),
+        ("seek", {"position": "1:30"}, "**1:30**"),
+        ("filter", {"effect": "8d"}, "**8D**"),
+        ("filter", {"effect": "off"}, "kapalı"),
+        ("clear", {}, "1 şarkı"),
+        ("clear", {}, "boş"),
+        ("stop", {}, "durduruldu"),
+    ]
+    for name, args, text in texts:
+        inter = await rig.run(name, **args)
+        assert text in inter.text, name
+        assert inter.last["allowed_mentions"].to_dict() == {"parse": []}
+        assert not inter.last.get("ephemeral")
+    assert is_private(await rig.run("skip"))
+
+
+async def test_list_and_paused_replies(playing):
+    rig = playing
+    await rig.run("pause")
+    ref = "PL1234567890abcdef"
+    rig.youtube.lists[ref] = ("*Liste*", found("X", "Y"))
+    inter = await rig.run("play", query=f"https://www.youtube.com/playlist?list={ref}")
+    assert r"\*Liste\*" in inter.text and "2 şarkı" in inter.text
+    assert "/resume" in inter.text
+
+
+async def test_unexpected_error_is_logged_and_hidden(rig, caplog):
+    async def broken(*_):
+        raise RuntimeError("secret details")
+
+    rig.recorder.recent_events = broken
+    inter = await rig.run("logs")
+    assert is_private(inter)
+    assert "beklenmeyen" in inter.text.lower() and "secret" not in inter.text
+    assert "secret details" in caplog.text and "Traceback" in caplog.text
+
+
+async def test_expired_interaction_is_only_logged(rig, caplog):
+    inter = rig.inter()
+    inter.errors["defer"] = not_found(10062)
+    await rig.run("play", inter=inter, query="x")
+    assert inter.log == [] and "expired" in caplog.text
+    assert rig.voice.connects == 0
+
+
+async def test_error_that_cannot_be_told(rig, caplog):
+    inter = rig.inter()
+    inter.errors = {"followup": forbidden(), "delete": not_found()}
+    rig.youtube.found = YouTubeError("network", "x")
+    await rig.run("play", inter=inter, query="x")
+    assert "could not tell a user" in caplog.text
+
+
+async def test_logs(rig):
+    rig.recorder.events = [
+        Event(1000.5, level, "x", "*" * 5000, GUILD, None, {})
+        for level in ("info", "warning", "error") * 5
+    ]
+    inter = await rig.run("logs")
+    assert inter.log[0] == ("defer", {"ephemeral": True})
+    text = inter.last["embed"].description
+    assert text.startswith("<t:1000:T> 🟢 ") and "🟡" in text and "🔴" in text
+    assert len(text) <= 4096
+
+
+async def test_help_lists_every_command(rig):
+    inter = await rig.run("help")
+    text = inter.last["embed"].description
+    assert all(f"`/{name}" in text for name in COMMANDS)
+    assert "`/volume [vol:]`" in text and len(text) <= 4096
+
+
+# --- Queue ---
+
+
+async def test_queue_with_500_long_titles(rig):
+    nasty = "*_" * 300
+    track = Track("yt:x", nasty, nasty, 200)
+    link = Track("yt:y", "https://x/" + "a" * 380, url="https://x/" + "a" * 380)
+    items = [QueueItem(track, Requester(1, nasty)) for _ in range(490)]
+    items += [QueueItem(link, Requester(1, nasty)) for _ in range(10)]
+    await rig.run("join")
+    rig.player.add([QueueItem(link, Requester(1, nasty)), *items])
+    await settle()
+    inter = await rig.run("queue")
+    view = inter.last["view"]
+    back, forward = view.children
+    assert back.disabled and not forward.disabled
+    for page in range(1, 50):
+        pressed = await rig.press(view, 1, rig.veli)
+        embed = pressed.last["embed"]
+        assert len(embed.description) <= 4096 and len(embed) <= 6000
+        assert f"Sayfa {page + 1}/50" in embed.footer.text
+    assert forward.disabled and "**500.**" in embed.description
+    rig.player.clear()
+    pressed = await rig.press(view, 0)
+    assert "Kuyruk boş" in pressed.last["embed"].description
+    view.stop()
+
+
+async def test_short_queue_has_no_buttons(playing):
+    inter = await playing.run("queue")
+    assert "view" not in inter.last
+    description = inter.last["embed"].description
+    assert "**A**" not in description and "A · `3:20` · Ali" in description
+    assert description == queue_embed(playing.player).description
+
+
+async def test_queue_buttons_go_away(playing, monkeypatch):
+    inter = playing.inter()
+    await QueueView(playing.player, inter).on_timeout()
+    assert inter.log == [("edit", {"content": None, "view": None})]
+    inter.errors["edit"] = not_found(50027)
+    await pickers.remove_buttons(inter)
+
+
+# --- Search ---
+
+
+async def search(rig):
+    inter = rig.inter()
+    task = asyncio.create_task(rig.run("search", inter=inter, query="x"))
+    await until(lambda: "edit" in inter.names)
+    return inter, inter.last["view"], task
+
+
+async def test_search_choice(rig):
+    inter, view, task = await search(rig)
+    assert len(view.children) == 5 and len(inter.last["embed"].fields) == 5
+
+    wrong = await rig.press(view, 0, rig.veli)
+    assert wrong.names == ["send"] and is_private(wrong)
+    assert not view.is_finished() and rig.voice.connects == 0
+
+    chosen = await rig.press(view, 1)
+    await task
+    assert chosen.names == ["edit_message", "edit"]
+    assert chosen.log[0][1]["view"] is None and "**İki**" in chosen.text
+    assert rig.title == "İki"
+
+    late = await rig.press(view, 2)
+    assert is_private(late) and rig.queued == []
+
+
+async def test_search_choice_without_voice(rig):
+    _, view, task = await search(rig)
+    rig.ali.enter(None)
+    chosen = await rig.press(view, 0)
+    await task
+    assert chosen.names == ["edit_message", "followup"]
+    assert chosen.last["ephemeral"] and "Önce bir ses kanalına" in chosen.text
+
+
+async def test_search_buttons_go_away(rig, monkeypatch):
+    monkeypatch.setattr(cog, "SEARCH_SECONDS", 0.03)
+    inter, view, task = await search(rig)
+    await rig.press(view, 0, rig.veli)  # does not prolong it
+    await task
+    assert inter.names == ["defer", "edit", "edit"] and inter.last["view"] is None
+    assert is_private(await rig.press(view, 0))
+
+
+async def test_search_with_long_titles(rig):
+    rig.youtube.found = found(*["*" * 5000] * 5)
+    inter, view, task = await search(rig)
+    embed = inter.last["embed"]
+    assert len(embed) <= 6000 and all(len(field.name) <= 256 for field in embed.fields)
+    assert all(len(button.label) <= 80 for button in view.children)
+    view.stop()
+    await task
+
+
+async def test_search_without_results(rig):
+    rig.youtube.found = []
+    inter = await rig.run("search", query="x")
+    assert is_private(inter) and "Sonuç bulunamadı" in inter.text
+
+
+# --- Notices ---
+
+
+async def test_notices_go_to_the_channel_of_the_last_command(playing, caplog):
+    rig = playing
+    rig.bus.emit("playback_halted", "🛑 durdu", guild_id=GUILD)
+    rig.bus.emit("voice_lost", "🔌 koptu", guild_id=GUILD)
+    rig.bus.emit("voice_lost", "başka sunucu", guild_id=6)
+    rig.text.request = lambda name: asyncio.sleep(0)  # two at once are fine here
+    await settle()
+    texts = [message.shown["content"] for message in rig.text.messages]
+    assert [text for text in texts if text] == ["🛑 durdu", "🔌 koptu"]
+
+    async def fail(*_, **__):
+        raise forbidden()
+
+    rig.text.send = fail
+    rig.bus.emit("voice_lost", "x", guild_id=GUILD)
+    await settle()
+    assert "could not post a notice" in caplog.text
+
+
+async def test_lost_voice_from_the_player_is_posted(playing):
+    rig = playing
+    rig.guild.voice_client = None
+    await rig.tick()
+    await until(lambda: any(m.shown["content"] for m in rig.text.messages))
+    assert rig.queued == ["A", "B", "C"]

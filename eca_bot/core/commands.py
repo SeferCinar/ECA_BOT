@@ -65,6 +65,11 @@ class Commands:
         self._adding: dict[int, list[asyncio.Future[None]]] = {}
 
     @property
+    def bus(self) -> EventBus:
+        """Where the events of all players and commands arrive."""
+        return self._bus
+
+    @property
     def players(self) -> list[Player]:
         """Those that exist already."""
         return list(self._players.values())

@@ -112,6 +112,11 @@ class Player:
 
     # --- Output ---
 
+    @property
+    def output(self) -> Output | None:
+        """What it plays to. None once it let go of that."""
+        return self._output
+
     async def attach(self, output: Output) -> None:
         """Play to `output` from now on, and start if songs are waiting."""
         self._loop = asyncio.get_running_loop()

@@ -1,0 +1,341 @@
+import asyncio
+
+import pytest
+from discord_fakes import FakeTextChannel, forbidden, http_error
+from discord_rig import GUILD, DiscordRig, until
+from fakes import settle, song
+
+from eca_bot.discord_ui import card_manager
+from eca_bot.discord_ui.card import CardView, build_embed, card_buttons
+from eca_bot.discord_ui.card_manager import CardManager
+from eca_bot.discord_ui.text import safe, title_of
+from eca_bot.model import QueueItem, Requester, Track
+from eca_bot.youtube.errors import YouTubeError
+
+INTERVAL = 0.03
+
+
+@pytest.fixture
+async def rig():
+    rig = DiscordRig()
+    yield rig
+    await rig.close()
+
+
+@pytest.fixture
+async def carded(rig, monkeypatch):
+    """A plays, B and C wait, and the card is in rig.text."""
+    monkeypatch.setattr(card_manager, "MIN_INTERVAL", INTERVAL)
+    rig.manager = CardManager(rig.commands)
+    rig.manager.start()
+    rig.manager.use(GUILD, rig.text)
+    await rig.play(song("A"), song("B"), song("C"))
+    await until(lambda: rig.text.messages)
+    await quiet(rig)
+    yield rig
+    rig.manager.stop()
+
+
+async def quiet(rig):
+    """Wait until every change was shown."""
+    await asyncio.sleep(3 * INTERVAL)
+    await settle()
+
+
+def fields(embed):
+    return {field.name: field.value for field in embed.fields}
+
+
+def shown(rig):
+    (message,) = rig.text.messages
+    return message.shown["embed"]
+
+
+def item(title="Şarkı", artist="", duration=200, **track):
+    return QueueItem(Track("yt:x", title, artist, duration, **track), Requester(1, "Ali"))
+
+
+# --- build_embed ---
+
+
+async def test_artist_has_own_field(rig):
+    await rig.play(item(artist="Duman"))
+    assert fields(build_embed(rig.player))["Sanatçı"] == "Duman"
+    rig.player.skip(Requester(1, "Ali"))
+    await rig.play(item())
+    assert "Sanatçı" not in fields(build_embed(rig.player))
+
+
+async def test_long_and_markdown_titles(rig):
+    await rig.play(item("x" * 300), item("a*b_c~d"))
+    embed = build_embed(rig.player)
+    assert len(embed.title) == 256
+    assert fields(embed)["Sıradaki"] == r"a\*b\_c\~d"
+
+
+@pytest.mark.parametrize("text", ["*" * 5000, "\\" * 256, "a" * 255 + "*", "[a](http://x)" * 90])
+def test_safe_never_exceeds_the_limit_nor_cuts_an_escape(text):
+    result = safe(text, 256)
+    assert len(result) <= 256
+    if result.endswith("…"):
+        body = result[:-1]
+        assert (len(body) - len(body.rstrip("\\"))) % 2 == 0
+
+
+def test_text_of_strangers():
+    assert safe("<@1> [x](y) `z` # |a|", 100) == r"\<@1\> \[x\](y) \`z\` \# \|a\|"
+    assert safe("a\n\n b", 100) == "a b"
+    link = "https://youtu.be/a_b"
+    assert title_of(Track("k", link, url=link)) == f"<{link}>"
+    assert title_of(Track("k", "  ", url=link)) == "Adsız şarkı"
+
+
+async def test_embed_stays_within_the_limits(rig):
+    nasty = "*" * 5000
+    long = QueueItem(
+        Track("k", nasty, nasty, 200, "https://x/" + "a" * 5000, "javascript:x"),
+        Requester(1, nasty),
+    )
+    await rig.play(long, long)
+    embed = build_embed(rig.player, nasty)
+    assert len(embed) <= 6000 and len(embed.title) <= 256
+    assert all(len(field.value) <= 1024 for field in embed.fields)
+    # Discord refuses the whole card for an address it does not like.
+    assert embed.url is None and embed.thumbnail.url is None
+
+
+async def test_status_follows_the_player(rig):
+    held = asyncio.get_running_loop().create_future()
+    rig.outcomes = [held]
+    assert "Çalma bitti" in build_embed(rig.player).description
+    await rig.play(song("A"), song("B"))
+    assert "Hazırlanıyor" in build_embed(rig.player).author.name
+    held.set_result(None)
+    await settle()
+    rig.deck.play(100)
+    embed = build_embed(rig.player)
+    assert "Şimdi çalıyor" in embed.author.name
+    assert "`1:40` ▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱ `3:20`" == embed.description
+    rig.player.pause()
+    assert "Duraklatıldı" in build_embed(rig.player).author.name
+    rig.output.connected = False
+    assert "Yeniden bağlanıyor" in build_embed(rig.player).author.name
+    await rig.player.detach()
+    assert "2 şarkı bekliyor" in build_embed(rig.player).description
+
+
+async def test_buttons_follow_the_player(rig):
+    await rig.play(song("A"))
+
+    def looks():
+        (_, pause, _), (_, loop, autoplay) = card_buttons(rig.player)
+        return str(pause.emoji), str(loop.emoji), loop.style.name, autoplay.style.name
+
+    assert looks() == ("⏸️", "🔁", "secondary", "secondary")
+    rig.player.pause()
+    rig.player.set_loop("queue")
+    rig.player.set_autoplay(True)
+    assert looks() == ("▶️", "🔁", "primary", "primary")
+    rig.player.set_loop("song")
+    assert looks()[1] == "🔂"
+
+
+# --- The view ---
+
+
+async def test_buttons_have_stable_ids(rig):
+    view = CardView(rig.commands)
+    ids = "np:previous np:pause np:skip np:shuffle np:loop np:autoplay".split()
+    assert [button.custom_id for button in view.children] == ids
+    assert [b.custom_id for row in card_buttons(rig.player) for b in row] == ids
+    assert view.timeout is None and view.is_persistent()
+
+
+async def test_card_buttons_work(rig):
+    view = CardView(rig.commands)
+    previous, pause, skip, shuffle, loop, autoplay = range(6)
+    await rig.run("join")
+    rig.player.add([song("A"), song("B"), song("C")])
+    await settle()
+
+    assert (await rig.press(view, pause)).names == ["defer"]
+    assert rig.player.state == "paused"
+    await rig.press(view, pause)
+    assert rig.player.state == "playing"
+    for mode in ("song", "queue", "off"):
+        await rig.press(view, loop)
+        assert rig.player.queue.loop == mode
+    await rig.press(view, autoplay)
+    assert rig.player.autoplay
+    await rig.press(view, shuffle)
+    await rig.press(view, skip)
+    assert rig.title != "A"
+    await rig.press(view, previous)
+    assert rig.title == "A"
+    event = rig.of_kind("command")[-1]
+    assert (event.data["via"], event.data["user_name"]) == ("card", "Ali")
+
+
+async def test_card_from_before_a_restart(rig):
+    view = CardView(rig.commands)
+    for button in range(6):
+        inter = await rig.press(view, button)
+        assert inter.names == ["send"] and inter.last["ephemeral"]
+        assert "hiçbir şarkı çalmıyor" in inter.text
+
+
+async def test_button_needs_the_same_voice_channel(rig):
+    view = CardView(rig.commands)
+    await rig.run("join")
+    rig.player.add([song("A")])
+    await settle()
+    for channel in (None, rig.other_voice):
+        rig.veli.enter(channel)
+        inter = await rig.press(view, 2, rig.veli)
+        assert inter.last["ephemeral"] and "Genel" in inter.text
+    assert rig.title == "A"
+
+
+# --- Keeping it up to date ---
+
+
+async def test_failed_reason_on_card(carded):
+    rig = carded
+    rig.youtube.results["yt:B"] = YouTubeError("unavailable", "gone")
+    held = asyncio.get_running_loop().create_future()
+    rig.youtube.results["yt:C"] = held
+    rig.player.skip(Requester(1, "Ali"))
+    await quiet(rig)
+    reason = rig.of_kind("track_failed")[0].message
+    assert fields(shown(rig))["Son hata"] == f"**B**: {reason}"
+    held.set_result(None)
+    await quiet(rig)
+    assert shown(rig).title == "C" and "Son hata" not in fields(shown(rig))
+
+
+async def test_edits_are_coalesced(carded):
+    rig = carded
+    rig.text.requests.clear()
+    for volume in range(10):
+        rig.player.set_volume(volume)
+        await asyncio.sleep(0)
+    await quiet(rig)
+    assert 1 <= len(rig.text.requests) <= 2
+    assert "%9" in shown(rig).footer.text
+
+
+async def test_change_during_an_edit_is_not_lost(carded):
+    rig = carded
+    message = rig.text.messages[0]
+    edit = message.edit
+
+    async def slow_edit(**payload):
+        message.edit = edit
+        rig.player.stop()  # nothing comes after this that could update the card
+        return await edit(**payload)
+
+    message.edit = slow_edit
+    rig.player.set_volume(10)
+    await quiet(rig)
+    assert "Çalma bitti" in shown(rig).description
+    assert message.shown["components"] == []
+
+
+async def test_refreshes_only_while_playing(carded, monkeypatch):
+    rig = carded
+    monkeypatch.setattr(card_manager, "REFRESH_INTERVAL", 2 * INTERVAL)
+    rig.player.set_volume(10)
+    await quiet(rig)
+    rig.text.requests.clear()
+    await until(lambda: rig.text.requests.count("edit") >= 2)
+
+    rig.player.pause()
+    await quiet(rig)
+    rig.text.requests.clear()
+    await asyncio.sleep(5 * INTERVAL)
+    assert rig.text.requests == []
+
+
+async def test_no_edits_while_idle(carded, monkeypatch):
+    rig = carded
+    monkeypatch.setattr(card_manager, "REFRESH_INTERVAL", INTERVAL)
+    rig.player.stop()
+    await quiet(rig)
+    (message,) = rig.text.messages
+    assert "Çalma bitti" in message.shown["embed"].description
+    assert message.shown["components"] == []
+    rig.text.requests.clear()
+    rig.player.set_volume(3)
+    await quiet(rig)
+    assert rig.text.requests == []
+    assert rig.manager._cards[GUILD]._task.done()
+
+
+async def test_new_song_reuses_a_recent_card(carded):
+    rig = carded
+    (message,) = rig.text.messages
+    for _ in range(4):
+        await rig.text.send("sohbet")
+    rig.player.skip(Requester(1, "Ali"))
+    await quiet(rig)
+    assert message in rig.text.messages and message.shown["embed"].title == "B"
+
+    await rig.text.send("sohbet")
+    rig.player.set_volume(5)
+    await quiet(rig)
+    assert message in rig.text.messages  # the same song does not move it
+    rig.player.skip(Requester(1, "Ali"))
+    await quiet(rig)
+    assert message not in rig.text.messages
+    assert rig.text.messages[-1].shown["embed"].title == "C"
+
+
+async def test_card_moves_to_the_channel_of_the_last_command(carded):
+    rig, new = carded, FakeTextChannel(81)
+    rig.manager.use(GUILD, new)
+    await quiet(rig)
+    assert rig.text.messages == [] and len(new.messages) == 1
+
+
+async def test_deleted_card_comes_back(carded):
+    rig = carded
+    rig.text.messages.clear()
+    rig.player.set_volume(5)
+    await quiet(rig)
+    assert "%5" in shown(rig).footer.text
+
+
+@pytest.mark.parametrize("error", [forbidden(), http_error(), OSError("offline")])
+async def test_errors_are_logged_once(carded, caplog, error):
+    rig = carded
+    rig.text.errors = dict.fromkeys(("send", "edit", "delete", "history"), error)
+    caplog.clear()
+    for volume in range(4):
+        rig.player.set_volume(volume)
+        await quiet(rig)
+    assert rig.text.requests.count("edit") >= 4
+    assert len([r for r in caplog.records if r.levelname != "DEBUG"]) == 1
+    assert rig.player.state == "playing"
+
+    rig.text.errors = {}
+    rig.player.set_volume(50)
+    await quiet(rig)
+    assert "%50" in shown(rig).footer.text
+
+
+async def test_card_mentions_nobody(carded):
+    rig = carded
+    rig.player.set_volume(5)
+    await quiet(rig)
+    for state in rig.text.messages[0].states:
+        assert state["allowed_mentions"].to_dict() == {"parse": []}
+
+
+async def test_stopped_manager_is_silent(carded):
+    rig = carded
+    rig.manager.stop()
+    rig.text.requests.clear()
+    rig.player.set_volume(5)
+    rig.manager.use(GUILD, rig.text)
+    await quiet(rig)
+    assert rig.text.requests == []

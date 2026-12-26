@@ -1,0 +1,181 @@
+"""Who is in which voice channel, and bringing the bot to the right one."""
+
+import asyncio
+import logging
+from weakref import WeakKeyDictionary
+
+import disnake
+
+from eca_bot.core.commands import Commands
+from eca_bot.core.errors import UserError
+from eca_bot.discord_ui.text import safe
+from eca_bot.discord_ui.voice import GuildVoiceClient, VoiceOutput, release
+from eca_bot.player.player import Player
+
+logger = logging.getLogger(__name__)
+
+CONNECT_TIMEOUT = 20.0
+MOVE_TIMEOUT = 5.0
+POLL_SECONDS = 0.1
+
+_JOIN_FIRST = "❌ Önce bir ses kanalına katılmanız gerekiyor!"
+_NOT_CONNECTED = "❌ Hiçbir ses kanalında değilim! Önce `/join` ya da `/play` yaz."
+_CONNECT_FAILED = "🔌 Ses kanalına bağlanamadım, birazdan tekrar dene."
+_STAGE_SILENT = "❌ Bu sahne kanalında konuşmacı olamıyorum, başka bir ses kanalı seç!"
+
+# One join, move or leave at a time in each guild.
+_locks: WeakKeyDictionary[Player, asyncio.Lock] = WeakKeyDictionary()
+
+
+def channel_name(channel: disnake.abc.GuildChannel) -> str:
+    return safe(channel.name, 100)
+
+
+def bot_channel(guild: disnake.Guild):
+    """The voice channel the bot is in, also while disnake reconnects to it. None: in none."""
+    if _me_in_voice(guild):
+        return guild.me.voice.channel
+    return guild.voice_client.channel if guild.voice_client is not None else None
+
+
+def require_same_channel(inter: disnake.Interaction) -> None:
+    here = bot_channel(inter.guild)
+    if here is None:
+        raise UserError(_NOT_CONNECTED)
+    if _channel_of(inter.author) != here:
+        raise UserError(f"❌ Bunun için **{channel_name(here)}** kanalında olmalısın!")
+
+
+async def ensure_voice(inter: disnake.Interaction, commands: Commands) -> None:
+    """Have the player play in the voice channel of the user, or raise a UserError."""
+    _user_channel(inter)  # not only after waiting for somebody else's turn
+    player = commands.player(inter.guild_id)
+    async with _lock_of(player):
+        channel = _user_channel(inter)
+        if not await _has_live_output(player, channel.guild):
+            await _connect(channel, player)
+        elif channel.guild.me.voice.channel != channel:
+            await _move(channel)
+
+
+async def leave_voice(inter: disnake.Interaction, commands: Commands) -> None:
+    """Leave the voice channel. The queue is kept."""
+    player = commands.player(inter.guild_id)
+    async with _lock_of(player):
+        channel = bot_channel(inter.guild)
+        await player.detach()
+        if (left := inter.guild.voice_client) is not None and channel is not None:
+            await release(left, channel)
+
+
+def _lock_of(player: Player) -> asyncio.Lock:
+    return _locks.setdefault(player, asyncio.Lock())
+
+
+def _me_in_voice(guild: disnake.Guild) -> bool:
+    return guild.me is not None and _channel_of(guild.me) is not None
+
+
+def _channel_of(member: disnake.Member):
+    return member.voice.channel if member.voice else None
+
+
+def _user_channel(inter: disnake.Interaction):
+    channel = _channel_of(inter.author)
+    if channel is None:
+        raise UserError(_JOIN_FIRST)
+    return channel
+
+
+async def _has_live_output(player: Player, guild: disnake.Guild) -> bool:
+    # Out of the channel: kicked, or only reconnecting? `alive` tells within seconds.
+    while (output := player.output) is not None and output.alive:
+        if _me_in_voice(guild):
+            return True
+        await asyncio.sleep(POLL_SECONDS)
+    await player.detach()
+    return False
+
+
+# --- Joining and moving ---
+
+
+async def _connect(channel, player: Player) -> None:
+    _require_access(channel)
+    guild = channel.guild
+    if guild.voice_client is not None:
+        await release(guild.voice_client, channel)
+    connected = False
+    try:
+        async with asyncio.timeout(CONNECT_TIMEOUT):
+            vc = await channel.connect(timeout=CONNECT_TIMEOUT, cls=GuildVoiceClient)
+        if not vc.is_connected():  # disnake returns like this after its last attempt
+            raise UserError(_CONNECT_FAILED)
+        await _become_speaker(channel)
+        connected = True
+    except UserError:
+        raise
+    except TimeoutError as error:
+        logger.warning("connecting to a voice channel took too long")
+        raise UserError(_CONNECT_FAILED) from error
+    except Exception as error:
+        logger.exception("connecting to a voice channel failed")
+        raise UserError(_CONNECT_FAILED) from error
+    finally:
+        # disnake keeps a client that was cancelled or failed, and refuses to connect again.
+        if not connected and guild.voice_client is not None:
+            await release(guild.voice_client, channel)
+    await player.attach(VoiceOutput(vc, lambda: _me_in_voice(guild)))
+
+
+async def _move(channel) -> None:
+    guild = channel.guild
+    here = guild.me.voice.channel
+    if _has_listeners(here):
+        raise UserError(f"❌ Şu anda **{channel_name(here)}** kanalında çalıyorum, oraya gel!")
+    _require_access(channel)
+    await guild.voice_client.move_to(channel)
+    try:
+        async with asyncio.timeout(MOVE_TIMEOUT):
+            while _channel_of(guild.me) != channel:
+                await asyncio.sleep(POLL_SECONDS)
+    except TimeoutError as error:
+        raise UserError(f"❌ **{channel_name(channel)}** kanalına geçemedim!") from error
+    await _become_speaker(channel)
+
+
+def _has_listeners(channel) -> bool:
+    members = (channel.guild.get_member(user_id) for user_id in channel.voice_states)
+    # Somebody unknown may be a human.
+    return any(member is None or not member.bot for member in members)
+
+
+def _is_stage(channel) -> bool:
+    return channel.type is disnake.ChannelType.stage_voice
+
+
+def _require_access(channel) -> None:
+    allowed, name = channel.permissions_for(channel.guild.me), channel_name(channel)
+    if not allowed.view_channel:
+        raise UserError(f"🚫 **{name}** kanalını görme iznim yok!")
+    if not allowed.connect:
+        raise UserError(f"🚫 **{name}** kanalına bağlanma iznim yok!")
+    if _is_stage(channel):
+        if not allowed.mute_members:  # what it takes to become a speaker by oneself
+            raise UserError(_STAGE_SILENT)
+    elif not allowed.speak:
+        raise UserError(f"🚫 **{name}** kanalında konuşma iznim yok!")
+    full = 0 < channel.user_limit <= len(channel.voice_states)
+    if full and not allowed.move_members:
+        raise UserError(f"🚫 **{name}** kanalı dolu!")
+
+
+async def _become_speaker(channel) -> None:
+    """On a stage everybody starts in the audience."""
+    me = channel.guild.me
+    if not _is_stage(channel) or me.voice is None or not me.voice.suppress:
+        return
+    try:
+        await me.edit(suppress=False)
+    except disnake.HTTPException as error:
+        raise UserError(_STAGE_SILENT) from error
