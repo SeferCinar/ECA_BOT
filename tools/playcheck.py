@@ -1,6 +1,6 @@
 """Try the bot's commands on real songs, without Discord.
 
-    uv run python tools/playcheck.py [controls] [queue] [change] [autoplay] [kick]
+    uv run python tools/playcheck.py [controls] [queue] [change] [autoplay] [kick] [leave]
 
 Everything below Discord is the real thing: the commands, the player, FFmpeg and YouTube. Only
 the voice channel is replaced, by a listener that notes whether something can be heard. The
@@ -21,20 +21,23 @@ import shutil
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import audioop
 
 from eca_bot.core.commands import Commands
 from eca_bot.core.events import Event, EventBus
+from eca_bot.core.keeper import Keeper
 from eca_bot.core.settings import Settings
-from eca_bot.model import Actor, Requester
+from eca_bot.model import Actor, Requester, Track
 from eca_bot.player.audio import FRAME_SECONDS
 from eca_bot.player.interfaces import State
 from eca_bot.player.player import Player
 from eca_bot.player.ticker import Ticker
 from eca_bot.storage.db import Database
 from eca_bot.storage.library import Library
+from eca_bot.storage.queues import QueueStore
 from eca_bot.storage.settings import SettingsStore
 from eca_bot.youtube.client import YouTube
 
@@ -106,11 +109,15 @@ class SceneOver(Exception):
 
 
 class Scene:
-    def __init__(self, name: str, guild_id: int, commands: Commands) -> None:
+    def __init__(
+        self, name: str, guild_id: int, make_commands: Callable[[], Commands], store: QueueStore
+    ) -> None:
         self.name = name
         self.guild_id = guild_id
-        self.commands = commands
-        self.player: Player = commands.player(guild_id)
+        self.store = store
+        self._make_commands = make_commands
+        self.commands = make_commands()
+        self.player: Player = self.commands.player(guild_id)
         self.listener = Listener()
         self.failed = False
 
@@ -138,6 +145,26 @@ class Scene:
     async def join(self) -> None:
         self.listener = Listener()
         await self.player.attach(self.listener)
+
+    def _keeper(self) -> Keeper:
+        return Keeper(self.commands, self.store, lambda guild_id: None, self.commands.bus)
+
+    @contextlib.asynccontextmanager
+    async def kept(self):
+        """The queue is stored meanwhile, and for the last time at the end."""
+        keeper = self._keeper()
+        keeper.start()
+        try:
+            yield
+        finally:
+            await keeper.close()
+
+    async def restart(self) -> None:
+        """Go on as another run of the bot, which only knows what was stored."""
+        await self.commands.close()
+        self.commands = self._make_commands()
+        await self._keeper().restore()
+        self.player = self.commands.player(self.guild_id)
 
     async def until(self, condition, seconds: float, what: str) -> None:
         try:
@@ -347,7 +374,44 @@ async def kick(scene: Scene) -> None:
         assert player.current is song and player.queue.items == waiting
 
 
-SCENES = {scene.__name__: scene for scene in (controls, queue, change, autoplay, kick)}
+async def leave(scene: Scene) -> None:
+    """Asks YouTube for one song, twice: a restart forgets its address."""
+    # Never played, so nobody looks whether there is such a song.
+    waiting = Track("yt:AAAAAAAAAAA", "a song that waits")
+    async with scene.kept():
+        async with scene.step("play a link"):
+            await scene.play(LINK)
+            await scene.commands.add_track(scene.guild_id, waiting, ME)
+            await scene.sound()
+        async with scene.step("seek to 1:00"):
+            await scene.do("seek", to="1:00")
+            await scene.sound()
+        async with scene.step("leave") as notes:
+            ids = [scene.player.current.id, *(item.id for item in scene.player.queue.items)]
+            position = scene.player.position
+            await scene.player.detach()
+            notes.append(f"at {position:.1f} s")
+            assert scene.player.state is State.IDLE
+            assert [item.id for item in scene.player.queue.items] == ids, "the queue changed"
+    async with scene.step("the queue is stored") as notes:
+        (saved,) = await scene.store.load()
+        notes.append(f"{len(saved.items)} songs, at {saved.items[0].resume_at:.1f} s")
+        assert [item.id for item in saved.items] == ids, "another queue was stored"
+        assert abs(saved.items[0].resume_at - position) < 1, "another position was stored"
+        assert not saved.active, "the bot would come back by itself"
+    async with scene.step("restart and join") as notes:
+        await scene.restart()
+        assert scene.player.state is State.IDLE, "it plays without a voice channel"
+        moment = time.monotonic()
+        await scene.join()
+        notes.append(f"heard after {await scene.sound(moment):.1f} s")
+        notes.append(f"{position:.1f} -> {scene.player.position:.1f} s")
+        assert scene.player.current.id == ids[0], "another song plays"
+        assert [item.id for item in scene.player.queue.items] == ids[1:], "the queue changed"
+        assert 0 <= scene.player.position - position < 3, "it did not go on where it was"
+
+
+SCENES = {scene.__name__: scene for scene in (controls, queue, change, autoplay, kick, leave)}
 
 
 async def run(names: list[str]) -> int:
@@ -357,11 +421,15 @@ async def run(names: list[str]) -> int:
     database = await Database.open(Path(":memory:"))
     settings = Settings(SettingsStore(database), bus)
     library = Library(Path("no-music-folder"))  # only YouTube is tried here
-    commands = Commands(
-        youtube, bus, lambda guild_id: Player(guild_id, youtube, bus), settings, library
-    )
-    ticking = asyncio.create_task(Ticker(lambda: commands.players, bus).run())
-    scenes = [Scene(name, number, commands) for number, name in enumerate(names, 1)]
+    store = QueueStore(database)
+
+    def make_commands() -> Commands:
+        return Commands(
+            youtube, bus, lambda guild_id: Player(guild_id, youtube, bus), settings, library
+        )
+
+    scenes = [Scene(name, number, make_commands, store) for number, name in enumerate(names, 1)]
+    ticking = asyncio.create_task(Ticker(lambda: [scene.player for scene in scenes], bus).run())
 
     async def act(scene: Scene) -> None:
         try:
@@ -371,12 +439,12 @@ async def run(names: list[str]) -> int:
             pass
         finally:
             await scene.player.detach()
+            await scene.commands.close()
 
     try:
         await asyncio.gather(*(act(scene) for scene in scenes))
     finally:
         ticking.cancel()
-        await commands.close()
         await youtube.close()
         await database.close()
     return int(any(scene.failed for scene in scenes))
