@@ -81,6 +81,7 @@
   - `discord-api`: `GET https://discord.com/api/v10/gateway` → 200
   - `yt-extract`: bilinen bir videonun adresini alma (varsa `--cookies PATH`, `--pot URL`)
   - `yt-audio`: alınan adresten ilk 256 KB → HTTP 206
+  - `yt-extract` ve `yt-audio` hem varsayılan istemciyle hem `visionos` ile, iki ayrı videoda denenir
 
 - [ ] **Step 4: Bu bilgisayarda çalıştır.** Run: `uv run python tools/netcheck.py`. Ağ engelliyse `FAIL` satırı görünür ama betik sonuna kadar gider.
 
@@ -344,11 +345,14 @@ Protokol: istek `{"id":1,"op":"resolve","args":{...}}`, yanıt `{"id":1,"ok":{..
 | `test_garbage_line_is_ignored` | JSON olmayan satır sonraki yanıtı bozmaz |
 | `test_error_is_classified` | `Sign in to confirm...` → `kind == "bot_check"` |
 | `test_artist_sources` (mapping) | sırayla: `artists` listesi → `"A, B"`; yoksa `artist`; yoksa kanal, `"Rick Astley - Topic"` → `"Rick Astley"` |
+| `test_rejected_address_falls_through` (mapping) | sınama işlevi ilk biçime 403, ikinciye 206 verir → ikinci seçilir; hepsi 403 → ikinci denemeye geçilir; o da 403 → hata metninde `403` |
+| `test_first_attempt_success_skips_second` (mapping) | `visionos` çalışınca varsayılan istemciler hiç denenmez |
+| `test_unavailable_on_first_attempt_tries_second` (mapping) | ilk deneme "Sign in to confirm your age" → ikinci deneme yapılır, onun hatası veya sonucu döner |
 | `test_expiry_from_url` (mapping) | `...?expire=1800000000` → `expires_at == 1800000000.0`; yoksa `None` |
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_youtube_client.py tests/test_worker_mapping.py -q` → FAIL.
 - [ ] **Step 3: Uygula.**
-  - `resolve`: `YoutubeDL` ile `format="bestaudio/best"`, `noplaylist=True`, `socket_timeout=15`, `js_runtimes={"deno": {}}`; yanıtta `url`, `http_headers`, başlık, sanatçı, süre, kapak. Track'te sanatçı zaten varsa (YT Music'ten) korunur.
+  - `resolve`: `YoutubeDL` ile `noplaylist=True`, `socket_timeout=15`, `js_runtimes={"deno": {}}`. YouTube için sırayla iki deneme: (1) `player_client=["visionos"]`, cookie'siz; (2) yt-dlp'nin varsayılan istemcileri, varsa cookie ve PO token ile. Her denemede yalnızca ses içeren biçimler kaliteye göre sıralanır (yoksa sesli video), her adres 2 baytlık `Range` isteğiyle sınanır ve ilk kabul edilen döner. Hiçbiri kabul edilmezse hata `HTTP Error 403: Forbidden` olur. Neden: 2026-12-26 denemesinde varsayılan istemcinin (`TVHTML5`) adresleri üç şarkıda çoğunlukla 403, arada 206 verdi; `VISIONOS` 15 adresin 15'inde 206 verdi. YouTube dışı adresler sınanmaz. Yanıtta `url`, `http_headers`, başlık, sanatçı, süre, kapak. Track'te sanatçı zaten varsa (YT Music'ten) korunur.
   - `search`: ytmusicapi `songs`; boşsa yt-dlp `ytsearch`. `related`: `get_watch_playlist(radio=True)`; boşsa yt-dlp `RD<id>` listesi. `collection`: ytmusicapi (`MPRE` albüm); hata verirse cookie'li yt-dlp düz liste.
   - Cookie dosyası işçi açılırken geçici bir kopyaya alınır; yt-dlp asıl dosyayı değiştiremez.
   - Her iş için `youtube_job_started/finished/failed` olayı: `op`, süre, hata türü.
