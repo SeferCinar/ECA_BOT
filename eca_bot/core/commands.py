@@ -17,6 +17,7 @@ from eca_bot.core.texts import UNEXPECTED
 from eca_bot.model import Actor, Priority, QueueItem, Track
 from eca_bot.player.interfaces import State
 from eca_bot.player.player import Player
+from eca_bot.storage.library import Library
 from eca_bot.youtube import links
 from eca_bot.youtube.client import YouTube
 from eca_bot.youtube.errors import TEXTS, YouTubeError
@@ -28,6 +29,7 @@ COLLECTION_LIMIT = 500
 _STOPPED = "🔄 Bot yeniden başlatılıyor, birazdan tekrar dene."
 _CANCELLED = "🚫 Komut yarıda kesildi."
 _NOT_SAVED = "⚠️ Şimdi geçerli ama kaydedilemedi: bot yeniden başlayınca eski ayara döner."
+_EMPTY_LIST = "📭 Bu listede çalınabilecek şarkı yok!"
 _BAD_SEEK = "❌ Geçersiz konum! Örnek: `1:30`, `90`, `+15`, `-10`"
 _SEEK = re.compile(r"([+-]?)\s*(?:(?:(\d{1,9}):)?(\d{1,9}):)?(\d{1,9})", re.ASCII)
 
@@ -72,8 +74,10 @@ class Commands:
         bus: EventBus,
         make_player: Callable[[int], Player],
         settings: Settings,
+        library: Library,
     ) -> None:
         self._youtube = youtube
+        self._library = library
         self._bus = bus
         self._make_player = make_player
         self._settings = settings
@@ -116,7 +120,7 @@ class Commands:
     # --- Adding songs ---
 
     async def play(self, guild_id: int, text: str, actor: Actor) -> Added:
-        """Queue what `text` stands for: a link, a list or the first search result.
+        """Queue what `text` stands for: a link, a list, a file or the first search result.
 
         Songs are queued in the order of the calls, however long YouTube takes for each.
         """
@@ -124,19 +128,43 @@ class Commands:
             self._recorded(_Call("play", guild_id, actor)) as call,
             self._in_line(guild_id) as earlier,
         ):
-            match links.parse(text):
-                case links.Text(query):
-                    tracks = await self._search(query)
-                    return await self._add(call, earlier, tracks[:1])
-                case links.Collection(ref):
-                    title, tracks = await self._youtube.collection(ref, COLLECTION_LIMIT)
-                    return await self._add(call, earlier, tracks, title)
-                case links.Video(video_id):
-                    link = f"https://www.youtube.com/watch?v={video_id}"
-                    return await self._add_link(call, earlier, f"yt:{video_id}", link)
-                case links.OtherUrl(link):
-                    _require_playable_address(link)
-                    return await self._add_link(call, earlier, f"url:{link}", link)
+            title, tracks = await self._find(text)
+            added = await self._add(call, earlier, tracks, title)
+            # At position 0 the player asks for it right now.
+            if _is_bare_link(tracks[0]) and added.position and not self._closed:
+                self._start_look_up(self.player(guild_id), added.items[0])
+            return added
+
+    async def find(self, text: str) -> tuple[str | None, list[Track]]:
+        """The songs that play() would queue, at least one, and the title if they are a list.
+
+        Waits until it is known what a link is. Sends no event: that is up to the command that
+        needs the songs, see recorded().
+        """
+        with self._explained("find"):
+            title, tracks = await self._find(text)
+            if not tracks:
+                raise UserError(_EMPTY_LIST)
+            if _is_bare_link(tracks[0]):
+                stream = await self._youtube.resolve(tracks[0], Priority.USER, None)
+                tracks = [stream.track]
+            return title, tracks
+
+    async def _find(self, text: str) -> tuple[str | None, list[Track]]:
+        """Like find(), but a list can be empty, and of a link only the address is known."""
+        match links.parse(text):
+            case links.Text(query):
+                if (track := await self._library.find(query)) is not None:
+                    return None, [track]
+                return None, (await self._search(query))[:1]
+            case links.Collection(ref):
+                return await self._youtube.collection(ref, COLLECTION_LIMIT)
+            case links.Video(video_id):
+                link = f"https://www.youtube.com/watch?v={video_id}"
+                return None, [_bare_link(f"yt:{video_id}", link)]
+            case links.OtherUrl(link):
+                _require_playable_address(link)
+                return None, [_bare_link(f"url:{link}", link)]
 
     async def add_track(self, guild_id: int, track: Track, actor: Actor) -> Added:
         """Queue one song, see add_tracks()."""
@@ -202,7 +230,7 @@ class Commands:
         title: str | None = None,
     ) -> Added:
         if not tracks:
-            raise UserError("📭 Bu listede çalınabilecek şarkı yok!")
+            raise UserError(_EMPTY_LIST)
         if earlier:
             await asyncio.wait(earlier)
         items = [QueueItem(track, call.actor.requester) for track in tracks]
@@ -216,17 +244,10 @@ class Commands:
             items, player.state is State.PAUSED, player.output is not None, position, title
         )
 
-    async def _add_link(
-        self, call: _Call, earlier: list[asyncio.Future[None]], key: str, link: str
-    ) -> Added:
-        # The worker fills in the title of a track whose title is its address.
-        added = await self._add(call, earlier, [Track(key, title=link, url=link)])
-        # At position 0 the player asks for it right now.
-        if added.position and not self._closed:
-            task = asyncio.create_task(self._look_up(self.player(call.guild_id), added.items[0]))
-            self._lookups.add(task)
-            task.add_done_callback(self._lookups.discard)
-        return added
+    def _start_look_up(self, player: Player, item: QueueItem) -> None:
+        task = asyncio.create_task(self._look_up(player, item))
+        self._lookups.add(task)
+        task.add_done_callback(self._lookups.discard)
 
     async def _look_up(self, player: Player, item: QueueItem) -> None:
         """Find out what a waiting link is, and its audio address on the way."""
@@ -318,27 +339,35 @@ class Commands:
     def _recorded(self, call: _Call, only_failure: bool = False) -> Iterator[_Call]:
         """Send the event of `call` when it is over, and turn what went wrong into a UserError."""
         started = time.monotonic()
-        error, level = None, "info"
+        error = None
         try:
-            if self._stopped:
-                raise UserError(_STOPPED)
-            yield call
+            with self._explained(call.action):
+                yield call
         except asyncio.CancelledError:
             error = _CANCELLED
             raise
         except UserError as failure:
             error = str(failure)
             raise
-        except YouTubeError as failure:
-            error = TEXTS.get(failure.kind, TEXTS["other"])
-            raise UserError(error) from failure
-        except Exception as failure:
-            logger.exception("the command %s failed unexpectedly", call.action)
-            error, level = UNEXPECTED, "error"
-            raise UserError(error) from failure
         finally:
             if error or not only_failure:
+                level = "error" if error == UNEXPECTED else "info"
                 self._report(call, error, level, time.monotonic() - started)
+
+    @contextmanager
+    def _explained(self, action: str) -> Iterator[None]:
+        """Turn what goes wrong into a UserError. After stop() everything does."""
+        try:
+            if self._stopped:
+                raise UserError(_STOPPED)
+            yield
+        except UserError:
+            raise
+        except YouTubeError as failure:
+            raise UserError(TEXTS.get(failure.kind, TEXTS["other"])) from failure
+        except Exception as failure:
+            logger.exception("the command %s failed unexpectedly", action)
+            raise UserError(UNEXPECTED) from failure
 
     def _report(self, call: _Call, error: str | None, level: str, seconds: float) -> None:
         requester = call.actor.requester if call.actor else None
@@ -377,6 +406,15 @@ def parse_seek(text: str, current: float) -> float:
     if sign:
         return max(0.0, current + value if sign == "+" else current - value)
     return value
+
+
+def _bare_link(key: str, link: str) -> Track:
+    """A link that was not looked up yet: the worker fills in a title that is the address."""
+    return Track(key, title=link, url=link)
+
+
+def _is_bare_link(track: Track) -> bool:
+    return track.title == track.url
 
 
 def _require_playable_address(link: str) -> None:

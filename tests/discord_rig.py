@@ -13,7 +13,7 @@ from discord_fakes import (
 )
 from disnake.ext import commands as ext
 from disnake.ext.commands.params import call_param_func
-from fakes import MemoryStore, Rig, settle
+from fakes import FakeLibrary, MemoryStore, Rig, settle
 from test_commands import FakeYouTube
 
 from eca_bot.core.commands import Commands
@@ -39,7 +39,7 @@ class DiscordRig(Rig):
         self.store = MemoryStore()
         self.settings = Settings(self.store, self.bus)
         self.commands = Commands(
-            self.youtube, self.bus, lambda guild_id: self.player, self.settings
+            self.youtube, self.bus, lambda guild_id: self.player, self.settings, FakeLibrary()
         )
         self.commands.player(GUILD)
         self.guild = FakeGuild()

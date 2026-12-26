@@ -49,7 +49,7 @@ class Streak:
 
 def is_gone(error: Exception) -> bool:
     """Would another try be pointless?"""
-    return isinstance(error, YouTubeError) and error.kind == "unavailable"
+    return isinstance(error, YouTubeError) and error.kind in ("unavailable", "file_missing")
 
 
 @dataclass(eq=False, slots=True)

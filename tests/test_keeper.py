@@ -50,7 +50,7 @@ class Bot(Rig):
         self.store = SpiedStore(db)
         self.channel = None
         self.commands = Commands(
-            None, self.bus, lambda guild_id: self.player, Settings(MemoryStore(), self.bus)
+            None, self.bus, lambda guild_id: self.player, Settings(MemoryStore(), self.bus), None
         )
         self.keeper = Keeper(self.commands, self.store, lambda guild_id: self.channel, self.bus)
 

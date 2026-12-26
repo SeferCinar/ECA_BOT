@@ -5,12 +5,13 @@ import time
 from pathlib import Path
 
 import pytest
-from fakes import FakeResolver, MemoryStore, Rig, settle, song, stream_of
+from fakes import FakeLibrary, FakeResolver, MemoryStore, Rig, settle, song, stream_of
 
 from eca_bot.core.commands import ACTIONS, Commands, parse_seek
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
 from eca_bot.core.settings import Settings
+from eca_bot.core.texts import UNEXPECTED
 from eca_bot.model import Actor, Priority, Requester, Track
 from eca_bot.player.player import State
 from eca_bot.youtube.client import YouTube
@@ -54,7 +55,10 @@ async def rig(caplog):
     rig = Rig()
     rig.youtube = rig.player._loads._resolver = rig.resolver = FakeYouTube()
     settings = Settings(MemoryStore(), rig.bus)
-    rig.commands = Commands(rig.youtube, rig.bus, lambda guild_id: rig.player, settings)
+    rig.library = FakeLibrary()
+    rig.commands = Commands(
+        rig.youtube, rig.bus, lambda guild_id: rig.player, settings, rig.library
+    )
     rig.commands.player(GUILD)
     yield rig
     await rig.commands.close()
@@ -177,7 +181,7 @@ async def test_link_that_starts_during_its_lookup_is_one_job(tmp_path):
     fake = [sys.executable, "-I", "-S", str(Path(__file__).with_name("fake_worker.py"))]
     youtube = rig.player._loads._resolver = YouTube(rig.bus, command=fake, timeout=10.0, slots=1)
     settings = Settings(MemoryStore(), rig.bus)
-    commands = Commands(youtube, rig.bus, lambda guild_id: rig.player, settings)
+    commands = Commands(youtube, rig.bus, lambda guild_id: rig.player, settings, FakeLibrary())
     a = song("A")
     a.stream = stream_of(a.track)
     await rig.play(a)
@@ -649,11 +653,79 @@ def test_players_are_created_on_first_use():
         return Rig().player
 
     bus = EventBus()
-    commands = Commands(FakeYouTube(), bus, make, Settings(MemoryStore(), bus))
+    commands = Commands(FakeYouTube(), bus, make, Settings(MemoryStore(), bus), FakeLibrary())
     assert commands.players == []
     first = commands.player(1)
     assert commands.player(1) is first and commands.players == [first]
     assert made == [1]
+
+
+# --- Local files and find() ---
+
+LOCAL = Track("file:Şarkı.mp3", "Şarkı", duration=200, source="file")
+
+
+async def test_play_prefers_a_local_file(rig):
+    rig.library.files["şarkı"] = LOCAL
+    await rig.player.attach(rig.output)
+    added = await rig.commands.play(GUILD, " şarkı ", ALI)
+    assert [item.track for item in added.items] == [LOCAL]
+    assert rig.youtube.asked == []
+
+
+async def test_play_searches_if_there_is_no_file(rig):
+    rig.youtube.found = tracks("A", "B")
+    added = await rig.commands.play(GUILD, "şarkı", ALI)
+    assert [item.track.title for item in added.items] == ["A"]
+    assert rig.youtube.asked == ["şarkı"]
+
+
+async def test_links_are_not_looked_for_in_the_folder(rig):
+    rig.library.find = None  # would fail
+    rig.youtube.lists["PL1"] = ("Liste", tracks("A"))
+    for link in (LINK, "https://example.com/a", "https://youtube.com/playlist?list=PL1"):
+        await rig.commands.play(GUILD, link, ALI)
+        await rig.commands.find(link)
+
+
+async def test_find_gives_what_play_would_queue(rig):
+    rig.library.files["yerel"] = LOCAL
+    rig.youtube.found = tracks("A", "B")
+    rig.youtube.lists["PL1"] = ("Liste", tracks("C", "D"))
+    find = rig.commands.find
+    assert await find("yerel") == (None, [LOCAL])
+    assert await find("a") == (None, tracks("A"))
+    assert await find("https://youtube.com/playlist?list=PL1") == ("Liste", tracks("C", "D"))
+    assert rig.events == [] and rig.player.queue.items == []
+
+
+async def test_find_waits_for_the_details_of_a_link(rig):
+    held = rig.youtube.results[f"yt:{ID}"] = asyncio.get_running_loop().create_future()
+    finding = asyncio.create_task(rig.commands.find(LINK))
+    await settle()
+    assert not finding.done()
+    full = Track(f"yt:{ID}", "Başlık", "Sanatçı", 200)
+    held.set_result(stream_of(full))
+    assert await finding == (None, [full])
+
+
+async def test_find_refuses_what_play_refuses(rig, caplog):
+    find = rig.commands.find
+    rig.youtube.lists |= {"PL1": ("Boş", []), "PL2": YouTubeError("network", "x")}
+    rig.youtube.results[f"yt:{ID}"] = YouTubeError("unavailable", "Private video")
+    assert "şarkı adı" in await refused(find("  "))
+    assert "Sonuç bulunamadı" in await refused(find("yok"))
+    assert "Bu listede" in await refused(find("https://youtube.com/playlist?list=PL1"))
+    assert await refused(find("https://youtube.com/playlist?list=PL2")) == TEXTS["network"]
+    assert "Bu adres açılamaz" in await refused(find("http://127.0.0.1/a"))
+    assert await refused(find(LINK)) == TEXTS["unavailable"]
+    assert not caplog.records
+    rig.youtube.found = RuntimeError("boom")
+    assert await refused(find("x")) == UNEXPECTED
+    assert "boom" in caplog.text
+    rig.commands.stop()
+    assert "yeniden başlatılıyor" in await refused(find("x"))
+    assert rig.events == []
 
 
 # --- parse_seek ---

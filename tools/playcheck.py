@@ -34,6 +34,7 @@ from eca_bot.player.interfaces import State
 from eca_bot.player.player import Player
 from eca_bot.player.ticker import Ticker
 from eca_bot.storage.db import Database
+from eca_bot.storage.library import Library
 from eca_bot.storage.settings import SettingsStore
 from eca_bot.youtube.client import YouTube
 
@@ -355,7 +356,10 @@ async def run(names: list[str]) -> int:
     youtube = YouTube(bus)
     database = await Database.open(Path(":memory:"))
     settings = Settings(SettingsStore(database), bus)
-    commands = Commands(youtube, bus, lambda guild_id: Player(guild_id, youtube, bus), settings)
+    library = Library(Path("no-music-folder"))  # only YouTube is tried here
+    commands = Commands(
+        youtube, bus, lambda guild_id: Player(guild_id, youtube, bus), settings, library
+    )
     ticking = asyncio.create_task(Ticker(lambda: commands.players, bus).run())
     scenes = [Scene(name, number, commands) for number, name in enumerate(names, 1)]
 

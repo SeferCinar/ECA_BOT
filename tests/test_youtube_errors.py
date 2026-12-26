@@ -2,7 +2,9 @@ import pytest
 
 from eca_bot.youtube.errors import TEXTS, YouTubeError, classify
 
-KINDS = {"cookies", "bot_check", "blocked", "unavailable", "network", "timeout", "other"}
+KINDS = {"cookies", "bot_check", "blocked", "unavailable", "network", "timeout", "other"} | {
+    "file_missing"  # not from yt-dlp
+}
 # yt-dlp appends this to every "sign in" reason, so "cookies" alone must not decide the kind.
 HINT = "Use --cookies-from-browser or --cookies for the authentication"
 

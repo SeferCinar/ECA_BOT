@@ -5,7 +5,7 @@ from uuid import uuid4
 
 @dataclass(frozen=True, slots=True)
 class Track:
-    key: str  # "yt:<id>" or "url:<address>"
+    key: str  # "yt:<id>", "url:<address>" or "file:<name>"
     title: str
     artist: str = ""
     duration: int | None = None
@@ -28,7 +28,7 @@ class Actor:
 
 @dataclass(frozen=True, slots=True)
 class Stream:
-    url: str = field(repr=False)  # signed address: must never reach logs
+    url: str = field(repr=False)  # signed address, must never reach logs; or a path
     headers: dict[str, str] = field(repr=False)  # may carry cookies
     track: Track
     expires_at: float | None

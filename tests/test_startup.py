@@ -302,6 +302,19 @@ async def test_startup_and_shutdown(program, caplog):
     assert len(left) == 1  # this test
 
 
+@pytest.mark.parametrize("blocked", [False, True])
+async def test_music_folder_is_created(program, caplog, blocked):
+    music = program.config.data_dir / "music"
+    if blocked:
+        program.config.data_dir.mkdir()
+        music.touch()
+    program.start()
+    await program.ready()
+    assert music.is_dir() is not blocked
+    assert ("Müzik klasörü" in caplog.text) is blocked
+    assert await program.end() == 0
+
+
 async def test_settings_survive_a_restart_of_the_program(program, tmp_path):
     program.start()
     await program.ready()

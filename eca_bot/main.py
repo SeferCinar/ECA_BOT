@@ -8,6 +8,7 @@ import sqlite3
 import sys
 import threading
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 import disnake
 from aiohttp import web
@@ -19,6 +20,7 @@ from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
 from eca_bot.core.keeper import Keeper
 from eca_bot.core.settings import Settings
+from eca_bot.core.sources import Sources
 from eca_bot.discord_ui.channels import bot_channel, stop_look_ups
 from eca_bot.discord_ui.cog import MusicCog
 from eca_bot.discord_ui.idle import IdleWatcher
@@ -33,6 +35,7 @@ from eca_bot.player.ticker import Ticker
 from eca_bot.storage.db import BrokenDatabase, CopyFailed, Database, NewerDatabase
 from eca_bot.storage.files import DATABASE, require_writable, set_aside
 from eca_bot.storage.history import History
+from eca_bot.storage.library import Library
 from eca_bot.storage.meta import Meta
 from eca_bot.storage.queues import QueueStore
 from eca_bot.storage.recorder import Recorder
@@ -138,11 +141,14 @@ class App:
         self._watching = asyncio.create_task(self._watch_youtube())
         settings = Settings(SettingsStore(self.database), self.bus)
         await settings.load()
+        library = Library(_music_folder(config))
+        sources = Sources(self.youtube, library)
         self.commands = Commands(
             self.youtube,
             self.bus,
-            lambda guild_id: Player(guild_id, self.youtube, self.bus),
+            lambda guild_id: Player(guild_id, sources, self.bus),
             settings,
+            library,
         )
         self.keeper = Keeper(
             self.commands, QueueStore(self.database), self._voice_channel_of, self.bus
@@ -303,6 +309,16 @@ def _check_cookies(config: Config) -> None:
     except OSError as error:
         # The path is used all the same: each new worker looks for the file again.
         logger.warning("🍪 YouTube çerezleri yok: %s: %s", config.cookies, error.strerror)
+
+
+def _music_folder(config: Config) -> Path:
+    """Created if it is missing, so that the owner sees where the files go."""
+    folder = config.data_dir / "music"
+    try:
+        folder.mkdir(exist_ok=True)
+    except OSError as error:
+        logger.warning("📁 Müzik klasörü oluşturulamadı: %s: %s", folder, error.strerror)
+    return folder
 
 
 def _explain(ended: asyncio.Task) -> None:

@@ -149,6 +149,16 @@ class FakeResolver:
         return list(result)
 
 
+class FakeLibrary:
+    """A music folder with the tracks in `files`, by the name that finds them."""
+
+    def __init__(self):
+        self.files = {}
+
+    async def find(self, name):
+        return self.files.get(name)
+
+
 class MemoryStore:
     """A SettingsStore without a database. `writes` has all that was saved, in order.
 
