@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractContextManager
 from functools import partial
 
 import disnake
@@ -36,10 +37,13 @@ class SearchView(disnake.ui.View):
         asker_id: int,
         tracks: list[Track],
         choose: Callable[[disnake.MessageInteraction, Track], Awaitable[None]],
+        checking: Callable[[disnake.MessageInteraction, str], AbstractContextManager],
     ) -> None:
+        """`checking` goes around whatever can refuse a press, with the action it is for."""
         super().__init__(timeout=None)
         self._asker_id = asker_id
         self._choose = choose
+        self._checking = checking
         for number, track in enumerate(tracks[:RESULTS], 1):
             button = disnake.ui.Button(
                 label=clip(f"{number}. {track.title}", 80), style=disnake.ButtonStyle.primary
@@ -48,13 +52,15 @@ class SearchView(disnake.ui.View):
             self.add_item(button)
 
     async def interaction_check(self, interaction: disnake.MessageInteraction) -> bool:
-        if interaction.author.id != self._asker_id:
-            raise UserError("❌ Bu aramayı sen yapmadın, kendin `/search` yazabilirsin!")
+        with self._checking(interaction, "add_track"):
+            if interaction.author.id != self._asker_id:
+                raise UserError("❌ Bu aramayı sen yapmadın, kendin `/search` yazabilirsin!")
         return True
 
     async def _pressed(self, track: Track, inter: disnake.MessageInteraction) -> None:
-        if self.is_finished():
-            raise UserError("⌛ Bu arama kapandı, tekrar `/search` yaz!")
+        with self._checking(inter, "add_track"):
+            if self.is_finished():
+                raise UserError("⌛ Bu arama kapandı, tekrar `/search` yaz!")
         self.stop()
         await inter.response.edit_message(view=None)
         await self._choose(inter, track)

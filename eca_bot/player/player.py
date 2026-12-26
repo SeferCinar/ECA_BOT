@@ -7,6 +7,7 @@ from collections.abc import Callable
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
 from eca_bot.core.redact import redact
+from eca_bot.core.texts import NOTHING_PLAYING, format_time
 from eca_bot.model import Priority, QueueItem, Requester, Stream
 from eca_bot.player.announcer import VOICE_LOST, Announcer
 from eca_bot.player.audio import FILTERS, Deck, DeckError, open_deck
@@ -36,7 +37,6 @@ DECK_LEAD = 10
 DECK_SLACK = 15  # a deck that is ready this much too early is not kept
 MIN_CROSSFADE_SONG = 30
 
-_NOTHING_PLAYING = "❌ Şu anda hiçbir şarkı çalmıyor!"
 _NOT_CONNECTED = "❌ Ses kanalına bağlı değilim!"
 
 
@@ -266,7 +266,7 @@ class Player:
     def skip(self, by: Requester) -> QueueItem:
         """Go to the next song. Returns the skipped one."""
         if self._play is None:
-            raise UserError(_NOTHING_PLAYING)
+            raise UserError(NOTHING_PLAYING)
         skipped = self._play.item
         self._advance("skipped", by=by)
         return skipped
@@ -290,7 +290,7 @@ class Player:
     def stop(self) -> None:
         """End the song and clear the queue."""
         if self._play is None and not self.queue.items and not self._autoplay.searching:
-            raise UserError(_NOTHING_PLAYING)
+            raise UserError(NOTHING_PLAYING)
         self._autoplay.cancel()
         self.queue.clear()  # first, or advance() would hand out the next song
         if self._play is not None:
@@ -334,7 +334,7 @@ class Player:
         if duration is None:
             raise UserError("❌ Bu şarkının süresi bilinmiyor, ileri veya geri sarılamaz!")
         if not seconds < duration:
-            raise UserError(f"❌ Şarkı {_format_time(duration)} uzunluğunda!")
+            raise UserError(f"❌ Şarkı {format_time(duration)} uzunluğunda!")
         self._start_swap(max(0.0, seconds))
         if not await self._swapped():
             raise UserError("❌ Atlanamadı, şarkı kaldığı yerden devam ediyor.")
@@ -395,7 +395,7 @@ class Player:
 
     def _require_audio(self) -> None:
         if self._play is None:
-            raise UserError(_NOTHING_PLAYING)
+            raise UserError(NOTHING_PLAYING)
         if self._mixer.current is None:
             raise UserError("⏳ Şarkı hazırlanıyor, birazdan tekrar dene.")
 
@@ -838,10 +838,3 @@ class Player:
         if self._swap is not None:
             self._swap.done.set_result(ok)
             self._swap = None
-
-
-def _format_time(seconds: float) -> str:
-    """90 -> "1:30", 3723 -> "1:02:03"."""
-    hours, rest = divmod(int(seconds), 3600)
-    minutes, seconds = divmod(rest, 60)
-    return f"{hours}:{minutes:02}:{seconds:02}" if hours else f"{minutes}:{seconds:02}"

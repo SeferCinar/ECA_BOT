@@ -91,7 +91,7 @@ class _Worker:
                 return
             if text := redact(line.decode("utf-8", "replace").strip()):
                 self.error_lines.append(text[:500])
-                logger.debug("worker: %s", text)
+                logger.info("worker: %s", text)
 
     async def finish(self, errors: asyncio.Task) -> None:
         """Reap a process that closed its output, with whatever it left running."""

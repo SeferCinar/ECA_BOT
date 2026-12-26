@@ -7,6 +7,7 @@ from disnake.ext import commands as ext
 
 from eca_bot.core.commands import Commands
 from eca_bot.core.errors import UserError
+from eca_bot.core.texts import NOTHING_PLAYING, format_time
 from eca_bot.discord_ui.card import CardView, build_embed, next_loop_mode
 from eca_bot.discord_ui.card_manager import CardManager
 from eca_bot.discord_ui.channels import (
@@ -28,12 +29,11 @@ from eca_bot.discord_ui.pages import (
 from eca_bot.discord_ui.pickers import QueueView, SearchView, remove_buttons
 from eca_bot.discord_ui.replies import (
     NO_MENTIONS,
-    NOTHING_PLAYING,
     actor_of,
     answer,
     report_error,
 )
-from eca_bot.discord_ui.text import format_time, title_of
+from eca_bot.discord_ui.text import title_of
 from eca_bot.model import Track
 from eca_bot.player.audio import FILTERS
 from eca_bot.player.interfaces import State
@@ -158,7 +158,7 @@ class MusicCog(
     ):
         await inter.response.defer()
         tracks = await self._commands.search(query, actor_of(inter), inter.guild_id)
-        view = SearchView(inter.author.id, tracks, self._choose)
+        view = SearchView(inter.author.id, tracks, self._choose, self._checking)
         await answer(inter, embed=search_embed(tracks), view=view)
         try:
             async with asyncio.timeout(SEARCH_SECONDS):

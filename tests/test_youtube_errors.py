@@ -60,6 +60,11 @@ def test_every_kind_has_a_turkish_text():
         assert not text[0].isalnum() and text.endswith(".")
 
 
+@pytest.mark.parametrize("kind", ["network", "timeout", "blocked", "unavailable", "other"])
+def test_texts_for_other_sites_do_not_blame_youtube(kind):
+    assert "YouTube" not in TEXTS[kind]
+
+
 def test_error_keeps_kind_and_raw_message():
     error = YouTubeError("blocked", "HTTP Error 429")
     assert (error.kind, error.message, str(error)) == (

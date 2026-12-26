@@ -7,7 +7,8 @@ from disnake.ext import commands as ext
 
 from eca_bot.core.commands import Added
 from eca_bot.core.events import Event
-from eca_bot.discord_ui.text import format_time, plain_title, safe, title_of
+from eca_bot.core.texts import format_time
+from eca_bot.discord_ui.text import plain_title, safe, title_of
 from eca_bot.model import QueueItem, Track
 from eca_bot.player.player import Player
 
@@ -29,13 +30,15 @@ def added_text(added: Added) -> str:
             text = f"🎵 **{title}** birazdan çalıyor!"
     if added.paused:
         text += "\n⏸️ Müzik duraklatılmış, `/resume` ile devam edebilirsin."
+    if not added.connected:
+        text += "\n🔌 Ses kanalında değilim, `/join` yazınca çalmaya başlar."
     return text
 
 
 def search_embed(tracks: list[Track]) -> disnake.Embed:
     embed = disnake.Embed(
         title="🔍 Arama Sonuçları",
-        description="Aşağıdaki butonlardan birini seçin:",
+        description="Aşağıdaki butonlardan birini seç:",
         color=disnake.Color.blue(),
     )
     for number, track in enumerate(tracks[:RESULTS], 1):

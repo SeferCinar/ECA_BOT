@@ -6,17 +6,16 @@ import aiohttp
 import disnake
 
 from eca_bot.core.errors import UserError
+from eca_bot.core.texts import UNEXPECTED
 from eca_bot.model import Actor, Requester
 
 logger = logging.getLogger(__name__)
 
 NO_MENTIONS = disnake.AllowedMentions.none()
-NOTHING_PLAYING = "❌ Şu anda hiçbir şarkı çalmıyor!"
 
 # What talking to Discord can raise when it is Discord or the network that fails.
 DISCORD_ERRORS = (disnake.DiscordException, aiohttp.ClientError, OSError)
 
-_UNEXPECTED = "❌ Beklenmeyen bir hata oluştu, tekrar dene."
 _CONTENT_LIMIT = 2000
 _UNKNOWN_INTERACTION = 10062
 
@@ -51,7 +50,7 @@ async def report_error(inter: disnake.Interaction, error: Exception) -> None:
         text = str(error)[:_CONTENT_LIMIT]
     else:
         logger.error("an interaction failed unexpectedly", exc_info=error)
-        text = _UNEXPECTED
+        text = UNEXPECTED
     try:
         await _tell_privately(inter, text)
     except Exception as failure:

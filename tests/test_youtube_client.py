@@ -485,6 +485,13 @@ async def test_every_caller_gets_the_error(start, caplog):
     assert "Traceback" not in caplog.text and "never retrieved" not in caplog.text
 
 
+async def test_what_the_worker_complains_about_is_logged(start, caplog):
+    caplog.set_level(logging.INFO)  # as in the running bot
+    await start().search("complain")
+    await wait_until(lambda: "the cookie file has no usable line" in caplog.text)
+    assert "SECRET" not in caplog.text
+
+
 # --- Answers ---
 
 

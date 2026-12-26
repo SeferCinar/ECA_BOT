@@ -48,6 +48,9 @@ def answer(number, op, args):
             sys.stderr.write("fatal https://a/v?sig=SECRET\n")
             sys.stderr.flush()
             os._exit(3)
+        case "complain":
+            sys.stderr.write("the cookie file has no usable line, https://a/v?sig=SECRET\n")
+            sys.stderr.flush()
         case "crash-once":
             if not Path(value).exists():
                 Path(value).touch()

@@ -491,6 +491,51 @@ async def test_list_and_paused_replies(playing):
     assert "/resume" in inter.text
 
 
+LIST = "https://www.youtube.com/playlist?list=PL1234567890abcdef"
+
+
+@pytest.mark.parametrize("how", ["search", "list", "link", "choice"])
+async def test_reply_tells_if_the_bot_left_in_the_meantime(rig, how):
+    held = asyncio.get_running_loop().create_future()
+    songs = found("X", "Y")
+    await rig.run("join")
+    if how == "choice":
+        _, view, task = await search(rig)
+        release_choice = rig.commands.add_track
+
+        async def add_track(*args):
+            await held
+            return await release_choice(*args)
+
+        rig.commands.add_track = add_track
+        running = asyncio.create_task(rig.press(view, 0))
+    elif how == "link":  # it waits for its turn after the search before it
+        rig.youtube.found = held
+        first = asyncio.create_task(rig.run("play", query="x"))
+        await settle()
+        running = asyncio.create_task(rig.run("play", query="https://youtu.be/dQw4w9WgXcQ"))
+    else:
+        rig.youtube.found = held
+        rig.youtube.lists["PL1234567890abcdef"] = asyncio.ensure_future(_titled(held))
+        running = asyncio.create_task(rig.run("play", query=LIST if how == "list" else "x"))
+    await settle()
+    await rig.run("leave")
+    held.set_result(songs)
+    inter = await running
+    if how == "link":
+        assert "`/join`" in (await first).text
+    if how == "choice":
+        await task
+    assert "eklendi" in inter.text and "Ses kanalında değilim, `/join`" in inter.text
+    assert rig.player.current is None and rig.queued
+
+    assert "/join" not in (await rig.run("play", query="z")).text
+
+
+async def _titled(tracks):
+    return "Liste", await tracks
+
+
 async def test_unexpected_error_is_logged_and_hidden(rig, caplog):
     async def broken(*_):
         raise RuntimeError("secret details")
@@ -591,22 +636,35 @@ async def search(rig):
     return inter, inter.last["view"], task
 
 
+def uses(rig):
+    """(command, user, why it was refused) of every use."""
+    commands = [event.data for event in rig.of_kind("command")]
+    return [(data["action"], data["user_name"], data.get("error")) for data in commands]
+
+
 async def test_search_choice(rig):
     inter, view, task = await search(rig)
     assert len(view.children) == 5 and len(inter.last["embed"].fields) == 5
+    assert "birini seç:" in inter.last["embed"].description
 
+    rig.events.clear()
     wrong = await rig.press(view, 0, rig.veli)
     assert wrong.names == ["send"] and is_private(wrong)
     assert not view.is_finished() and rig.voice.connects == 0
+    assert uses(rig) == [("add_track", "Veli", wrong.text)]
 
+    rig.events.clear()
     chosen = await rig.press(view, 1)
     await task
+    assert uses(rig) == [("add_track", "Ali", None)]
     assert chosen.names == ["edit_message", "edit"]
     assert chosen.log[0][1]["view"] is None and "**İki**" in chosen.text
     assert rig.title == "İki"
 
+    rig.events.clear()
     late = await rig.press(view, 2)
     assert is_private(late) and rig.queued == []
+    assert uses(rig) == [("add_track", "Ali", late.text)]
 
 
 async def test_search_choice_without_voice(rig):

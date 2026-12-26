@@ -311,8 +311,12 @@ async def test_text_plays_first_result(rig):
     assert rig.youtube.asked == ["bir şarkı"]
     assert [item.track.title for item in added.items] == ["A"]
     assert added.items[0].track.artist == "Sanatçı"
-    assert (added.position, added.title) == (0, None)
+    assert (added.position, added.title, added.connected) == (0, None, True)
     assert rig.player.state is State.PLAYING
+
+    await rig.player.detach()
+    added = await rig.commands.play(GUILD, "x", ALI)
+    assert (added.position, added.connected) == (2, False)
 
 
 async def test_no_results(rig):

@@ -12,6 +12,7 @@ from typing import Any
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
 from eca_bot.core.redact import redact
+from eca_bot.core.texts import UNEXPECTED
 from eca_bot.model import Actor, Priority, QueueItem, Track
 from eca_bot.player.audio import FILTERS
 from eca_bot.player.interfaces import State
@@ -25,7 +26,6 @@ logger = logging.getLogger(__name__)
 
 COLLECTION_LIMIT = 500
 
-_UNEXPECTED = "❌ Beklenmeyen bir hata oluştu, tekrar dene."
 _STOPPED = "🔄 Bot yeniden başlatılıyor, birazdan tekrar dene."
 _CANCELLED = "🚫 Komut yarıda kesildi."
 _BAD_SEEK = "❌ Geçersiz konum! Örnek: `1:30`, `90`, `+15`, `-10`"
@@ -36,6 +36,7 @@ _SEEK = re.compile(r"([+-]?)\s*(?:(?:(\d{1,9}):)?(\d{1,9}):)?(\d{1,9})", re.ASCI
 class Added:
     items: list[QueueItem]
     paused: bool  # nothing will be heard until someone resumes
+    connected: bool  # False: nor until the bot is in a voice channel again
     position: int  # of the first item in the queue, from 1; 0: it is the current song
     title: str | None  # of the list; None for a single song
 
@@ -176,7 +177,9 @@ class Commands:
         player.add(items)
         waiting = player.queue.items
         position = waiting.index(items[0]) + 1 if items[0] in waiting else 0
-        return Added(items, player.state is State.PAUSED, position, title)
+        return Added(
+            items, player.state is State.PAUSED, player.output is not None, position, title
+        )
 
     async def _add_link(
         self, call: _Call, earlier: list[asyncio.Future[None]], key: str, link: str
@@ -242,7 +245,7 @@ class Commands:
             raise UserError(error) from failure
         except Exception as failure:
             logger.exception("the command %s failed unexpectedly", call.action)
-            error, level = _UNEXPECTED, "error"
+            error, level = UNEXPECTED, "error"
             raise UserError(error) from failure
         finally:
             if error or not only_failure:

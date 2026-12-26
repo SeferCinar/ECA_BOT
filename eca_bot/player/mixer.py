@@ -4,12 +4,11 @@ from collections.abc import Callable
 
 import audioop
 
-from eca_bot.player.audio import FRAME, Deck
+from eca_bot.player.audio import SILENCE, Deck
 
 logger = logging.getLogger(__name__)
 
 FRAMES_PER_SECOND = 50
-SILENCE = bytes(FRAME)
 
 
 def _smoothstep(t: float) -> float:

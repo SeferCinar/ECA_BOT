@@ -66,10 +66,3 @@ def title_of(track: Track, limit: int = 200, address_limit: int = 400) -> str:
         if clickable and len(shown) <= address_limit and not re.search("[<>]", shown):
             return f"<{shown}>"
     return plain_title(track, limit)
-
-
-def format_time(seconds: float) -> str:
-    """90 -> "1:30", 3723 -> "1:02:03"."""
-    hours, rest = divmod(max(0, int(seconds)), 3600)
-    minutes, seconds = divmod(rest, 60)
-    return f"{hours}:{minutes:02}:{seconds:02}" if hours else f"{minutes}:{seconds:02}"

@@ -11,14 +11,15 @@ class YouTubeError(Exception):
         return self.message
 
 
+# All but the first two are also used for other sites.
 TEXTS = {
     "cookies": "🍪 YouTube çerezleri geçersiz olduğu için YouTube oturumu yenilenmeli.",
     "bot_check": "🤖 YouTube bot doğrulaması istiyor, YouTube oturumu yenilenmeli.",
-    "blocked": "🚫 YouTube istekleri şu an engelliyor, biraz sonra tekrar dene.",
+    "blocked": "🚫 Site istekleri şu an engelliyor, biraz sonra tekrar dene.",
     "unavailable": "🔒 Bu içerik açılamıyor (gizli, silinmiş, kısıtlı veya henüz yayında değil).",
-    "network": "🌐 YouTube'a bağlanılamadı, biraz sonra tekrar dene.",
-    "timeout": "⏱️ YouTube zamanında yanıt vermedi, tekrar dene.",
-    "other": "❌ YouTube'dan beklenmeyen bir hata geldi, tekrar dene.",
+    "network": "🌐 Siteye bağlanılamadı, biraz sonra tekrar dene.",
+    "timeout": "⏱️ Site zamanında yanıt vermedi, tekrar dene.",
+    "other": "❌ Bilgi alınırken beklenmeyen bir hata oluştu, tekrar dene.",
 }
 
 # First match wins. A private or age-restricted video also says "sign in ... use --cookies",
