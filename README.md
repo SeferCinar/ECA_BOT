@@ -69,6 +69,14 @@ klasörünü de bağla ve `--cookies` ile dosyanın yolunu ver.
 docker run --rm --init -v ./tools:/tools:ro eca-bot:local python /tools/netcheck.py
 ```
 
+**playcheck:** komutları Discord olmadan, gerçek şarkılarla dener ve sesin gelip gelmediğini dinler.
+Çalma, duraklatma, sarma, filtre, liste, geçiş, otomatik çalma ve bağlantı kopması yaklaşık bir dakika
+sürer. FFmpeg ve Deno kurulu olmalı.
+
+```bash
+uv run python tools/playcheck.py
+```
+
 **voicecheck:** bir ses kanalına girip 60 saniye boyunca test tonu çalar.
 
 ```sh

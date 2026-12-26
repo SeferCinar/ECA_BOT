@@ -98,3 +98,6 @@ Opus karmaşıklığını 9'dan 5'e indirmek kodlamayı yalnızca beşte bir aza
 
 Sunucuda bir şarkı iki kez 403 aldı, üçüncüde açıldı; arada 6 sn sessizlik oldu (ac4b076).
 Aynısı bu bilgisayarda da oluştu: o şarkının adreslerinin 10'da 5'i sakattı. Düzeltmeyle 10 denemenin 10'u çaldı.
+
+`tools/playcheck.py` bu bilgisayarda iki turda da 25 adımın 25'ini geçti: komutlar, liste, link, geçiş,
+otomatik çalma, bağlantı kopması. Discord'un kendisi (slash komutları, düğmeler, ses bağlantısı) bu denemede yok.
