@@ -42,6 +42,7 @@ class QueueItem:
     autoplay: bool = False
     id: str = field(default_factory=lambda: uuid4().hex)
     stream: Stream | None = None  # already resolved address, kept for later
+    resume_at: float = 0.0  # seconds into the song; counts once, when it becomes current
 
 
 class Priority(IntEnum):

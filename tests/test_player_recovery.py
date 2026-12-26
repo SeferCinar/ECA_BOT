@@ -3,10 +3,10 @@
 import asyncio
 
 import pytest
-from fakes import FakeOutput, Rig, settle, song
+from fakes import FakeOutput, Rig, settle, song, stream_of
 
 from eca_bot.core.errors import UserError
-from eca_bot.model import Priority, Requester
+from eca_bot.model import Priority, Requester, Track
 from eca_bot.player.audio import DeckError
 from eca_bot.player.player import State
 from eca_bot.youtube.errors import TEXTS, YouTubeError
@@ -635,3 +635,214 @@ async def test_tick_without_an_output_does_nothing(rig):
     rig.events.clear()
     await rig.tick(100)
     assert rig.events == []
+
+
+# --- Going on where it was ---
+
+
+async def leave_at(rig, seconds):
+    """Leave when the current song is there. The next attach() is to a new output."""
+    rig.deck.play(seconds - rig.player.position)
+    await rig.player.detach()
+    rig.output = FakeOutput()
+
+
+async def come_back(rig):
+    await rig.player.attach(rig.output)
+    await settle()
+
+
+async def test_song_goes_on_where_it_was_left(rig):
+    a = song("A")
+    await rig.play(a, song("B"))
+    await leave_at(rig, 150)
+    assert a.resume_at == 150
+    ready = held()
+    rig.outcomes = [ready]
+    await come_back(rig)
+    assert rig.player.state is State.PREPARING and rig.player.position == 150
+    ready.set_result(None)
+    await settle()
+    assert rig.player.current is a and rig.deck.start == 150
+    assert a.resume_at == 0
+
+
+async def test_song_goes_on_after_a_lost_connection(rig):
+    await rig.play(song("A"))
+    rig.deck.play(150)
+    rig.output.alive = False
+    await rig.tick()
+    rig.output = FakeOutput()
+    await come_back(rig)
+    assert rig.deck.start == 150
+
+
+async def test_restarting_a_left_song_starts_at_zero(rig):
+    a = song("A")
+    await rig.play(a, song("B"))
+    await leave_at(rig, 150)
+    await come_back(rig)
+    rig.player.skip(VELI)
+    await settle()
+    assert rig.player.previous() is a
+    await settle()
+    assert rig.deck.key == "yt:A" and rig.deck.start == 0
+
+
+@pytest.mark.parametrize("loop", ["song", "queue"])
+async def test_repeated_song_starts_at_zero(rig, loop):
+    await rig.play(song("A"))
+    rig.player.set_loop(loop)
+    await leave_at(rig, 150)
+    await come_back(rig)
+    await rig.finish()
+    assert rig.deck.key == "yt:A" and rig.deck.start == 0
+
+
+async def test_left_song_taken_from_the_history_starts_at_zero(rig):
+    """With the queue loop it is in the queue and in the history."""
+    a, b = song("A"), song("B")
+    await rig.play(a)
+    rig.player.set_loop("queue")
+    await rig.finish()
+    await leave_at(rig, 150)
+    rig.player.add([b])
+    rig.player.reorder([b.id, a.id])
+    await come_back(rig)
+    assert rig.player.current is b and rig.player.previous() is a
+    await settle()
+    assert rig.deck.key == "yt:A" and rig.deck.start == 0
+
+
+@pytest.mark.parametrize(
+    ("duration", "at", "resume_at"), [(200, 195, 0), (200, 190, 190), (200, 203, 0), (None, 60, 0)]
+)
+async def test_almost_finished_song_starts_over(rig, duration, at, resume_at):
+    a = song("A", duration)
+    await rig.play(a)
+    await leave_at(rig, at)
+    assert a.resume_at == resume_at
+
+
+async def test_pending_seek_counts_when_leaving(rig):
+    a = song("A")
+    await rig.play(a)
+    rig.outcomes = [held()]
+    await background(rig.player.seek(120))
+    await leave_at(rig, 30)
+    assert a.resume_at == 120
+
+
+@pytest.mark.parametrize("cut_short", ["ready", "running"])
+async def test_song_prepared_in_advance_goes_on_where_it_was(rig, cut_short):
+    a, b = song("A"), song("B")
+    b.resume_at = 150
+    await rig.play(a, b)
+    ready = held()
+    if cut_short == "running":
+        rig.outcomes = [ready]
+    await rig.reach(16)
+    if cut_short == "running":
+        rig.player.skip(VELI)
+        assert rig.player.position == 150
+        ready.set_result(None)
+        await settle()
+    else:
+        await rig.reach(6)  # the crossfade
+    assert rig.player.current is b and b.resume_at == 0
+    assert [deck.start for deck in rig.decks] == [0, 150]
+
+
+async def test_song_that_could_not_be_prepared_goes_on_where_it_was(rig):
+    b = song("B")
+    b.resume_at = 150
+    await rig.play(song("A"), b)
+    rig.outcomes = [DeckError("403")]
+    await rig.reach(16)
+    rig.player.skip(VELI)
+    await settle()
+    assert rig.deck.key == "yt:B" and rig.deck.start == 150
+
+
+async def test_second_attempt_starts_there_too(rig):
+    await rig.play(song("A"))
+    await leave_at(rig, 150)
+    rig.outcomes = [DeckError("403")]
+    await come_back(rig)
+    assert len(rig.of_kind("track_retry")) == 1 and rig.deck.start == 150
+
+
+async def test_expired_address_is_renewed_on_the_way_back(rig):
+    a = song("A")
+    await rig.play(a)
+    await leave_at(rig, 150)
+    a.stream = old = stream_of(a.track, expires_at=1.0)
+    await come_back(rig)
+    assert rig.deck.stream is not old and rig.deck.start == 150
+
+
+async def test_autoplay_song_goes_on_with_resume(rig):
+    a = song("A", autoplay=True)
+    await rig.play(a)
+    await leave_at(rig, 150)
+    await come_back(rig)
+    assert rig.player.state is State.IDLE and a.resume_at == 150
+    rig.player.resume()
+    await settle()
+    assert rig.player.current is a and rig.deck.start == 150
+
+
+# --- Snapshots ---
+
+
+def shot(rig):
+    snapshot = rig.player.snapshot()
+    return [item.track.title for item in snapshot.items], snapshot.position, snapshot.active
+
+
+async def test_snapshot_tells_what_would_go_on(rig):
+    assert shot(rig) == ([], 0, False)
+    ready = held()
+    rig.outcomes = [ready]
+    await rig.play(song("A"), song("B"))
+    assert shot(rig) == (["A", "B"], 0, True)
+    ready.set_result(None)
+    await settle()
+    rig.deck.play(150)
+    assert shot(rig) == (["A", "B"], 150, True)
+    rig.output.connected = False
+    assert rig.player.state is State.RECONNECTING and shot(rig) == (["A", "B"], 150, True)
+    rig.output.connected = True
+    rig.player.pause()
+    assert shot(rig) == (["A", "B"], 150, False)
+    await rig.player.detach()
+    assert shot(rig) == (["A", "B"], 150, False)
+
+
+async def test_paused_song_is_not_active_during_an_outage(rig):
+    await rig.play(song("A"))
+    rig.player.pause()
+    rig.output.connected = False
+    assert not rig.player.snapshot().active
+
+
+async def test_restored_queue_waits_until_it_is_attached(rig):
+    a, b = song("A", autoplay=True), song("B")
+    a.resume_at = 150
+    rig.player.restore([a, b])
+    await settle()
+    assert rig.events == [] and rig.player.state is State.IDLE
+    assert shot(rig) == (["A", "B"], 150, False)
+    await come_back(rig)
+    assert rig.player.current is a and rig.deck.start == 150
+
+
+async def test_autoplay_follows_the_last_restored_song_of_a_user(rig):
+    rig.player.set_autoplay(True)
+    rig.player.restore([song("A"), song("B")])
+    rig.resolver.radios["B"] = [Track("yt:C", "C", duration=200)]
+    await come_back(rig)
+    rig.player.skip(VELI)
+    rig.player.skip(VELI)
+    await settle()
+    assert rig.resolver.searches[0][0] == "B" and rig.title == "C"

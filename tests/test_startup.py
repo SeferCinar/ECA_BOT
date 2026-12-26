@@ -29,6 +29,7 @@ from eca_bot.player import ticker as ticker_module
 from eca_bot.player.ticker import Ticker
 from eca_bot.storage.db import BrokenDatabase, Database
 from eca_bot.storage.files import DATABASE, require_writable, set_aside
+from eca_bot.storage.queues import QueueStore
 from eca_bot.storage.schema import MIGRATIONS
 from eca_bot.youtube import client
 
@@ -313,6 +314,42 @@ async def test_settings_survive_a_restart_of_the_program(program, tmp_path):
     assert await again.end() == 0
 
 
+async def test_queue_survives_a_restart_of_the_program(program, tmp_path):
+    program.start()
+    await program.ready()
+    a, b = song("A"), song("B")
+    a.resume_at, b.resume_at = 150, 30
+    held = asyncio.get_running_loop().create_future()
+    program.app.youtube.resolve = lambda *args: asyncio.shield(held)  # so A is never heard
+    player = program.app.commands.player(GUILD)
+    player.restore([a, b])
+    await player.attach(FakeOutput())
+    assert player.current is a
+    assert await program.end() == 0
+    assert program.rows("SELECT active FROM player_state") == [(1,)]
+
+    again = Program(tmp_path)
+    again.start()
+    await again.ready()
+    back = again.app.commands.player(GUILD)
+    assert back.current is None
+    assert [(item.id, item.resume_at) for item in back.queue.items] == [(a.id, 150), (b.id, 30)]
+    assert await again.end() == 0
+
+
+async def test_unreadable_queue_does_not_stop_the_start(program, monkeypatch, caplog):
+    async def fail(self):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(QueueStore, "load", fail)
+    program.start()
+    await program.ready()
+    assert program.app.commands.player(GUILD).queue.items == []
+    assert await program.end() == 0
+    query = "SELECT level, data FROM events WHERE kind = 'queues_unreadable'"
+    assert program.rows(query) == [("error", '{"error": "disk I/O error"}')]
+
+
 async def test_health_is_up_before_the_bot_is(program):
     program.bot = OfflineBot()
     held = asyncio.Event()
@@ -347,6 +384,7 @@ async def test_order_of_closing(program, monkeypatch):
         monkeypatch.setattr(owner, method, spied)
 
     spy(app.cog, "close", "cards")
+    spy(app.keeper, "close", "session")
     spy(app.commands.players[0], "detach", "player")
     spy(app.commands, "close", "commands")
     spy(app.youtube, "close", "youtube")
@@ -364,7 +402,7 @@ async def test_order_of_closing(program, monkeypatch):
     # Closing the bot unloads the cog, which tries to close it once more.
     assert (
         list(dict.fromkeys(order))
-        == "cards player commands youtube recorder database bot web".split()
+        == "cards session player commands youtube recorder database bot web".split()
     )
 
 

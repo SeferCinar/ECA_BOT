@@ -248,10 +248,10 @@ def _play_rows(event: Event) -> tuple[tuple, tuple] | None:
         event.guild_id,
         track_row[0],
         data["requester_id"],
-        _text(data["requester_name"]),
+        storable(data["requester_name"]),
         data["autoplay"],
         data["by_id"] if skipped else None,
-        _text(data["by_name"]) if skipped and data["by_name"] is not None else None,
+        storable(data["by_name"]) if skipped and data["by_name"] is not None else None,
         data["listened"],
         data["reason"],
         event.ts,
@@ -261,18 +261,18 @@ def _play_rows(event: Event) -> tuple[tuple, tuple] | None:
 
 def _track_row(track: Track) -> tuple:
     return (
-        _text(track.key),
-        _text(track.title),
-        _text(track.artist),
+        storable(track.key),
+        storable(track.title),
+        storable(track.artist),
         track.duration,
-        _text(track.url),
-        _text(track.thumbnail),
-        _text(track.source),
+        storable(track.url),
+        storable(track.thumbnail),
+        storable(track.source),
     )
 
 
-def _text(value: str) -> str:
-    # A lone surrogate, as broken titles have them, cannot be stored.
+def storable(value: str) -> str:
+    """A lone surrogate, as broken titles have them, cannot be stored."""
     return value.encode("utf-8", "replace").decode()
 
 
@@ -283,7 +283,7 @@ def _plain(value):
     if isinstance(value, float) and math.isfinite(value):
         return value
     if isinstance(value, str):
-        return _text(redact(value))
+        return storable(redact(value))
     if isinstance(value, dict):
         return {_plain(str(key)): _plain_field(str(key), item) for key, item in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):

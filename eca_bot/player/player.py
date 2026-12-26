@@ -3,6 +3,7 @@ import logging
 import math
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
@@ -27,6 +28,7 @@ MAX_VOLUME = 100  # percent
 MAX_CROSSFADE = 12  # seconds
 
 RESTART_SECONDS = 5  # previous() restarts a song that is further in than this
+OVER_SECONDS = 10  # a song that was left with less than this to go starts over
 
 EARLY_END = 10  # a song that ends more than this before its duration was cut off
 STALL_TIMEOUT = 15
@@ -42,6 +44,15 @@ DECK_SLACK = 15  # a deck that is ready this much too early is not kept
 MIN_CROSSFADE_SONG = 30
 
 _NOT_CONNECTED = "❌ Ses kanalına bağlı değilim!"
+
+
+@dataclass(frozen=True, slots=True)
+class Snapshot:
+    """What is needed to go on after a restart."""
+
+    items: tuple[QueueItem, ...]  # the current song first, if there is one
+    position: float  # where the first of them goes on
+    active: bool  # playing or about to; False also after a pause
 
 
 class Player:
@@ -104,6 +115,20 @@ class Player:
         self.queue.loop = loop
         self.filter = filter
 
+    def restore(self, items: list[QueueItem]) -> None:
+        """Begin with the queue of an earlier run. Only for a new player, like set_up(): it
+        starts with attach() or resume()."""
+        self.queue.add(items)
+        self._follow_users(items)
+
+    def snapshot(self) -> Snapshot:
+        waiting = self.queue.items
+        if self._play is None:
+            return Snapshot(tuple(waiting), waiting[0].resume_at if waiting else 0.0, False)
+        # Not `state`: during an outage that does not tell whether the song is paused.
+        active = self._state is not State.PAUSED
+        return Snapshot((self._play.item, *waiting), self._resume_position, active)
+
     @property
     def state(self) -> State:
         if self._state is not State.IDLE and not self.output.connected:
@@ -126,6 +151,14 @@ class Player:
     def target_position(self) -> float:
         """Where the song will be once a pending seek is done."""
         return self._swap.start if self._swap else self.position
+
+    @property
+    def _resume_position(self) -> float:
+        """Where the current song would go on if it was cut off now."""
+        duration, position = self._play.item.track.duration, self.target_position
+        if duration is None or duration - position < OVER_SECONDS:
+            return 0.0
+        return position
 
     # --- Output ---
 
@@ -157,7 +190,8 @@ class Player:
             await self._connection.close(old)
 
     async def detach(self) -> None:
-        """Let go of the output. The current song goes back to the queue, see put_back()."""
+        """Let go of the output. The current song goes back to the queue, see put_back(), and
+        later goes on where it was."""
         output = self._drop_output()
         if output is not None:
             await self._connection.close(output)
@@ -178,6 +212,7 @@ class Player:
         self._watch.reset()
         self._autoplay.cancel()
         if self._play is not None:
+            self._play.item.resume_at = self._resume_position
             self.queue.put_back([self._play.item])
         self._switch(None, "stopped")
         return output
@@ -206,8 +241,7 @@ class Player:
         users = [item for item in items if not item.autoplay]
         if users:
             self._drop_autoplay_items()
-            for item in users:
-                self._autoplay.follow(item)
+            self._follow_users(users)
         self.queue.add(items)
         self._discard_stale_next()
         self._announce.added(items)
@@ -269,6 +303,7 @@ class Player:
             raise UserError("❌ Önceki şarkı yok!")
         if self._play is None:
             self._failures.reset()
+        item.resume_at = 0.0  # with the queue loop it can have been cut off since
         self._switch(item, "back")
         return item
 
@@ -478,6 +513,8 @@ class Player:
                 self._failures.reset()
 
         play = self._play = Play(item) if item is not None else None
+        if play is not None:
+            play.position, item.resume_at = item.resume_at, 0.0
         if item is None:
             self._state = State.IDLE
             self._connection.stop()
@@ -493,7 +530,7 @@ class Player:
                 if load is not None:
                     self._loads.current = load
                 else:
-                    self._loads.start(item, 0.0)
+                    self._loads.start(item, play.position)
 
         if ended is not None:
             if error is not None:
@@ -552,7 +589,7 @@ class Player:
 
         load = self._loads.next
         if load is None:
-            load = self._loads.next = Load(item, wants_deck=False)
+            load = self._loads.next = Load(item, item.resume_at, wants_deck=False)
             if not usable(item.stream):
                 self._loads.begin(load)
         if load.failed:
@@ -598,6 +635,11 @@ class Player:
 
     def _take_autoplay(self) -> QueueItem | None:
         return self._autoplay.take({item.track.key for item in self.queue.items})
+
+    def _follow_users(self, items: list[QueueItem]) -> None:
+        for item in items:
+            if not item.autoplay:
+                self._autoplay.follow(item)
 
     def _drop_autoplay_items(self) -> None:
         self.queue.items = [item for item in self.queue.items if not item.autoplay]

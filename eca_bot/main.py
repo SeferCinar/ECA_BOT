@@ -17,7 +17,9 @@ from eca_bot.config import Config
 from eca_bot.core.commands import Commands
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
+from eca_bot.core.keeper import Keeper
 from eca_bot.core.settings import Settings
+from eca_bot.discord_ui.channels import bot_channel
 from eca_bot.discord_ui.cog import MusicCog
 from eca_bot.discord_ui.replies import DISCORD_ERRORS
 from eca_bot.discord_ui.settings_cog import SettingsCog
@@ -26,6 +28,7 @@ from eca_bot.player.player import Player
 from eca_bot.player.ticker import Ticker
 from eca_bot.storage.db import BrokenDatabase, CopyFailed, Database, NewerDatabase
 from eca_bot.storage.files import DATABASE, require_writable, set_aside
+from eca_bot.storage.queues import QueueStore
 from eca_bot.storage.recorder import Recorder
 from eca_bot.storage.settings import SettingsStore
 from eca_bot.web.health import serve_health
@@ -37,12 +40,13 @@ SHUTDOWN_SECONDS = 8.0  # Docker kills the bot some seconds later
 # Of the steps of the shutdown, in their order.
 LIMITS = {
     "cards": 1.5,
+    "session": 0.4,
     "players": 1.5,
     "commands": 0.3,
-    "youtube": 1.2,
+    "youtube": 1.0,
     "recorder": 1.0,
     "database": 0.3,
-    "bot": 1.2,
+    "bot": 1.0,
     "web": 0.4,
 }
 
@@ -67,6 +71,7 @@ class App:
         self.recorder: Recorder | None = None
         self.youtube: YouTube | None = None
         self.commands: Commands | None = None
+        self.keeper: Keeper | None = None
         self.bot: ext.InteractionBot | None = None
         self.cog: MusicCog | None = None
         self.web: web.AppRunner | None = None
@@ -124,6 +129,11 @@ class App:
             lambda guild_id: Player(guild_id, self.youtube, self.bus),
             settings,
         )
+        self.keeper = Keeper(
+            self.commands, QueueStore(self.database), self._voice_channel_of, self.bus
+        )
+        await self.keeper.restore()
+        self.keeper.start()
         ticker = Ticker(lambda: self.commands.players, self.bus)
         self._ticking = asyncio.create_task(ticker.run())
 
@@ -167,6 +177,11 @@ class App:
 
     # --- Gateway ---
 
+    def _voice_channel_of(self, guild_id: int) -> int | None:
+        guild = self.bot.get_guild(guild_id) if self.bot is not None else None
+        channel = bot_channel(guild) if guild is not None else None
+        return channel.id if channel is not None else None
+
     async def _on_ready(self) -> None:
         self.ready = True
         logger.info("✅ Discord'a bağlanıldı: %s, %d sunucu", self.bot.user, len(self.bot.guilds))
@@ -190,6 +205,8 @@ class App:
             self._ticking.cancel()
         for name, part, close in (
             ("cards", self.cog, lambda: self.cog.close()),
+            # What the players do from now on is no longer kept.
+            ("session", self.keeper, lambda: self.keeper.close()),
             ("players", self.commands, self._detach_players),
             ("commands", self.commands, lambda: self.commands.close()),
             ("youtube", self.youtube, lambda: self.youtube.close()),
