@@ -10,7 +10,7 @@ Geçici bir `python:3.14-slim` kapsayıcısında `tools/netcheck.py` ile yapıl�
 
 | Deneme | Tarih | `discord-api` / Discord `tls` | Not |
 |---|---|---|---|
-| Discord WARP'sız | | | |
+| Discord WARP'sız | 2026-12-26 | Bağlandı | `netcheck` çalıştırılmadı; v2 sunucuda WARP olmadan, DNS 1.1.1.1 ile Discord'a bağlandı. Ses denenmedi |
 
 YouTube denemesi iki videoda, varsayılan istemciyle ve `visionos` ile yapılır. Her hücreye
 `yt-extract` / `yt-audio` sonucu yazılır (ör. `OK / 403`).
@@ -29,7 +29,7 @@ YouTube denemesi iki videoda, varsayılan istemciyle ve `visionos` ile yapılır
 | RAM (çalarken) | | |
 | CPU (boşta) | | |
 | CPU (çalarken) | | |
-| Son deploy süresi | | |
+| Son deploy süresi | 2 dk 5 sn | Son 9 başarılı dağıtım: 1:48–2:28, biri 5:55 (Coolify, 2026-12-26) |
 | `yt-dlp` sürümü | | |
 | `yt-dlp-ejs` sürümü | | |
 | Node sürümü | | |
@@ -67,3 +67,10 @@ Bot çalarken kanaldan atılır:
 | Karar | Değer | Gerekçe |
 |---|---|---|
 | Kütüphane (disnake / discord.py) | | |
+
+## v2 ölçümü (Coolify)
+
+| Ölçüm | Değer | Not |
+|---|---|---|
+| İlk deploy | 47 sn | İmaj ilk kez indirildi (179 MB) |
+| Açılıştan Discord bağlantısına | yaklaşık 9 sn | Kapsayıcı 12:14:54'te başladı, bağlantı 12:15:03 |
