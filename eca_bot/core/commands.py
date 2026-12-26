@@ -205,6 +205,12 @@ class Commands:
             return await ACTIONS[action](self.player(guild_id), call, **args)
 
     @contextmanager
+    def recorded(self, action: str, guild_id: int, actor: Actor) -> Iterator[None]:
+        """Wrap a command that is carried out elsewhere: event and errors as for all others."""
+        with self._recorded(_Call(action, guild_id, actor)):
+            yield
+
+    @contextmanager
     def _recorded(self, call: _Call) -> Iterator[_Call]:
         """Send the event of `call` when it is over, and turn what went wrong into a UserError."""
         started = time.monotonic()

@@ -55,12 +55,17 @@ class FakeGuild:
         self.members = {}
         self.voice_client = None
         self.moves = []  # channels the bot asked Discord for; None is leaving
+        self.offline = None  # an exception, or "silent": disnake can drop what it should send
         self.me = FakeMember(self, 99, "ECA", bot=True)
 
     def get_member(self, id):
         return self.members.get(id)
 
     async def change_voice_state(self, *, channel):
+        if isinstance(self.offline, Exception):
+            raise self.offline
+        if self.offline:
+            return
         self.moves.append(channel)
         self.me.enter(channel)
 
@@ -139,8 +144,10 @@ class FakeVoiceClient:
 
     async def disconnect(self, *, force=False):
         self.up = False
-        await self.guild.change_voice_state(channel=None)
-        self.cleanup()
+        try:
+            await self.guild.change_voice_state(channel=None)
+        finally:
+            self.cleanup()
 
     def cleanup(self):
         if self.guild.voice_client is self:

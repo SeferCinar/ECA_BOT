@@ -7,7 +7,7 @@ from disnake.ext import commands as ext
 
 from eca_bot.core.commands import Added
 from eca_bot.core.events import Event
-from eca_bot.discord_ui.text import format_time, safe, title_of
+from eca_bot.discord_ui.text import format_time, plain_title, safe, title_of
 from eca_bot.model import QueueItem, Track
 from eca_bot.player.player import Player
 
@@ -39,7 +39,7 @@ def search_embed(tracks: list[Track]) -> disnake.Embed:
         color=disnake.Color.blue(),
     )
     for number, track in enumerate(tracks[:RESULTS], 1):
-        name = f"{number}. {safe(track.title, 200) or 'Adsız şarkı'}"
+        name = f"{number}. {plain_title(track, 200)}"
         artist = safe(track.artist, 100)
         value = f"{artist} · ⏱️ {_length(track)}" if artist else f"⏱️ {_length(track)}"
         embed.add_field(name, value, inline=False)
@@ -69,10 +69,7 @@ def queue_embed(player: Player, page: int = 0) -> disnake.Embed:
 
 
 def _line(item: QueueItem) -> str:
-    # An address that is too long for a line is cut like any other title.
-    title = title_of(item.track, 100)
-    if len(title) > 200:
-        title = safe(item.track.title, 100)
+    title = title_of(item.track, 100, address_limit=200)
     return f"{title} · {_length(item.track)} · {safe(item.requester.name, 40)}"
 
 

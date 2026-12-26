@@ -16,11 +16,14 @@ logger = logging.getLogger(__name__)
 
 CONNECT_TIMEOUT = 20.0
 MOVE_TIMEOUT = 5.0
+LEAVE_TIMEOUT = 5.0
+SPEAK_TIMEOUT = 10.0
 POLL_SECONDS = 0.1
 
 _JOIN_FIRST = "❌ Önce bir ses kanalına katılmanız gerekiyor!"
 _NOT_CONNECTED = "❌ Hiçbir ses kanalında değilim! Önce `/join` ya da `/play` yaz."
 _CONNECT_FAILED = "🔌 Ses kanalına bağlanamadım, birazdan tekrar dene."
+_LEAVE_FAILED = "🔌 Ses kanalından ayrılamadım, birazdan tekrar dene."
 _STAGE_SILENT = "❌ Bu sahne kanalında konuşmacı olamıyorum, başka bir ses kanalı seç!"
 
 # One join, move or leave at a time in each guild.
@@ -38,9 +41,11 @@ def bot_channel(guild: disnake.Guild):
     return guild.voice_client.channel if guild.voice_client is not None else None
 
 
-def require_same_channel(inter: disnake.Interaction) -> None:
+def require_same_channel(inter: disnake.Interaction, *, also_without_bot: bool = False) -> None:
     here = bot_channel(inter.guild)
     if here is None:
+        if also_without_bot:
+            return
         raise UserError(_NOT_CONNECTED)
     if _channel_of(inter.author) != here:
         raise UserError(f"❌ Bunun için **{channel_name(here)}** kanalında olmalısın!")
@@ -59,13 +64,14 @@ async def ensure_voice(inter: disnake.Interaction, commands: Commands) -> None:
 
 
 async def leave_voice(inter: disnake.Interaction, commands: Commands) -> None:
-    """Leave the voice channel. The queue is kept."""
+    """Leave the voice channel, or raise a UserError. The queue is kept."""
     player = commands.player(inter.guild_id)
     async with _lock_of(player):
         channel = bot_channel(inter.guild)
         await player.detach()
         if (left := inter.guild.voice_client) is not None and channel is not None:
             await release(left, channel)
+        await _leave_for_sure(inter.guild)
 
 
 def _lock_of(player: Player) -> asyncio.Lock:
@@ -97,6 +103,23 @@ async def _has_live_output(player: Player, guild: disnake.Guild) -> bool:
     return False
 
 
+async def _leave_for_sure(guild: disnake.Guild) -> None:
+    """Discord can still show the bot in a channel after its client is gone.
+
+    Only its answer tells that the request arrived: without a gateway disnake may drop it.
+    """
+    if guild.voice_client is not None or not _me_in_voice(guild):
+        return
+    try:
+        async with asyncio.timeout(LEAVE_TIMEOUT):
+            await guild.change_voice_state(channel=None)
+            while _me_in_voice(guild):
+                await asyncio.sleep(POLL_SECONDS)
+    except Exception as error:
+        logger.warning("could not leave a voice channel: %r", error)
+        raise UserError(_LEAVE_FAILED) from error
+
+
 # --- Joining and moving ---
 
 
@@ -105,6 +128,7 @@ async def _connect(channel, player: Player) -> None:
     guild = channel.guild
     if guild.voice_client is not None:
         await release(guild.voice_client, channel)
+    await _leave_for_sure(guild)
     connected = False
     try:
         async with asyncio.timeout(CONNECT_TIMEOUT):
@@ -134,9 +158,9 @@ async def _move(channel) -> None:
     if _has_listeners(here):
         raise UserError(f"❌ Şu anda **{channel_name(here)}** kanalında çalıyorum, oraya gel!")
     _require_access(channel)
-    await guild.voice_client.move_to(channel)
     try:
         async with asyncio.timeout(MOVE_TIMEOUT):
+            await guild.voice_client.move_to(channel)
             while _channel_of(guild.me) != channel:
                 await asyncio.sleep(POLL_SECONDS)
     except TimeoutError as error:
@@ -176,6 +200,7 @@ async def _become_speaker(channel) -> None:
     if not _is_stage(channel) or me.voice is None or not me.voice.suppress:
         return
     try:
-        await me.edit(suppress=False)
-    except disnake.HTTPException as error:
+        async with asyncio.timeout(SPEAK_TIMEOUT):
+            await me.edit(suppress=False)
+    except (disnake.HTTPException, TimeoutError) as error:
         raise UserError(_STAGE_SILENT) from error

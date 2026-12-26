@@ -66,6 +66,7 @@ class DiscordRig(Rig):
         return inter
 
     async def close(self):
+        await self.cog.close()
         self.cog.cog_unload()
         await self.commands.close()
         await self.player.detach()

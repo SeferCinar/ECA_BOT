@@ -9,7 +9,7 @@ from eca_bot.core.commands import Commands
 from eca_bot.core.errors import UserError
 from eca_bot.discord_ui.channels import require_same_channel
 from eca_bot.discord_ui.replies import NOTHING_PLAYING, actor_of, report_error
-from eca_bot.discord_ui.text import format_time, safe, title_of
+from eca_bot.discord_ui.text import format_time, plain_title, public_address, safe, title_of
 from eca_bot.player.audio import FILTERS
 from eca_bot.player.interfaces import State
 from eca_bot.player.player import Player
@@ -44,6 +44,11 @@ def build_embed(player: Player, failure: str | None = None) -> disnake.Embed:
     return embed
 
 
+def stopped_embed() -> disnake.Embed:
+    """The last state of a card when the bot goes away."""
+    return disnake.Embed(description="⏹️ Çalma durdu.", color=disnake.Color.dark_grey())
+
+
 def _idle_embed(player: Player) -> disnake.Embed:
     waiting = len(player.queue.items)
     if waiting:
@@ -58,8 +63,8 @@ def _song_embed(player: Player) -> disnake.Embed:
     track, waiting = item.track, player.queue.items
     status, color = _STATUS[state]
     embed = disnake.Embed(
-        title=safe(track.title, 256) or "Adsız şarkı",
-        url=_address(track.url),
+        title=plain_title(track, 256),
+        url=_link(track.url),
         description=(
             "Şarkı birazdan başlıyor…"
             if state is State.PREPARING
@@ -88,6 +93,11 @@ def _song_embed(player: Player) -> disnake.Embed:
         footer.append("📻 Autoplay")
     embed.set_footer(text=" · ".join(footer))
     return embed
+
+
+def _link(url: str) -> str | None:
+    shown, clickable = public_address(url)
+    return _address(shown) if clickable else None
 
 
 def _address(url: str) -> str | None:

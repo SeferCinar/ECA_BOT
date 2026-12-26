@@ -41,6 +41,8 @@ from eca_bot.storage.recorder import Recorder
 SEARCH_SECONDS = 60.0
 LOG_LINES = 15
 
+# What is left to manage while the bot is in no channel. None of these starts playback.
+_WITHOUT_BOT = frozenset("stop filter volume loop crossfade autoplay shuffle remove clear".split())
 _LOOP_REPLIES = {
     "off": "➡️ Döngü kapalı.",
     "song": "🔂 Döngü: çalan şarkı tekrar edecek.",
@@ -58,6 +60,7 @@ class MusicCog(
         self._cards = CardManager(commands)
         self._card_view: CardView | None = None
         self._notices = Notices(commands)
+        self._closing: asyncio.Task | None = None
 
     async def cog_load(self) -> None:
         self._card_view = CardView(self._commands)
@@ -65,9 +68,13 @@ class MusicCog(
         self._cards.start()
         self._notices.start()
 
-    def cog_unload(self) -> None:
-        self._cards.stop()
+    async def close(self) -> None:
+        """Finish the cards. To be awaited before the bot closes; disnake only unloads cogs."""
         self._notices.stop()
+        await self._cards.stop()
+
+    def cog_unload(self) -> None:
+        self._closing = asyncio.create_task(self.close())  # nothing is left if it was awaited
         if self._card_view is not None:
             self._card_view.stop()
 
@@ -88,7 +95,7 @@ class MusicCog(
         self._cards.use(inter.guild_id, inter.channel)
 
     async def _do(self, inter: disnake.Interaction, action: str, **args):
-        require_same_channel(inter)
+        require_same_channel(inter, also_without_bot=action in _WITHOUT_BOT)
         return await self._commands.do(inter.guild_id, action, actor_of(inter), **args)
 
     # --- Voice channel ---
@@ -96,11 +103,12 @@ class MusicCog(
     @ext.slash_command(description="Botu ses kanalına çağır")
     async def join(self, inter: disnake.ApplicationCommandInteraction):
         await inter.response.defer()
-        before = bot_channel(inter.guild)
-        await self._ensure_voice(inter)
-        here = bot_channel(inter.guild)
-        if here is None:
-            raise UserError("🔌 Ses kanalından hemen çıkarıldım, tekrar dene.")
+        with self._commands.recorded("join", inter.guild_id, actor_of(inter)):
+            before = bot_channel(inter.guild)
+            await self._ensure_voice(inter)
+            here = bot_channel(inter.guild)
+            if here is None:
+                raise UserError("🔌 Ses kanalından hemen çıkarıldım, tekrar dene.")
         name = channel_name(here)
         if before is None:
             await answer(inter, f"✅ **{name}** kanalına katıldım!")
@@ -111,11 +119,12 @@ class MusicCog(
 
     @ext.slash_command(description="Botu ses kanalından çıkar (kuyruk korunur)")
     async def leave(self, inter: disnake.ApplicationCommandInteraction):
-        if bot_channel(inter.guild) is None:
-            raise UserError("❌ Zaten hiçbir ses kanalında değilim!")
-        require_same_channel(inter)
         await inter.response.defer()
-        await leave_voice(inter, self._commands)
+        with self._commands.recorded("leave", inter.guild_id, actor_of(inter)):
+            if bot_channel(inter.guild) is None:
+                raise UserError("❌ Zaten hiçbir ses kanalında değilim!")
+            require_same_channel(inter)
+            await leave_voice(inter, self._commands)
         await answer(inter, "👋 Ses kanalından ayrıldım!")
 
     # --- Adding songs ---
@@ -166,6 +175,7 @@ class MusicCog(
     async def previous(self, inter: disnake.ApplicationCommandInteraction):
         before = self._commands.player(inter.guild_id).current
         item = await self._do(inter, "previous")
+        self._cards.use(inter.guild_id, inter.channel)
         if item is before:
             await answer(inter, "⏮️ Şarkı başa sarıldı!")
         else:

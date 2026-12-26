@@ -2,14 +2,14 @@ import asyncio
 
 import disnake
 import pytest
-from discord_fakes import ALL, forbidden, not_found
+from discord_fakes import ALL, FakeTextChannel, forbidden, not_found
 from discord_rig import GUILD, DiscordRig, until
 from disnake.ext import commands as ext
 from fakes import settle, song
 
 from eca_bot.core.commands import Commands
 from eca_bot.core.events import Event, EventBus
-from eca_bot.discord_ui import channels, cog, pickers
+from eca_bot.discord_ui import card_manager, channels, cog, pickers
 from eca_bot.discord_ui.cog import MusicCog
 from eca_bot.discord_ui.pages import queue_embed
 from eca_bot.discord_ui.pickers import QueueView
@@ -250,6 +250,89 @@ async def test_leave_keeps_the_queue(playing):
     assert "Zaten" in (await rig.run("leave")).text
 
 
+OFFLINE = [ConnectionResetError("gateway is down"), "silent"]
+
+
+@pytest.mark.parametrize("offline", OFFLINE)
+async def test_leave_tells_when_it_did_not_leave(playing, monkeypatch, offline):
+    """disnake forgets its client in any case; Discord may still show the bot in the channel."""
+    rig = playing
+    monkeypatch.setattr(channels, "LEAVE_TIMEOUT", 0.02)
+    rig.guild.offline = offline
+    for _ in range(2):
+        inter = await rig.run("leave")
+        assert is_private(inter) and "ayrılamadım" in inter.text
+        assert rig.guild.voice_client is None and rig.guild.me.voice is not None
+    rig.guild.offline = None
+    assert "👋" in (await rig.run("leave")).text
+    assert rig.guild.me.voice is None and rig.queued == ["A", "B", "C"]
+
+
+@pytest.mark.parametrize("offline", OFFLINE)
+async def test_join_clears_a_leftover_first(rig, monkeypatch, offline):
+    monkeypatch.setattr(channels, "LEAVE_TIMEOUT", 0.02)
+    rig.guild.me.enter(rig.other_voice)
+    rig.guild.offline = offline
+    assert is_private(await rig.run("join"))
+    assert rig.voice.connects == 0
+    rig.guild.offline = None
+    assert "Genel" in (await rig.run("join")).text
+    assert rig.guild.moves == [None] and rig.voice.connects == 1
+
+
+async def test_hanging_requests_do_not_hold_the_lock(rig, monkeypatch):
+    async def hang(*_, **__):
+        await asyncio.get_running_loop().create_future()
+
+    monkeypatch.setattr(channels, "SPEAK_TIMEOUT", 0.02)
+    monkeypatch.setattr(channels, "MOVE_TIMEOUT", 0.02)
+    stage_rights = disnake.Permissions(ALL.value, mute_members=True)
+    rig.voice.type, rig.voice.permissions = disnake.ChannelType.stage_voice, stage_rights
+    edit, rig.guild.me.edit = rig.guild.me.edit, hang
+    async with asyncio.timeout(2):
+        inter = await rig.run("join")
+        assert is_private(inter) and "sahne" in inter.text
+        assert rig.guild.voice_client is None
+
+        rig.guild.me.edit = edit
+        await rig.run("join")
+        rig.guild.voice_client.move_to = hang
+        rig.ali.enter(rig.other_voice)
+        inter = await rig.run("join")
+        assert is_private(inter) and "geçemedim" in inter.text
+
+
+@pytest.mark.parametrize("name", ["join", "leave"])
+async def test_voice_commands_send_one_event(rig, name):
+    await rig.run("join")
+    rig.events.clear()
+    await rig.run(name)
+    (event,) = rig.of_kind("command")
+    data = event.data
+    assert (data["action"], data["via"], data["user_id"]) == (name, "discord", 1)
+    assert event.guild_id == GUILD and "error" not in data
+
+    rig.ali.enter(None)
+    rig.events.clear()
+    inter = await rig.run(name)
+    assert is_private(inter)
+    (event,) = rig.of_kind("command")
+    assert event.data["action"] == name and event.data["error"] == inter.text
+
+
+async def test_previous_from_idle_brings_the_card(rig, monkeypatch):
+    monkeypatch.setattr(card_manager, "MIN_INTERVAL", 0.01)
+    await rig.run("join")
+    rig.player.add([song("A")])
+    await settle()
+    await rig.run("skip")
+    assert rig.player.current is None
+    new = FakeTextChannel(81)
+    await rig.run("previous", channel=new)
+    await until(lambda: new.messages)
+    assert new.messages[0].shown["embed"].title == "A"
+
+
 CHANGES = {
     "skip": {},
     "previous": {},
@@ -276,6 +359,41 @@ async def test_changes_need_the_same_voice_channel(playing, name):
     inter = await rig.run(name, rig.veli, **CHANGES[name])
     assert is_private(inter) and "Genel" in inter.text
     assert rig.events == []
+
+
+NEED_THE_BOT = ("skip", "previous", "pause", "resume", "seek")
+
+
+@pytest.mark.parametrize("name", CHANGES)
+async def test_kept_queue_can_be_changed_by_everybody(playing, name):
+    rig = playing
+    await rig.run("leave")
+    decks = len(rig.decks)
+    inter = await rig.run(name, rig.veli, **CHANGES[name])
+    if name in NEED_THE_BOT:
+        assert is_private(inter) and "Hiçbir ses kanalında" in inter.text
+    else:
+        assert not inter.last.get("ephemeral"), inter.text
+    assert rig.player.current is None and len(rig.decks) == decks
+    assert rig.guild.voice_client is None
+
+
+async def test_reply_hides_the_query_of_a_link(playing):
+    link = "https://example.com/a.mp3?token=geheim"
+    for name, args in (("play", {"query": link}), ("queue", {}), ("remove", {"position": 3})):
+        inter = await playing.run(name, **args)
+        shown = str(inter.last["embed"].to_dict()) if name == "queue" else inter.text
+        assert "example.com/a.mp3" in shown and "geheim" not in shown
+        assert "https://example.com" not in shown
+
+
+async def test_unload_finishes_the_cards(playing):
+    rig = playing
+    await until(lambda: rig.text.messages)
+    await settle()
+    rig.cog.cog_unload()  # disnake cannot wait for it
+    await settle()
+    assert rig.text.messages[0].shown["components"] == []
 
 
 async def test_information_is_for_everybody(playing):

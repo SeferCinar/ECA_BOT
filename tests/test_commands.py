@@ -702,3 +702,28 @@ async def test_learn_only_for_items_that_matter(playing):
     gone = song("Gone")
     player.learn(gone, stream)
     assert gone.stream is None
+
+
+# --- Carried out elsewhere ---
+
+
+async def test_recorded_command(rig, caplog):
+    with rig.commands.recorded("join", GUILD, ALI):
+        assert rig.of_kind("command") == []
+    event = last_command(rig)
+    assert (event.data["action"], event.data["via"], event.data["user_name"]) == (
+        "join",
+        "discord",
+        "Ali",
+    )
+    assert event.guild_id == GUILD and "error" not in event.data
+
+    rig.events.clear()
+    with pytest.raises(UserError, match="olmadı"), rig.commands.recorded("join", GUILD, ALI):
+        raise UserError("olmadı")
+    assert last_command(rig).data["error"] == "olmadı"
+
+    rig.events.clear()
+    with pytest.raises(UserError), rig.commands.recorded("join", GUILD, ALI):
+        raise RuntimeError("boom")
+    assert last_command(rig).level == "error" and "boom" in caplog.text

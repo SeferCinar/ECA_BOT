@@ -33,7 +33,7 @@ async def carded(rig, monkeypatch):
     await until(lambda: rig.text.messages)
     await quiet(rig)
     yield rig
-    rig.manager.stop()
+    await rig.manager.stop()
 
 
 async def quiet(rig):
@@ -331,11 +331,161 @@ async def test_card_mentions_nobody(carded):
         assert state["allowed_mentions"].to_dict() == {"parse": []}
 
 
-async def test_stopped_manager_is_silent(carded):
+@pytest.mark.parametrize("paused", [False, True])
+async def test_outage_that_only_the_card_saw(carded, monkeypatch, paused):
+    """It began and ended between two ticks of the player, so no event tells that it is over."""
     rig = carded
-    rig.manager.stop()
+    monkeypatch.setattr(card_manager, "RECHECK_INTERVAL", INTERVAL)
+    rig.output.connected = False
+    if paused:
+        rig.player.pause()
+    else:
+        rig.player.set_volume(5)
+    await quiet(rig)
+    assert "Yeniden bağlanıyor" in shown(rig).author.name
+    rig.text.requests.clear()
+    await asyncio.sleep(5 * INTERVAL)
+    assert rig.text.requests == []
+
+    rig.output.connected = True
+    await asyncio.sleep(5 * INTERVAL)
+    assert ("Duraklatıldı" if paused else "Şimdi çalıyor") in shown(rig).author.name
+    assert rig.text.requests == ["edit"]
+
+
+async def test_failing_card_is_not_retried_at_full_speed(carded, monkeypatch):
+    rig = carded
+    monkeypatch.setattr(card_manager, "RECHECK_INTERVAL", INTERVAL)
+    rig.output.connected = False
+    rig.player.set_volume(5)
+    await quiet(rig)
+    rig.text.errors["edit"] = forbidden()
+    rig.text.requests.clear()
+    rig.output.connected = True
+    await asyncio.sleep(8 * INTERVAL)
+    assert rig.text.requests == ["edit"]
+
+
+async def test_card_that_cannot_be_deleted_loses_its_buttons(carded):
+    rig, new = carded, FakeTextChannel(81)
+    (old,) = rig.text.messages
+    rig.text.errors["delete"] = forbidden()
+    rig.manager.use(GUILD, new)
+    await quiet(rig)
+    assert old.shown["components"] == [] and len(new.messages) == 1
+    assert rig.text.requests[-2:] == ["delete", "edit"]
+
+    newer = FakeTextChannel(82)
+    new.errors = {"delete": forbidden(), "edit": forbidden()}
+    rig.manager.use(GUILD, newer)
+    await quiet(rig)
+    assert new.requests.count("edit") == 1 and len(newer.messages) == 1
+
+
+# --- Addresses ---
+
+SECRET = "https://cdn.example.com/a_b/song.mp3?token=geheim#t=5"
+
+
+async def test_card_hides_the_query_of_a_link(rig):
+    link = QueueItem(Track(f"url:{SECRET}", SECRET, url=SECRET, duration=200), Requester(1, "Ali"))
+    await rig.play(link, link)
+    embed = build_embed(rig.player)
+    assert embed.title == r"cdn.example.com/a\_b/song.mp3" and embed.url is None
+    assert fields(embed)["Sıradaki"] == r"cdn.example.com/a\_b/song.mp3"
+    assert "geheim" not in str(embed.to_dict())
+    assert link.track.url == SECRET
+
+    link.track = Track(f"url:{SECRET}", "Başlık", url=SECRET, duration=200)
+    assert build_embed(rig.player).url is None
+    link.track = Track("url:x", "Başlık", url="https://example.com/a#t=5", duration=200)
+    assert build_embed(rig.player).url == "https://example.com/a"
+    youtube = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    link.track = Track("yt:x", "Başlık", url=youtube, duration=200)
+    assert build_embed(rig.player).url == youtube
+
+
+@pytest.mark.parametrize(
+    ("address", "text"),
+    [
+        (SECRET, r"cdn.example.com/a\_b/song.mp3"),
+        ("HTTPS://example.com/a?token=geheim", "example.com/a"),
+        ("https://example.com/a?q=<geheim>", "example.com/a"),
+        ("https://ali:geheim@example.com/a", "example.com/a"),
+        ("https://example.com/" + "a" * 90 + "?geheim", "example.com/" + "a" * 87 + "…"),
+        ("http://[geheim?x", r"\[geheim"),
+        ("https://example.com/a#geheim", "<https://example.com/a>"),
+        ("https://example.com/a", "<https://example.com/a>"),
+        ("https://youtu.be/x?t=5", "<https://youtu.be/x?t=5>"),
+        ("https://music.youtube.com/watch?v=x", "<https://music.youtube.com/watch?v=x>"),
+    ],
+)
+def test_address_as_a_title(address, text):
+    assert title_of(Track("url:x", address, url=address), 100) == text
+
+
+# --- Stopping ---
+
+
+async def test_stopping_finishes_the_cards(carded):
+    rig = carded
+    (message,) = rig.text.messages
+    await rig.manager.stop()
+    assert "durdu" in message.shown["embed"].description
+    assert message.shown["components"] == []
     rig.text.requests.clear()
     rig.player.set_volume(5)
     rig.manager.use(GUILD, rig.text)
+    await rig.manager.stop()
     await quiet(rig)
+    assert rig.text.requests == []
+
+
+async def test_stopping_waits_for_a_card_that_is_being_sent(carded):
+    """Cancelled in the middle it would be left in the channel, with buttons."""
+    rig, new = carded, FakeTextChannel(81)
+    held = asyncio.get_running_loop().create_future()
+    send = new.send
+
+    async def slow_send(**payload):
+        message = await send(**payload)
+        await held
+        return message
+
+    new.send = slow_send
+    rig.manager.use(GUILD, new)
+    await until(lambda: new.messages)
+    stopping = asyncio.create_task(rig.manager.stop())
+    await settle()
+    held.set_result(None)
+    await stopping
+    assert new.messages[0].shown["components"] == []
+
+
+async def test_stopping_does_not_wait_for_ever_or_fail(carded, monkeypatch):
+    rig = carded
+    rig.text.errors["edit"] = forbidden()
+    await rig.manager.stop()
+
+    rig.text.errors.clear()
+    monkeypatch.setattr(card_manager, "STOP_TIMEOUT", 0.03)
+    rig.manager.start()
+    rig.manager.use(GUILD, rig.text)
+    await quiet(rig)
+    message = rig.text.messages[-1]
+
+    async def hang(**_):
+        await asyncio.get_running_loop().create_future()
+
+    message.edit = hang
+    async with asyncio.timeout(1):
+        await rig.manager.stop()
+
+
+async def test_finished_card_is_left_alone(carded):
+    rig = carded
+    rig.player.stop()
+    await quiet(rig)
+    rig.text.requests.clear()
+    await rig.manager.stop()
     assert rig.text.requests == []

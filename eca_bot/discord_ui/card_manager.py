@@ -7,7 +7,7 @@ import disnake
 
 from eca_bot.core.commands import Commands
 from eca_bot.core.events import Event
-from eca_bot.discord_ui.card import build_embed, card_buttons
+from eca_bot.discord_ui.card import build_embed, card_buttons, stopped_embed
 from eca_bot.discord_ui.replies import DISCORD_ERRORS, NO_MENTIONS
 from eca_bot.discord_ui.text import title_of
 from eca_bot.model import QueueItem
@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 
 MIN_INTERVAL = 1.0  # between two updates of a card
 REFRESH_INTERVAL = 15.0  # moves the progress bar
+RECHECK_INTERVAL = 2.0  # during an outage
+STOP_TIMEOUT = 3.0
 IN_SIGHT = 5  # a card this many messages up is still seen
 
 
@@ -36,11 +38,19 @@ class CardManager:
             self._subscribed = True
             self._commands.bus.subscribe(self._on_event)
 
-    def stop(self) -> None:
+    async def stop(self) -> None:
+        """Take the buttons off all cards. This never raises and takes STOP_TIMEOUT at most."""
         self._running = False
-        for card in self._cards.values():
-            card.stop()
+        cards = list(self._cards.values())
         self._cards.clear()
+        try:
+            async with asyncio.timeout(STOP_TIMEOUT):
+                await asyncio.gather(*(card.finish() for card in cards), return_exceptions=True)
+        except TimeoutError:
+            logger.warning("the cards could not be finished within %g s", STOP_TIMEOUT)
+        finally:
+            for card in cards:
+                card.cancel()
 
     def use(self, guild_id: int, channel: disnake.abc.Messageable) -> None:
         """Show the card in `channel` from now on."""
@@ -74,18 +84,31 @@ class _Card:
         self._player = player
         self._message: disnake.Message | None = None
         self._shown: QueueItem | None = None  # None: the message says that playback is over
+        self._state: State | None = None  # of the player, at the last attempt to show it
         self._changed = asyncio.Event()
+        self._updating = asyncio.Lock()
         self._task: asyncio.Task | None = None
+        self._finished = False
         self._failing = False
 
     def refresh(self) -> None:
         self._changed.set()
-        if self._task is not None and not self._task.done():
+        if self._finished or (self._task is not None and not self._task.done()):
             return
         if self._player.current is not None or self._shown is not None:
             self._task = asyncio.create_task(self._keep_up())
 
-    def stop(self) -> None:
+    async def finish(self) -> None:
+        """Show for good that playback is over. A message being sent just now is waited for."""
+        self._finished = True
+        async with self._updating:
+            self.cancel()
+            if self._message is not None and self._shown is not None:
+                await self._message.edit(
+                    embed=stopped_embed(), components=[], allowed_mentions=NO_MENTIONS
+                )
+
+    def cancel(self) -> None:
         if self._task is not None:
             self._task.cancel()
 
@@ -93,19 +116,38 @@ class _Card:
         while True:
             self._changed.clear()
             try:
-                await self._update()
+                async with self._updating:
+                    if not self._finished:
+                        await self._update()
             except Exception as error:
                 self._log(error)
             await asyncio.sleep(MIN_INTERVAL)
-            if self._changed.is_set():
-                continue
-            if self._message is None or self._player.state is not State.PLAYING:
+            if not await self._is_due():
                 return
-            try:
-                async with asyncio.timeout(REFRESH_INTERVAL - MIN_INTERVAL):
-                    await self._changed.wait()
-            except TimeoutError:
-                pass
+
+    async def _is_due(self) -> bool:
+        """Wait until the card needs an update. False: not before the next event."""
+        while not self._changed.is_set():
+            if self._message is None:
+                return False
+            state = self._player.state
+            if state is not self._state:
+                return True
+            if state is State.PLAYING:
+                await self._change_within(REFRESH_INTERVAL - MIN_INTERVAL)
+                return True
+            if state is not State.RECONNECTING:
+                return False
+            # The end of an outage that the player did not notice is no event.
+            await self._change_within(RECHECK_INTERVAL)
+        return True
+
+    async def _change_within(self, seconds: float) -> None:
+        try:
+            async with asyncio.timeout(seconds):
+                await self._changed.wait()
+        except TimeoutError:
+            pass
 
     async def _update(self) -> None:
         if self._message is not None and not await self._is_well_placed():
@@ -124,7 +166,7 @@ class _Card:
 
     async def _show(self, send) -> disnake.Message:
         """Send or edit with the state as it is at this moment."""
-        song = self._player.current
+        song, self._state = self._player.current, self._player.state
         message = await send(
             embed=build_embed(self._player, self.failure),
             components=card_buttons(self._player) if song is not None else [],
@@ -158,6 +200,10 @@ class _Card:
             pass
         except DISCORD_ERRORS as error:
             self._log(error)
+            try:  # at least there should not be two cards with buttons
+                await message.edit(components=[], allowed_mentions=NO_MENTIONS)
+            except DISCORD_ERRORS as failure:
+                logger.debug("could not take the buttons off an old card: %s", failure)
 
     def _forget(self) -> None:
         self._message = self._shown = None
