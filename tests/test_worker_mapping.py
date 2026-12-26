@@ -301,6 +301,19 @@ def test_album_and_mix():
     assert (answer["title"], keys(answer)) == ("Mix - A", ["yt:a", "yt:b"])
 
 
+def test_mix_is_cut_because_it_never_ends():
+    endless = [{"videoId": f"v{n}", "title": "S"} for n in range(80)]
+    service, library = build(get_watch_playlist={"tracks": endless})
+    assert len(keys(service.collection(None, ref="RDAMVMdQw4w9WgXcQ", limit=500))) == 50
+    assert library.calls[0][2]["limit"] == 50
+    assert len(keys(service.collection(None, ref="RDAMVMdQw4w9WgXcQ", limit=7))) == 7
+
+    entries = [{"id": f"v{n}", "title": "S"} for n in range(80)]
+    service, _ = build(entries)
+    assert len(keys(service.collection(None, ref="RDAMVMdQw4w9WgXcQ", limit=500))) == 50
+    assert service.asked[0][1]["playlist_items"] == "1:50"
+
+
 def test_yt_dlp_is_the_fallback():
     entry = {"id": "z", "title": "Z"}
     service, _ = build([entry])
@@ -364,6 +377,31 @@ def test_yt_dlp_accepts_the_cookies_and_changes_no_file(tmp_path, monkeypatch):
     assert seen == [["SID"], []]
     assert path.read_text("utf-8") == text
     assert [*tmp_path.iterdir()] == [path]
+
+
+def test_simultaneous_first_jobs_load_the_plugins_once():
+    code = """
+import sys, threading
+from eca_bot.youtube import worker
+import yt_dlp
+
+yt_dlp.YoutubeDL.extract_info = lambda self, url, download: {}
+sys.setswitchinterval(1e-5)
+service = worker.Service(worker.Settings())
+jobs = [
+    threading.Thread(target=service.extract, args=("https://a", worker.Log())) for _ in range(4)
+]
+for job in jobs:
+    job.start()
+for job in jobs:
+    job.join()
+from yt_dlp.extractor.youtube.pot._registry import _pot_providers
+print(sorted(_pot_providers.value))
+"""
+    command = [sys.executable, "-c", code]
+    done = subprocess.run(command, capture_output=True, encoding="utf-8", timeout=30)
+    assert "BgUtilHTTP" in done.stdout
+    assert done.stderr == ""
 
 
 def test_missing_cookie_file_is_no_cookies(tmp_path):

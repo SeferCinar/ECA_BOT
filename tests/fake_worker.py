@@ -18,6 +18,15 @@ def track(title):
     return {"key": "yt:x", "title": title, "artist": str(os.getpid())}
 
 
+def start_child(path):
+    """A program that outlives its worker. As in the real worker it only shares stderr."""
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"], stdout=subprocess.DEVNULL
+    )
+    with open(path, "a", encoding="utf-8") as pids:
+        pids.write(f"{child.pid}\n")
+
+
 def answer(number, op, args):
     text = args["track"]["title"] if op == "resolve" else args.get("query", "")
     command, _, value = text.partition(":")
@@ -26,9 +35,11 @@ def answer(number, op, args):
         case "hang":
             return
         case "hang-with-child":
-            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-            Path(value).write_text(str(child.pid), "utf-8")
+            start_child(value)
             return
+        case "crash-with-child":
+            start_child(value)
+            os._exit(3)
         case "hang-once":  # answers only in the process after the one that hung
             if not Path(value).exists():
                 Path(value).touch()

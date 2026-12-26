@@ -28,6 +28,10 @@ TEXT_LIMIT = 500
 MIX_LIMIT = 50  # mixes never end
 COOKIE_HEADER = "# Netscape HTTP Cookie File"
 
+# yt-dlp loads its plugins in the first YoutubeDL. Two at once would load them twice, and the
+# PO token plugin does not survive that.
+_CREATE_LOCK = threading.Lock()
+
 Probe = Callable[[str, dict], int]
 
 
@@ -374,8 +378,6 @@ class Service:
             raise urllib.error.URLError(str(error)) from error
 
     def extract(self, url: str, log: Log, *, cookies: bool = False, **options) -> dict:
-        import yt_dlp
-
         options |= {
             "logger": log,
             "color": "never",
@@ -389,7 +391,11 @@ class Service:
             # yt-dlp writes its cookies back at the end. A copy in memory for each call keeps
             # the real file unchanged and leaves nothing on the disk if the worker is killed.
             options["cookiefile"] = io.StringIO(self._settings.cookies)
-        with yt_dlp.YoutubeDL(options) as ydl:
+        with _CREATE_LOCK:
+            import yt_dlp
+
+            downloader = yt_dlp.YoutubeDL(options)
+        with downloader as ydl:
             return ydl.extract_info(url, download=False)
 
     def music(self):

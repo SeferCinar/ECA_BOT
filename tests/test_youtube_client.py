@@ -99,18 +99,22 @@ async def test_timeout_kills_worker_and_next_call_works(start):
     assert len(of_kind(youtube, "youtube_job_started")) == 2
 
 
-@pytest.mark.skipif(os.name != "posix", reason="process groups")
-async def test_timeout_also_kills_programs_of_the_worker(start, tmp_path):
-    def gone(pid):
-        try:
-            return Path(f"/proc/{pid}/stat").read_text("utf-8").split()[2] == "Z"
-        except FileNotFoundError:
-            return True
+def is_gone(pid):
+    try:
+        return Path(f"/proc/{pid}/stat").read_text("utf-8").split()[2] == "Z"
+    except FileNotFoundError:
+        return True
 
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups")
+@pytest.mark.parametrize("ending,processes", [("hang", 1), ("crash", 2)])
+async def test_programs_of_a_lost_worker_are_killed(start, tmp_path, ending, processes):
+    youtube = start(timeout=1.0 if ending == "hang" else 10.0)
     with pytest.raises(YouTubeError):
-        await start(timeout=0.5).search(f"hang-with-child:{tmp_path / 'pid'}")
-    child = (tmp_path / "pid").read_text("utf-8")
-    await wait_until(lambda: gone(child))
+        await youtube.search(f"{ending}-with-child:{tmp_path / 'pids'}")
+    children = (tmp_path / "pids").read_text("utf-8").split()
+    assert len(children) == processes
+    await wait_until(lambda: all(map(is_gone, children)))
 
 
 async def test_other_job_survives_restart(start, tmp_path):
@@ -152,6 +156,18 @@ async def test_worker_that_cannot_start_fails_the_job(start):
     for _ in range(2):
         with pytest.raises(YouTubeError, match="could not start"):
             await asyncio.wait_for(youtube.search("ok"), 5)
+
+
+async def test_unexpected_start_failure_is_not_final(start, monkeypatch):
+    async def broken(*args, **options):
+        raise RuntimeError("no luck")
+
+    youtube = start()
+    with monkeypatch.context() as patch:
+        patch.setattr(asyncio, "create_subprocess_exec", broken)
+        with pytest.raises(YouTubeError, match="no luck"):
+            await asyncio.wait_for(youtube.search("ok"), 5)
+    assert await asyncio.wait_for(pid(youtube), 5)
 
 
 async def test_token_is_not_passed_on(start, monkeypatch):
@@ -245,6 +261,43 @@ async def test_cancelled_running_job_keeps_its_slot_until_answered(start, tmp_pa
     assert "worker_restarted" not in kinds(youtube)
 
 
+def assert_every_job_was_closed(youtube):
+    """Each started job has exactly one closing event."""
+    started = [e.op for e in of_kind(youtube, "youtube_job_started")]
+    closing = ("youtube_job_finished", "youtube_job_failed")
+    assert started == sorted(e.op for e in youtube.seen if e.kind in closing)
+
+
+async def test_cancelled_job_interrupted_by_a_restart_is_closed(start):
+    youtube = start(timeout=0.5)
+    first = asyncio.create_task(youtube.resolve(song("hang"), op="1"))
+    await wait_until(lambda: youtube.jobs)
+    await asyncio.sleep(0.1)
+    second = asyncio.create_task(youtube.resolve(song("hang"), op="2"))
+    await wait_until(lambda: len(youtube.jobs) == 2)
+    second.cancel()
+    with pytest.raises(YouTubeError):
+        await first
+    assert_every_job_was_closed(youtube)
+
+
+async def test_job_cancelled_while_waiting_for_its_second_try_is_closed(start, tmp_path):
+    youtube = start()
+
+    def hold_the_next_start(event):
+        if event.kind == "worker_restarted":
+            youtube._starting = True
+
+    youtube._bus.subscribe(hold_the_next_start)
+    task = asyncio.create_task(youtube.resolve(song(f"crash-once:{tmp_path / 'x'}"), op="1"))
+    await wait_until(lambda: "worker_restarted" in kinds(youtube))
+    assert youtube._queue
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert_every_job_was_closed(youtube)
+
+
 async def test_cancelled_job_still_times_out(start):
     youtube = start(slots=1, timeout=0.3)
     cancelled = asyncio.create_task(youtube.search("hang"))
@@ -302,6 +355,14 @@ async def test_error_is_classified(start):
     assert (failed.data["name"], failed.data["kind"]) == ("search", "bot_check")
     (problem,) = of_kind(youtube, "youtube_auth_problem")
     assert problem.data["reason"] == "bot_check"
+
+
+async def test_event_text_is_redacted_and_short(start):
+    youtube = start()
+    with pytest.raises(YouTubeError):
+        await youtube.search("error:https://a/v?sig=SECRET " + "x" * 1000)
+    (failed,) = of_kind(youtube, "youtube_job_failed")
+    assert "SECRET" not in failed.message and len(failed.message) == 500
 
 
 async def test_cookie_warning_is_reported(start, monkeypatch):

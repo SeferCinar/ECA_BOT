@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 WORKER = [sys.executable, "-m", "eca_bot.youtube.worker"]
 LINE_LIMIT = 16 * 1024 * 1024  # a list of 500 songs is one line, far over asyncio's 64 KB
 EXIT_GRACE = 0.5  # seconds to wait for the exit code and the last error lines
+TEXT_LIMIT = 500
 AUTH_PROBLEM_INTERVAL = 600.0
 
 _AUTH_TEXTS = {
@@ -61,18 +62,22 @@ class _Worker:
     process: asyncio.subprocess.Process
     ended: bool = False  # closed its output, takes no more jobs
     error_lines: deque[str] = field(default_factory=lambda: deque(maxlen=20))
+    killed: bool = False
 
     def kill(self) -> None:
-        if self.process.returncode is not None:
-            return
+        """Kill the worker and, on POSIX, everything it started."""
+        if self.killed:
+            return  # by now its process id could belong to someone else
+        self.killed = True
         try:
             if os.name == "posix":
-                # The worker leads its own group, so a stuck deno goes with it.
+                # The worker leads a group of its own, which can outlive it: a crash leaves
+                # deno running.
                 os.killpg(self.process.pid, signal.SIGKILL)
-            else:
+            elif self.process.returncode is None:
                 self.process.kill()
-        except ProcessLookupError:
-            pass
+        except ProcessLookupError, PermissionError:
+            pass  # already gone
 
     async def read_errors(self) -> None:
         while True:
@@ -87,14 +92,14 @@ class _Worker:
                 logger.debug("worker: %s", text)
 
     async def finish(self, errors: asyncio.Task) -> None:
-        """Reap a process that closed its output, killing it if it stays."""
-        exited = asyncio.ensure_future(self.process.wait())
-        # Never without a time limit: a program it left behind can hold the pipes open.
-        for _ in range(2):
-            _, pending = await asyncio.wait({exited, errors}, timeout=EXIT_GRACE)
-            if not pending:
-                return
-            self.kill()
+        """Reap a process that closed its output, with whatever it left running."""
+        deadline = time.monotonic() + EXIT_GRACE
+        # Not process.wait(): that also waits for the pipes, which its programs can hold open.
+        while self.process.returncode is None and time.monotonic() < deadline:
+            await asyncio.sleep(0.005)
+        self.kill()
+        exited = asyncio.create_task(self.process.wait())
+        _, pending = await asyncio.wait({exited, errors}, timeout=EXIT_GRACE)
         for task in pending:
             task.cancel()
 
@@ -206,6 +211,8 @@ class YouTube:
                 self._queue.remove(call)
                 heapq.heapify(self._queue)
                 self._update_idle_timer()
+                if call.started is not None:  # it was waiting for its second try
+                    self._fail(call, YouTubeError("other", "cancelled by the caller"))
             raise
         try:
             return convert(answer)
@@ -259,7 +266,7 @@ class YouTube:
             self._report_auth_problem("cookies", call.op)
 
         if "error" in answer:
-            message = str(answer["error"])
+            message = _clean(str(answer["error"]))
             kind = classify(message)
             if kind == "bot_check" and bad_cookies:
                 kind = "cookies"  # the reason behind it
@@ -284,7 +291,7 @@ class YouTube:
             call.timer.cancel()
         self._bus.emit(
             "youtube_job_failed",
-            f"YouTube işi başarısız: {call.name}: {error.message}",
+            _clean(f"YouTube işi başarısız: {call.name}: {error.message}"),
             level="warning",
             op=call.op,
             name=call.name,
@@ -328,11 +335,13 @@ class YouTube:
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 start_new_session=os.name == "posix",
             )
-        except (OSError, ValueError) as error:
+        except Exception as error:  # whatever it is, nobody may wait forever
             self._starting = False
             waiting, self._queue = self._queue, []
+            reason = _clean(f"could not start the worker: {error}")
+            logger.warning("%s", reason)
             for call in waiting:
-                self._fail(call, YouTubeError("other", f"could not start the worker: {error}"))
+                self._fail(call, YouTubeError("other", reason))
             return
         self._starting = False
         worker = _Worker(process)
@@ -373,9 +382,7 @@ class YouTube:
         self._bus.emit("worker_restarted", message, level="warning", reason=reason)
         for call in interrupted:
             call.timer.cancel()
-            if call.future.done():
-                continue  # cancelled, nobody waits for it
-            if call.retried:
+            if call.retried or call.future.cancelled():
                 self._fail(call, YouTubeError("other", details))
             else:
                 call.retried = True
@@ -409,6 +416,10 @@ class YouTube:
         task = asyncio.create_task(work)
         self._tasks.add(task)
         task.add_done_callback(done)
+
+
+def _clean(text: str) -> str:
+    return redact(text)[:TEXT_LIMIT]
 
 
 def _tracks(answer: dict) -> list[Track]:
