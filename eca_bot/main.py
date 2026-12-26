@@ -20,6 +20,7 @@ from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
 from eca_bot.core.keeper import Keeper
 from eca_bot.core.playlists import Playlists
+from eca_bot.core.redact import redact
 from eca_bot.core.settings import Settings
 from eca_bot.core.sources import Sources
 from eca_bot.discord_ui.channels import bot_channel, stop_look_ups
@@ -43,12 +44,14 @@ from eca_bot.storage.queues import QueueStore
 from eca_bot.storage.recorder import Recorder
 from eca_bot.storage.settings import SettingsStore
 from eca_bot.storage.stats import Stats
+from eca_bot.storage.v1_import import import_v1
 from eca_bot.web.health import serve_health
 from eca_bot.youtube.client import YouTube
 from eca_bot.youtube.health import Health
 
 logger = logging.getLogger(__name__)
 
+MISSING_SHOWN = 20  # names of songs that could not be imported
 SHUTDOWN_SECONDS = 8.0  # Docker kills the bot some seconds later
 # Of the steps of the shutdown, in their order.
 LIMITS = {
@@ -96,6 +99,7 @@ class App:
         self._was_ready = asyncio.Event()  # at least once
         self._ticking: asyncio.Task | None = None
         self._watching: asyncio.Task | None = None  # over YouTube
+        self._importing: asyncio.Task | None = None  # the data of v1
         self._connecting = False
 
     async def run(
@@ -146,6 +150,7 @@ class App:
         await settings.load()
         library = Library(_music_folder(config))
         await asyncio.to_thread(library.remove_leftovers)
+        self._importing = asyncio.create_task(self._import_v1(library))
         sources = Sources(self.youtube, library)
         self.commands = Commands(
             self.youtube,
@@ -195,6 +200,35 @@ class App:
     async def _watch_youtube(self) -> None:
         await self._was_ready.wait()  # before that nobody could be told anything
         await self.health.run()
+
+    async def _import_v1(self, library: Library) -> None:
+        """Only the first start that finds the data has something to do."""
+        await self._was_ready.wait()  # before that the servers are not known
+        folder, guild_ids = self._config.data_dir / "v1", [guild.id for guild in self.bot.guilds]
+        try:
+            done = await import_v1(folder, self.database, library, guild_ids)
+        except Exception:
+            logger.warning("could not import v1, the next start tries again", exc_info=True)
+            return
+        if done is None:
+            return
+        message = (
+            f"📦 v1 verisi aktarıldı: {done.plays} çalma, "
+            f"{done.playlists} liste, {done.songs} şarkı"
+        )
+        names = done.missing[:MISSING_SHOWN]
+        if names:
+            message += f"; {len(done.missing)} şarkı alınamadı: {', '.join(names)}"
+        self.bus.emit(
+            "v1_imported",
+            redact(message),
+            level="warning" if names else "info",
+            plays=done.plays,
+            playlists=done.playlists,
+            songs=done.songs,
+            missing=len(done.missing),
+            names=names,
+        )
 
     async def _open_database(self) -> str | None:
         """Returns the new name of the old file if that was broken."""
@@ -273,7 +307,7 @@ class App:
             if part is not None:
                 part.stop()
         stop_look_ups()
-        for task in (self._ticking, self._watching):
+        for task in (self._ticking, self._watching, self._importing):
             if task is not None:
                 task.cancel()
         for name, part, close in (

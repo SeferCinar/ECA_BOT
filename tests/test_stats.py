@@ -70,6 +70,13 @@ def titles(counted):
 # --- What is counted ---
 
 
+async def test_plays_of_the_same_moment_are_in_the_order_of_their_ids(plays):
+    for title, reason in (("B", "stopped"), ("B", "ended"), ("A", "ended"), ("C", "ended")):
+        await plays.add(title, reason, at=1000.0)
+    summary = await plays.summary()
+    assert (summary.plays, titles(summary.songs)) == (3, [("C", 1), ("A", 1), ("B", 1)])
+
+
 async def test_what_counts_as_played_and_skipped(plays):
     for _ in range(2):
         await plays.add("29", "skipped", 29.0)

@@ -30,23 +30,28 @@ WITH resumed AS (
     GROUP BY track_key
 ),
 songs AS (
-    -- The name is that of the latest play: SQLite takes it from the row with the max().
-    SELECT track_key, requester_name, max(ended_at) AS ended_at, count(*) AS times FROM plays
+    SELECT track_key, max(ended_at) AS ended_at, count(*) AS times FROM plays
     WHERE guild_id = :guild_id AND {HEARD}
     GROUP BY track_key
 ),
 found AS (
-    SELECT *, count(*) OVER () AS total FROM songs
+    SELECT *, count(*) OVER () AS total, (
+        -- Of the latest play. Several can have ended in the same moment.
+        SELECT max(id) FROM plays WHERE guild_id = :guild_id
+            AND ended_at = songs.ended_at AND track_key = songs.track_key AND {HEARD}
+    ) AS latest_id
+    FROM songs
     WHERE :words = '[]' OR track_key IN (
         SELECT key FROM (SELECT key, fold(title || char(10) || artist) AS text FROM tracks LIMIT -1)
         WHERE NOT EXISTS (SELECT 1 FROM json_each(:words) WHERE NOT instr(text, value))
     )
-    ORDER BY ended_at DESC, track_key LIMIT :size OFFSET :start
+    ORDER BY ended_at DESC, latest_id DESC LIMIT :size OFFSET :start
 )
-SELECT total, coalesce(requester_name, ''), ended_at, found.times - coalesce(resumed.times, 0),
-    key, title, artist, duration, url, thumbnail, source
-FROM found JOIN tracks ON key = found.track_key LEFT JOIN resumed ON resumed.track_key = key
-ORDER BY ended_at DESC, key"""
+SELECT total, coalesce(requester_name, ''), found.ended_at,
+    found.times - coalesce(resumed.times, 0), key, title, artist, duration, url, thumbnail, source
+FROM found JOIN plays ON plays.id = latest_id JOIN tracks ON key = found.track_key
+    LEFT JOIN resumed ON resumed.track_key = key
+ORDER BY found.ended_at DESC, latest_id DESC"""
 
 
 @dataclass(frozen=True, slots=True)

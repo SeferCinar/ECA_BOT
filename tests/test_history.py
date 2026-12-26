@@ -93,6 +93,32 @@ async def test_interrupted_song_is_one_play(played, plays, times):
     assert ("A", times) in await played.titles()
 
 
+async def test_plays_of_the_same_moment_are_in_the_order_of_their_ids(played):
+    for title, by in (("A", "Ali"), ("B", "Ali"), ("C", "Ali"), ("A", "Veli"), ("B", "Can")):
+        played.now = 1000.0
+        await played.add(title, by=by)
+    songs, _ = await played.history.page(GUILD)
+    assert [(heard.track.title, heard.requester_name) for heard in songs] == [
+        ("B", "Can"),
+        ("A", "Veli"),
+        ("C", "Ali"),
+    ]
+    assert await played.titles(size=1, number=1) == [("A", 2)]
+
+
+async def test_older_plays_can_have_higher_ids(played):
+    await played.add("A", by="Veli")
+    played.now = 500.0
+    await played.add("A", "stopped")
+    await played.add("B")
+    await played.add("A", "stopped")  # went on with the first row
+    songs, _ = await played.history.page(GUILD)
+    assert [(heard.track.title, heard.requester_name, heard.times) for heard in songs] == [
+        ("A", "Veli", 2),
+        ("B", "Ali", 1),
+    ]
+
+
 async def test_search_ignores_case_and_marks(played):
     await played.add("ŞARKI")
     await played.add("Yaz", artist="Işın Karaca")
