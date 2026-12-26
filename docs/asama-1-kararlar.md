@@ -49,11 +49,15 @@ R20, R26), davranışı etkileyen bir sonuçları yok.
 
 ## Ertelenen küçük noktalar
 
-**Aşama 2'de yapılacak**
-- `player.py` (840 satır) yeni özellik eklenmeden önce bölünecek.
-- Yazılamayan tek bir kayıt satırı bütün log yazımını durdurabilir; çok düşük olasılık.
-- Gizli bilgiler metne göre ayıklanıyor, alan adına göre değil.
-- Discord yeni oturum açınca kanala kendiliğinden dönme ("kaldığı yerden devam" işiyle birlikte).
+**Aşama 2'de yapılacaktı**
+- `player.py`'nin bölünmesi: yapıldı. Çıkışa bağlanma `connection.py`'ye, ses yükleme `loads.py`'ye
+  taşındı. Açık kalan: yeni özelliklerle dosya yine 791 satır.
+- Yazılamayan tek satırın bütün log yazımını durdurması: çözüldü. O satır atlanır ve loga yazılır,
+  diğerleri kaydedilir.
+- Gizli bilgilerin alan adına göre ayıklanması: veritabanında yapıldı, `cookie`, `token`, `headers` gibi
+  alanların değeri hiç yazılmaz. Açık kalan: kapsayıcının logu hâlâ yalnızca metne göre ayıklanıyor.
+- Discord yeni oturum açınca kanala dönme: yapıldı (`returning.py`), yeniden başlatmayla aynı kurallarla.
+  Discord'da denenmesi Aşama 2'nin kabul denemesine kaldı.
 
 **Şimdilik böyle kalıyor**
 - Şarkılar üst üste hata verirken autoplay kapatılırsa, geri konan autoplay şarkıları kuyrukta kalır.
