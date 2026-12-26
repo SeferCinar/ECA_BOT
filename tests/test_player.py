@@ -1044,7 +1044,7 @@ async def random_run(seed, steps):
 
     rig.resolver.resolve = resolve
     rig.resolver.related = related
-    player._make_deck = random_deck
+    player._loads._make_deck = random_deck
 
     load = player._mixer.load
 
@@ -1282,11 +1282,11 @@ async def random_run(seed, steps):
             pass
 
     def check_loads(deck):
-        loads = [load for load in (player._loader, player._next) if load]
+        loads = [load for load in (player._loads.current, player._loads.next) if load]
         running = [load for load in loads if load.running]
         tasks = [t for t in asyncio.all_tasks() if t.get_coro().__name__ == "_load"]
         assert len(tasks) == len(running), "a load that nobody waits for"
-        prepared = player._next.deck if player._next else None
+        prepared = player._loads.next.deck if player._loads.next else None
         owned = [d for d in (deck, player._mixer._outgoing, prepared) if d]
         unowned = [d for d in rig.open_decks if d not in owned]
         assert len(unowned) <= len(running), "a deck was left open"
@@ -1308,7 +1308,7 @@ async def random_run(seed, steps):
         assert counts["open"] == (current is not None)
         assert len(rig.of_kind("play_ended")) == counts["plays"] - counts["open"]
         check_loads(deck)
-        if player._loader is None:
+        if player._loads.current is None:
             assert deck is None or deck.filter == player.filter
 
         attached, connected = player.output is not None, rig.output.connected
@@ -1316,13 +1316,13 @@ async def random_run(seed, steps):
         assert (state in (State.PLAYING, State.PAUSED)) == (deck is not None)
         assert player.state is (State.RECONNECTING if current and not connected else state)
         if state is State.PREPARING:
-            assert player._loader is not None, "nobody is preparing the song"
+            assert player._loads.current is not None, "nobody is preparing the song"
         if deck:
             assert deck.key == current.track.key
             assert rig.output.mixer is player._mixer or not connected
             assert not rig.output.mixer or rig.output.paused == (state is State.PAUSED)
         if state is State.IDLE:
-            assert player._next is None and rig.output.mixer is None
+            assert player._loads.next is None and rig.output.mixer is None
             # After a halt, and with autoplay songs alone, somebody has to ask for it.
             users_wait = any(not item.autoplay for item in player.queue.items)
             assert not attached or halted or not users_wait, "queued but never plays"

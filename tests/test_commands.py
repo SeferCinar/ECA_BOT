@@ -50,7 +50,7 @@ class FakeYouTube(FakeResolver):
 @pytest.fixture
 async def rig(caplog):
     rig = Rig()
-    rig.youtube = rig.player._resolver = rig.resolver = FakeYouTube()
+    rig.youtube = rig.player._loads._resolver = rig.resolver = FakeYouTube()
     rig.commands = Commands(rig.youtube, rig.bus, lambda guild_id: rig.player)
     yield rig
     await rig.commands.close()
@@ -171,7 +171,7 @@ async def test_close_cancels_lookups(playing):
 async def test_link_that_starts_during_its_lookup_is_one_job(tmp_path):
     rig = Rig()
     fake = [sys.executable, "-I", "-S", str(Path(__file__).with_name("fake_worker.py"))]
-    youtube = rig.player._resolver = YouTube(rig.bus, command=fake, timeout=10.0, slots=1)
+    youtube = rig.player._loads._resolver = YouTube(rig.bus, command=fake, timeout=10.0, slots=1)
     commands = Commands(youtube, rig.bus, lambda guild_id: rig.player)
     a = song("A")
     a.stream = stream_of(a.track)

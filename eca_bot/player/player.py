@@ -8,12 +8,13 @@ from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
 from eca_bot.core.redact import redact
 from eca_bot.core.texts import NOTHING_PLAYING, format_time
-from eca_bot.model import Priority, QueueItem, Requester, Stream
+from eca_bot.model import QueueItem, Requester, Stream
 from eca_bot.player.announcer import VOICE_LOST, Announcer
 from eca_bot.player.audio import FILTERS, Deck, DeckError, open_deck
 from eca_bot.player.autoplay import Autoplay
 from eca_bot.player.connection import Connection
 from eca_bot.player.interfaces import Output, Resolver, State
+from eca_bot.player.loads import Loads
 from eca_bot.player.mixer import Mixer
 from eca_bot.player.queue import Queue
 from eca_bot.player.records import Load, Play, Streak, Swap, is_gone, usable
@@ -44,10 +45,8 @@ class Player:
     """Plays the queue of one guild. The only owner of its state.
 
     State changes only in synchronous methods on the event loop. The one thing that takes
-    time, getting audio, is done by at most one loader for the current song. Whoever changes
-    what should be heard replaces `_loader`, so a load that finds another one there drops its
-    result. Near the end of a song `_next` gets the following one ready in the same way; if
-    that song's turn comes earlier, `_next` becomes the loader.
+    time, getting audio, is done by `_loads`: for the current song, and near its end for the
+    following one. It reports back through the methods of LoadEvents.
 
     `_play` is set in every state but IDLE; the mixer has a deck exactly while there is
     something to hear. Events are sent after the state changed.
@@ -69,17 +68,14 @@ class Player:
         self.filter: str | None = None
         self.normalize = True
         self.autoplay = False
-        self._resolver = resolver
         self._announce = Announcer(bus, guild_id)
-        self._make_deck = make_deck
         self._watch = Watch(clock)
         self._mixer = Mixer(self._on_end)
         self._mixer.volume = self.volume / 100
         self._connection = Connection(self._mixer)
+        self._loads = Loads(resolver, make_deck, self)
         self._state = State.IDLE
         self._play: Play | None = None
-        self._loader: Load | None = None
-        self._next: Load | None = None
         self._swap: Swap | None = None
         self._failures = Streak()
         self._autoplay = Autoplay(resolver, self._autoplay_searched)
@@ -226,7 +222,7 @@ class Player:
     def learn(self, item: QueueItem, stream: Stream) -> None:
         """Keep an address and details that were found elsewhere, if `item` still matters."""
         if item is self.current or item in self.queue.items:
-            self._store_stream(item, stream)
+            self.store_stream(item, stream)
 
     def skip(self, by: Requester) -> QueueItem:
         """Go to the next song. Returns the skipped one."""
@@ -437,9 +433,9 @@ class Player:
         """
         ended, old = self._play, self._mixer.current
         resume = item is not None and self._state is State.PAUSED
-        load = self._claim_next(item)
+        load = self._loads.claim_next(item)
         ready = load is not None and load.deck is not None
-        self._cancel_loader()
+        self._loads.cancel_current()
         self._settle_swap(True)
         if ready:
             self._mixer.load(load.deck, fade)
@@ -465,9 +461,9 @@ class Player:
             else:
                 self._state = State.PREPARING
                 if load is not None:
-                    self._loader = load
+                    self._loads.current = load
                 else:
-                    self._start_loader(0.0)
+                    self._loads.start(item, 0.0)
 
         if ended is not None:
             if error is not None:
@@ -524,17 +520,17 @@ class Player:
                 self._announce.changed()
             return
 
-        load = self._next
+        load = self._loads.next
         if load is None:
-            load = self._next = Load(item, wants_deck=False)
+            load = self._loads.next = Load(item, wants_deck=False)
             if not usable(item.stream):
-                self._begin(load)
+                self._loads.begin(load)
         if load.failed:
             return
         if remaining <= self.crossfade + DECK_LEAD and not load.wants_deck:
             load.wants_deck = True
             if not load.running:
-                self._begin(load)
+                self._loads.begin(load)
         if load.deck is not None and 0 < remaining <= self.crossfade:
             lengths = (current.track.duration, item.track.duration)
             if all(length is None or length >= MIN_CROSSFADE_SONG for length in lengths):
@@ -549,29 +545,15 @@ class Player:
         return (duration - self.position) / self._play.speed
 
     def _discard_stale_next(self) -> None:
-        load = self._next
+        load = self._loads.next
         if load is None:
             return
         latest = self.crossfade + DECK_LEAD + DECK_SLACK
         too_early = load.wants_deck and not load.failed and self._remaining > latest
         changed = load.item is not self.queue.upcoming(self._play.item)
-        if changed or too_early or not self._fits(load):
-            self._next = None
-            self._discard(load)
-
-    def _claim_next(self, item: QueueItem | None) -> Load | None:
-        """The work already done or going on for `item`. Any other is dropped."""
-        load, self._next = self._next, None
-        if load is None:
-            return None
-        if load.item is item and self._fits(load) and (load.deck is not None or load.running):
-            return load
-        self._discard(load)
-        return None
-
-    def _fits(self, load: Load) -> bool:
-        """Would its deck sound as the settings say?"""
-        return not load.opened or (load.filter, load.normalize) == (self.filter, self.normalize)
+        if changed or too_early or not self._loads.fits(load):
+            self._loads.next = None
+            self._loads.discard(load)
 
     # --- Autoplay ---
 
@@ -611,77 +593,10 @@ class Player:
 
     # --- Loading audio ---
 
-    def _start_loader(self, start: float) -> None:
-        """Load the current song from `start`, instead of any load going on for it."""
-        self._cancel_loader()
-        self._loader = Load(self._play.item, start)
-        self._begin(self._loader)
+    def sound(self) -> tuple[str | None, bool]:
+        return self.filter, self.normalize
 
-    def _begin(self, load: Load) -> None:
-        load.task = asyncio.get_running_loop().create_task(self._load(load))
-
-    def _cancel_loader(self) -> None:
-        load, self._loader = self._loader, None
-        if load is not None:
-            self._discard(load)
-
-    @staticmethod
-    def _discard(load: Load) -> None:
-        """For a load that is neither `_loader` nor `_next` any more."""
-        if load.running and load.task is not asyncio.current_task():  # it can end up here itself
-            load.task.cancel()
-        if load.deck is not None:
-            load.deck.close()
-
-    def _wanted(self, load: Load) -> bool:
-        return load is self._loader or load is self._next
-
-    async def _load(self, load: Load) -> None:
-        """Get the address of `load.item` and open a deck that has audio.
-
-        A load in advance can become the loader whenever this waits.
-        """
-        item, deck = load.item, None
-        try:
-            stream = item.stream
-            if not usable(stream):
-                priority = Priority.NOW if load is self._loader else Priority.PREFETCH
-                stream = await self._resolver.resolve(item.track, priority, item.id)
-            if not self._wanted(load):
-                return
-            self._store_stream(item, stream)
-            if not self._wanted(load):  # a subscriber stopped or skipped the song
-                return
-            if load is self._next and not load.wants_deck:
-                return
-            load.opened, load.filter, load.normalize = True, self.filter, self.normalize
-            deck = self._make_deck(
-                stream, start=load.start, filter=load.filter, normalize=load.normalize
-            )
-            await deck.prime()
-            if load is self._loader:
-                self._take_over(load, deck)
-                deck = None  # the mixer's now
-            elif load is self._next:
-                load.deck, deck = deck, None
-        except Exception as error:
-            if self._wanted(load) and not isinstance(error, (YouTubeError, DeckError)):
-                logger.error("loading a song failed unexpectedly", exc_info=error)
-            if load is self._loader:
-                self._loader = None
-                try:
-                    self._load_failed(load, error)
-                except UserError:
-                    pass  # voice_lost was sent
-            elif load is self._next:
-                load.failed = True
-                item.stream = None  # the song's turn starts with a fresh one
-                logger.warning("could not prepare the next song: %s", redact(str(error)))
-        finally:
-            if deck is not None:
-                deck.close()
-
-    def _store_stream(self, item: QueueItem, stream: Stream) -> None:
+    def store_stream(self, item: QueueItem, stream: Stream) -> None:
         if stream is item.stream:
             return
         item.stream = stream
@@ -689,14 +604,14 @@ class Player:
             item.track = stream.track
             self._announce.changed()
 
-    def _take_over(self, load: Load, deck: Deck) -> None:
+    def loaded(self, load: Load, deck: Deck) -> None:
         """`deck` has audio: let it be heard."""
         play, old = self._play, self._mixer.current
         self._mixer.load(deck)
         if old is not None:
             play.heard += old.heard
         play.filter = load.filter
-        self._loader = None
+        self._loads.current = None
         self._start_output()  # if it raises, `play` is over and nobody is told again
         swapped = self._swap is not None
         self._settle_swap(True)
@@ -711,7 +626,7 @@ class Player:
 
     # --- When audio fails ---
 
-    def _load_failed(self, load: Load, error: Exception) -> None:
+    def load_failed(self, load: Load, error: Exception) -> None:
         play = self._play
         if self._swap is not None:
             logger.warning("could not reload the playing song: %s", redact(str(error)))
@@ -731,7 +646,7 @@ class Player:
             return
         play.retried = True
         play.item.stream = None
-        self._start_loader(play.position)
+        self._loads.start(play.item, play.position)
         self._announce.retry(play.item, error)
 
     def _was_whole(self, position: float) -> bool:
@@ -771,7 +686,8 @@ class Player:
             return
         play.resumed_at = play.heard
         play.item.stream = None
-        self._start_loader(play.position if play.item.track.duration is not None else 0.0)
+        start = play.position if play.item.track.duration is not None else 0.0
+        self._loads.start(play.item, start)
         self._announce.changed()
 
     # --- Another deck for the same song ---
@@ -780,7 +696,7 @@ class Player:
         """Play the current song from `start` on, with the filter as it is set now."""
         if self._mixer.current is None and self._swap is None:
             self._play.position = start
-            self._start_loader(start)
+            self._loads.start(self._play.item, start)
         else:
             self._start_swap(start)
 
@@ -790,7 +706,7 @@ class Player:
             self._swap = Swap(start)
         else:
             self._swap.start = start  # who waits for the earlier one now waits for this one
-        self._start_loader(start)
+        self._loads.start(self._play.item, start)
 
     async def _swapped(self) -> bool:
         """Wait for the pending swap. The shield keeps it alive if this caller is cancelled."""

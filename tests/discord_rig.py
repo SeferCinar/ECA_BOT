@@ -30,7 +30,7 @@ class FakeRecorder:
 class DiscordRig(Rig):
     def __init__(self):
         super().__init__()
-        self.youtube = self.player._resolver = self.resolver = FakeYouTube()
+        self.youtube = self.player._loads._resolver = self.resolver = FakeYouTube()
         self.commands = Commands(self.youtube, self.bus, lambda guild_id: self.player)
         self.guild = FakeGuild()
         self.voice = FakeVoiceChannel(self.guild)

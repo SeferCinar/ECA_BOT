@@ -171,7 +171,7 @@ async def test_prepared_song_starts_a_waiting_output(rig, action, works):
     new = rig.output = FakeOutput(*[] if works else ["start"])
     await rig.player.attach(new)
     if action == "failed reload":
-        task = rig.player._loader.task
+        task = rig.player._loads.current.task
         ready.set_result(DeckError("403"))
         await settle()
         assert task.exception() is None
@@ -241,7 +241,7 @@ async def test_seek_back_closes_the_prepared_deck(rig):
     assert not prepared.closed
     await rig.player.seek(200 - 32)
     await rig.tick()
-    assert prepared.closed and rig.player._next.deck is None
+    assert prepared.closed and rig.player._loads.next.deck is None
     await rig.reach(14)
     assert rig.decks[-1].key == "yt:B" and not rig.decks[-1].closed
 

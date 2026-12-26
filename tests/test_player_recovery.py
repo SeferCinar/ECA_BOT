@@ -157,7 +157,7 @@ async def test_unknown_duration_end_is_normal(rig):
     await rig.play(song("live", duration=None), b)
     for _ in range(5):
         await rig.listen(100)
-    assert len(rig.resolver.calls) == 1 and rig.player._next is None
+    assert len(rig.resolver.calls) == 1 and rig.player._loads.next is None
     await rig.finish()
     assert rig.ends == [("live", "ended")] and rig.player.current is b
 

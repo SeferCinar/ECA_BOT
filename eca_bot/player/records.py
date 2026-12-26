@@ -54,10 +54,7 @@ def is_gone(error: Exception) -> bool:
 
 @dataclass(eq=False, slots=True)
 class Load:
-    """Getting audio for an item: as `_loader` for the current song, as `_next` in advance.
-
-    One that is neither any more drops its result.
-    """
+    """Getting audio for an item: for the current song, or in advance. See Loads."""
 
     item: QueueItem
     start: float = 0.0
