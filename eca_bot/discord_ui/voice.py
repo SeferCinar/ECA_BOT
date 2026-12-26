@@ -12,6 +12,7 @@ from weakref import WeakKeyDictionary
 
 import aiohttp
 import disnake
+from disnake.opus import Encoder
 
 from eca_bot.player.mixer import Mixer
 
@@ -83,6 +84,14 @@ class GuildVoiceClient(disnake.VoiceClient):
                 self._removed = True
             self._left = False
         await super().on_voice_state_update(data)
+
+    def play(self, source: disnake.AudioSource, *, after: Callable | None = None) -> None:
+        if not self.encoder and not source.is_opus():
+            self.encoder = Encoder()
+            # disnake asks for spare data against lost packets. Opus only has that in its
+            # mode for speech, which costs over four times the CPU, even for silence.
+            self.encoder.set_fec(False)
+        super().play(source, after=after)
 
     def cleanup(self) -> None:
         if self._in_use:

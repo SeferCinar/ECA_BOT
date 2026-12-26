@@ -1,7 +1,11 @@
 import asyncio
 import gc
 import logging
+import math
+import os
+import struct
 import threading
+from ctypes.util import find_library
 from types import SimpleNamespace
 
 import aiohttp
@@ -557,3 +561,20 @@ async def test_shutdown_during_the_first_join_ends_it(outage):
         with pytest.raises(UserError):
             await joining
     assert outage.vc is None and outage.joins == 0
+
+
+# --- sound ---
+
+
+@pytest.mark.skipif(not (os.name == "nt" or find_library("opus")), reason="libopus is missing")
+async def test_sound_is_encoded_as_music(setup):
+    """disnake's own settings use the mode for speech, which takes over four times the CPU."""
+    vc = setup.vc
+    vc.encoder = disnake.utils.MISSING
+    setup.output.start(CountingMixer())
+    samples = [int(9000 * math.sin(2 * math.pi * 440 * i / 48000)) for i in range(960)]
+    tone = b"".join(struct.pack("<hh", sample, sample) for sample in samples)
+    for frame in (tone, bytes(FRAME)):
+        packets = [vc.encoder.encode(frame, 960) for _ in range(20)]
+        # The first five bits name the mode; from 16 on it is CELT, the one for music.
+        assert {packet[0] >> 3 >= 16 for packet in packets} == {True}
