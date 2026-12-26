@@ -1,0 +1,78 @@
+"""The songs that were played, as the plays of the Recorder tell it."""
+
+from dataclasses import dataclass
+
+from eca_bot.core.texts import fold
+from eca_bot.model import Track
+from eca_bot.storage.db import Database
+
+# `resumed` counts the plays that were cut off by leaving or a restart and then went on: with the
+# play that follows them they are one. What failed before anything was heard was not played.
+# The songs of the page are found before anything else is read, so that 100,000 plays take no
+# longer than about 0.1 s.
+_PAGE = """
+WITH resumed AS (
+    SELECT track_key, count(*) AS times FROM plays
+    WHERE guild_id = :guild_id AND reason = 'stopped' AND track_key IS (
+        SELECT later.track_key FROM plays AS later
+        WHERE later.guild_id = :guild_id
+            AND (later.ended_at, later.id) > (plays.ended_at, plays.id)
+            AND NOT (later.reason = 'failed' AND later.listened <= 0)
+        ORDER BY later.ended_at, later.id LIMIT 1
+    )
+    GROUP BY track_key
+),
+songs AS (
+    -- The name is that of the latest play: SQLite takes it from the row with the max().
+    SELECT track_key, requester_name, max(ended_at) AS ended_at, count(*) AS times FROM plays
+    WHERE guild_id = :guild_id AND NOT (reason = 'failed' AND listened <= 0)
+    GROUP BY track_key
+),
+found AS (
+    SELECT *, count(*) OVER () AS total FROM songs
+    WHERE :wanted = '' OR track_key IN (
+        SELECT key FROM tracks WHERE instr(fold(title || char(10) || artist), :wanted)
+    )
+    ORDER BY ended_at DESC, track_key LIMIT :size OFFSET :start
+)
+SELECT total, coalesce(requester_name, ''), ended_at, found.times - coalesce(resumed.times, 0),
+    key, title, artist, duration, url, thumbnail, source
+FROM found JOIN tracks ON key = found.track_key LEFT JOIN resumed ON resumed.track_key = key
+ORDER BY ended_at DESC, key"""
+
+
+@dataclass(frozen=True, slots=True)
+class Heard:
+    track: Track
+    requester_name: str  # of the latest play; empty if it is not known
+    ended_at: float  # the latest play
+    times: int
+
+
+class History:
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    async def page(
+        self, guild_id: int, query: str = "", number: int = 0, size: int = 10
+    ) -> tuple[list[Heard], int]:
+        """Each song once, the latest first, and how many pages there are, at least one.
+
+        `query` is looked for in title and artist. A `number` past the end gives the last page.
+        """
+        wanted = fold(" ".join(query.split()))
+
+        def read(connection, number: int) -> tuple[list[tuple], int]:
+            values = {"guild_id": guild_id, "wanted": wanted, "size": size, "start": number * size}
+            rows = connection.execute(_PAGE, values).fetchall()
+            if rows or not number:
+                return rows, -(-rows[0][0] // size) if rows else 1
+            _, pages = read(connection, 0)
+            return read(connection, pages - 1)
+
+        rows, pages = await self._db.run(lambda con: read(con, number))
+        songs = [
+            Heard(Track(*track), requester_name, ended_at, times)
+            for _, requester_name, ended_at, times, *track in rows
+        ]
+        return songs, pages

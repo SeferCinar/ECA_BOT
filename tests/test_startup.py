@@ -273,7 +273,7 @@ async def test_startup_and_shutdown(program, caplog):
     assert await program.health() == (200, "ok")
     assert "cookies.txt" in caplog.text  # missing, which is only a warning
 
-    assert {"play", "settings"} <= set(program.bot.all_slash_commands)
+    assert {"play", "history", "settings"} <= set(program.bot.all_slash_commands)
     commands, output = program.app.commands, FakeOutput()
     player = commands.player(GUILD)
     (found,) = await commands.search("ok")

@@ -593,7 +593,7 @@ async def test_logs(rig):
 async def test_help_lists_every_command(rig):
     inter = await rig.run("help")
     text = inter.last["embed"].description
-    assert all(f"`/{name}" in text for name in COMMANDS)
+    assert all(f"`/{name}" in text for name in [*COMMANDS, "history"])
     assert "`/volume [vol:]`" in text and len(text) <= 4096
     # Of a command with sub commands only those can be used.
     assert all(f"`/settings {name}" in text for name in SETTINGS) and "`/settings`" not in text

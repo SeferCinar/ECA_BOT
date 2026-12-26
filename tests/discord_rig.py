@@ -20,6 +20,7 @@ from eca_bot.core.commands import Commands
 from eca_bot.core.settings import Settings
 from eca_bot.discord_ui import channels
 from eca_bot.discord_ui.cog import MusicCog
+from eca_bot.discord_ui.library_cog import LibraryCog
 from eca_bot.discord_ui.settings_cog import SettingsCog
 
 
@@ -61,7 +62,8 @@ class DiscordRig(Rig):
         self.cog = MusicCog(self.bot, self.commands, self.settings, self.recorder)
         self.health = SimpleNamespace(problem=None, since=None)
         self.settings_cog = SettingsCog(self.commands, self.settings, self.health)
-        for cog in (self.cog, self.settings_cog):
+        self.library_cog = LibraryCog(self.commands, None, self.cog.cards, self.cog.notices)
+        for cog in (self.cog, self.library_cog, self.settings_cog):
             self.bot.all_slash_commands |= {c.name: c for c in cog.get_slash_commands()}
 
     def inter(self, author=None, channel=None, **options):
@@ -71,12 +73,13 @@ class DiscordRig(Rig):
     async def run(self, name, author=None, channel=None, inter=None, **args):
         """Use a slash command the way disnake does."""
         inter = inter or self.inter(author, channel)
-        await self.cog.cog_before_slash_command_invoke(inter)
+        cog = self.cog if hasattr(self.cog, name) else self.library_cog
+        await cog.cog_before_slash_command_invoke(inter)
         try:
-            await getattr(self.cog, name).callback(self.cog, inter, **args)
+            await getattr(cog, name).callback(cog, inter, **args)
         except Exception as error:
-            await self.cog.cog_slash_command_error(inter, ext.CommandInvokeError(error))
-        await self.cog.cog_after_slash_command_invoke(inter)
+            await cog.cog_slash_command_error(inter, ext.CommandInvokeError(error))
+        await cog.cog_after_slash_command_invoke(inter)
         await settle()
         return inter
 
@@ -95,6 +98,14 @@ class DiscordRig(Rig):
         """Press a button by its number the way disnake does."""
         inter = self.inter(author, component=True)
         await view._scheduled_task(view.children[button], inter)
+        await settle()
+        return inter
+
+    async def choose(self, view, menu, choice, author=None):
+        """Choose from a menu by its number, an option by its number or value."""
+        item, inter = view.children[menu], self.inter(author, component=True)
+        inter.values = [item.options[choice].value if isinstance(choice, int) else choice]
+        await view._scheduled_task(item, inter)
         await settle()
         return inter
 

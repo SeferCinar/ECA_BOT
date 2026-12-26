@@ -11,9 +11,10 @@ from eca_bot.core.events import Event
 from eca_bot.core.settings import SETTINGS
 from eca_bot.core.texts import format_time
 from eca_bot.discord_ui.text import plain_title, safe, title_of
-from eca_bot.model import QueueItem, Track
+from eca_bot.model import Track
 from eca_bot.player.audio import FILTERS
 from eca_bot.player.player import Player
+from eca_bot.storage.history import Heard
 
 RESULTS = 5
 PAGE = 10
@@ -62,10 +63,13 @@ def page_count(player: Player) -> int:
 def queue_embed(player: Player, page: int = 0) -> disnake.Embed:
     items, lines = player.queue.items, []
     if player.current is not None:
-        lines += [f"🎵 **Şimdi çalıyor:** {_line(player.current)}", ""]
+        lines += [
+            f"🎵 **Şimdi çalıyor:** {_line(player.current.track, player.current.requester.name)}",
+            "",
+        ]
     start = page * PAGE
     for number, item in enumerate(items[start : start + PAGE], start + 1):
-        lines.append(f"**{number}.** {_line(item)}")
+        lines.append(f"**{number}.** {_line(item.track, item.requester.name)}")
     embed = disnake.Embed(
         title="📋 Kuyruk",
         description="\n".join(lines) if items else "\n".join([*lines, "📭 Kuyruk boş!"]),
@@ -76,9 +80,25 @@ def queue_embed(player: Player, page: int = 0) -> disnake.Embed:
     return embed
 
 
-def _line(item: QueueItem) -> str:
-    title = title_of(item.track, 100, address_limit=200)
-    return f"{title} · {_length(item.track)} · {safe(item.requester.name, 40)}"
+def history_embed(songs: list[Heard], query: str, number: int, pages: int) -> disnake.Embed:
+    """Page `number`, from 0, of the songs played so far, or of those that match `query`."""
+    lines = []
+    for place, heard in enumerate(songs, number * PAGE + 1):
+        line = f"**{place}.** {_line(heard.track, heard.requester_name)}"
+        line += f" · <t:{int(heard.ended_at)}:R>"
+        lines.append(f"{line} · {heard.times} kez" if heard.times > 1 else line)
+    embed = disnake.Embed(
+        title=f"📜 Geçmiş: {safe(query, 200)}" if query else "📜 Geçmiş",
+        description="\n".join(lines),
+        color=disnake.Color.blurple(),
+    )
+    embed.set_footer(text=f"Sayfa {number + 1}/{pages} · Menüden seçilen şarkı kuyruğa eklenir")
+    return embed
+
+
+def _line(track: Track, requester_name: str) -> str:
+    title = title_of(track, 100, address_limit=200)
+    return f"{title} · {_length(track)} · {safe(requester_name, 40) or 'Bilinmiyor'}"
 
 
 def _length(track: Track) -> str:

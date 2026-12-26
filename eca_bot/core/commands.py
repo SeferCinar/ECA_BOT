@@ -82,7 +82,7 @@ class Commands:
         self._changes: set[asyncio.Task] = set()  # of settings
         self._stopped = False
         self._closed = False
-        # The ends of the play() and add_track() calls going on, by guild, oldest first.
+        # The ends of the play() and add_tracks() calls going on, by guild, oldest first.
         self._adding: dict[int, list[asyncio.Future[None]]] = {}
 
     @property
@@ -130,8 +130,6 @@ class Commands:
                     return await self._add(call, earlier, tracks[:1])
                 case links.Collection(ref):
                     title, tracks = await self._youtube.collection(ref, COLLECTION_LIMIT)
-                    if not tracks:
-                        raise UserError("📭 Bu listede çalınabilecek şarkı yok!")
                     return await self._add(call, earlier, tracks, title)
                 case links.Video(video_id):
                     link = f"https://www.youtube.com/watch?v={video_id}"
@@ -141,12 +139,27 @@ class Commands:
                     return await self._add_link(call, earlier, f"url:{link}", link)
 
     async def add_track(self, guild_id: int, track: Track, actor: Actor) -> Added:
-        """Queue a song that search() found."""
+        """Queue one song, see add_tracks()."""
+        return await self.add_tracks(guild_id, [track], actor)
+
+    async def add_tracks(
+        self,
+        guild_id: int,
+        tracks: list[Track],
+        actor: Actor,
+        *,
+        title: str | None = None,
+        action: str = "add_track",
+    ) -> Added:
+        """Queue songs that search() found or that are stored: their addresses are not checked.
+
+        `title` is that of the list they are from, `action` what the log calls this.
+        """
         with (
-            self._recorded(_Call("add_track", guild_id, actor)) as call,
+            self._recorded(_Call(action, guild_id, actor)) as call,
             self._in_line(guild_id) as earlier,
         ):
-            return await self._add(call, earlier, [track])
+            return await self._add(call, earlier, tracks, title)
 
     async def search(
         self, text: str, actor: Actor | None = None, guild_id: int | None = None
@@ -188,6 +201,8 @@ class Commands:
         tracks: list[Track],
         title: str | None = None,
     ) -> Added:
+        if not tracks:
+            raise UserError("📭 Bu listede çalınabilecek şarkı yok!")
         if earlier:
             await asyncio.wait(earlier)
         items = [QueueItem(track, call.actor.requester) for track in tracks]

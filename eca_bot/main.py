@@ -22,6 +22,7 @@ from eca_bot.core.settings import Settings
 from eca_bot.discord_ui.channels import bot_channel, stop_look_ups
 from eca_bot.discord_ui.cog import MusicCog
 from eca_bot.discord_ui.idle import IdleWatcher
+from eca_bot.discord_ui.library_cog import LibraryCog
 from eca_bot.discord_ui.presence import Presence
 from eca_bot.discord_ui.replies import DISCORD_ERRORS
 from eca_bot.discord_ui.returning import Returner
@@ -31,6 +32,7 @@ from eca_bot.player.player import Player
 from eca_bot.player.ticker import Ticker
 from eca_bot.storage.db import BrokenDatabase, CopyFailed, Database, NewerDatabase
 from eca_bot.storage.files import DATABASE, require_writable, set_aside
+from eca_bot.storage.history import History
 from eca_bot.storage.meta import Meta
 from eca_bot.storage.queues import QueueStore
 from eca_bot.storage.recorder import Recorder
@@ -165,6 +167,9 @@ class App:
         self.presence = Presence(self.bot, self.commands)
         self.presence.start()
         self.bot.add_cog(SettingsCog(self.commands, settings, self.health))
+        self.bot.add_cog(
+            LibraryCog(self.commands, History(self.database), self.cog.cards, self.cog.notices)
+        )
         self.web = await serve_health(lambda: self.ready, config.port)
         self._connecting = True
         await self.bot.start(config.token)

@@ -67,7 +67,7 @@ class MusicCog(
         self._bot = bot
         self._commands = commands
         self._recorder = recorder
-        self._cards = CardManager(bot, commands, settings)
+        self.cards = CardManager(bot, commands, settings)
         self._card_view: CardView | None = None
         self.notices = Notices(bot, commands, settings)
         self._closing: asyncio.Task | None = None
@@ -75,13 +75,13 @@ class MusicCog(
     async def cog_load(self) -> None:
         self._card_view = CardView(self._commands)
         self._bot.add_view(self._card_view)
-        self._cards.start()
+        self.cards.start()
         self.notices.start()
 
     async def close(self) -> None:
         """Finish the cards. To be awaited before the bot closes; disnake only unloads cogs."""
         self.notices.stop()
-        await self._cards.stop()
+        await self.cards.stop()
 
     def cog_unload(self) -> None:
         self._closing = asyncio.create_task(self.close())  # nothing is left if it was awaited
@@ -96,7 +96,7 @@ class MusicCog(
     async def cog_after_slash_command_invoke(
         self, inter: disnake.ApplicationCommandInteraction
     ) -> None:
-        self._cards.offer(inter.guild_id, inter.channel)
+        self.cards.offer(inter.guild_id, inter.channel)
 
     async def cog_slash_command_error(
         self, inter: disnake.ApplicationCommandInteraction, error: Exception
@@ -107,7 +107,7 @@ class MusicCog(
 
     async def _ensure_voice(self, inter: disnake.Interaction) -> None:
         await ensure_voice(inter, self._commands)
-        self._cards.use(inter.guild_id, inter.channel)
+        self.cards.use(inter.guild_id, inter.channel)
 
     def _checking(self, inter: disnake.Interaction, action: str):
         """Around the checks before a command, so that the log shows the refused ones too."""
@@ -202,7 +202,7 @@ class MusicCog(
     async def previous(self, inter: disnake.ApplicationCommandInteraction):
         before = self._commands.player(inter.guild_id).current
         item = await self._do(inter, "previous")
-        self._cards.use(inter.guild_id, inter.channel)
+        self.cards.use(inter.guild_id, inter.channel)
         if item is before:
             await answer(inter, "⏮️ Şarkı başa sarıldı!")
         else:
@@ -221,7 +221,7 @@ class MusicCog(
     @ext.slash_command(description="Müziği devam ettir")
     async def resume(self, inter: disnake.ApplicationCommandInteraction):
         await self._do(inter, "resume")
-        self._cards.use(inter.guild_id, inter.channel)  # it may have started the queue
+        self.cards.use(inter.guild_id, inter.channel)  # it may have started the queue
         await answer(inter, "▶️ Müzik devam ediyor!")
 
     @ext.slash_command(description="Şarkıda belirli bir yere atla")
