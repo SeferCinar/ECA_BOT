@@ -259,6 +259,11 @@ class YouTube:
             return
 
         warnings = answer.get("warnings") or []
+        if not isinstance(warnings, list) or not all(isinstance(w, str) for w in warnings):
+            # The job is no longer in _running, so it must be settled here or never.
+            self._fail(call, YouTubeError("other", "unexpected answer from the worker: warnings"))
+            self._pump()
+            return
         for warning in warnings:
             logger.info("yt-dlp warning: %s", warning)
         bad_cookies = any(classify(warning) == "cookies" for warning in warnings)

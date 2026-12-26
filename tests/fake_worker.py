@@ -78,6 +78,8 @@ def answer(number, op, args):
             return
         case "warning":
             extra = {"warnings": [value]}
+        case "raw-warnings":
+            extra = {"warnings": json.loads(value)}
         case "malformed":
             send(json.dumps({"id": number, "ok": {"tracks": [{"nonsense": 1}]}}))
             return

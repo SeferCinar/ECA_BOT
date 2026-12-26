@@ -342,6 +342,16 @@ async def test_malformed_answer_is_a_youtube_error(start):
         await start().search("malformed")
 
 
+@pytest.mark.parametrize("warnings", ["[5]", "5", '{"a": 1}', '["text", null]'])
+async def test_malformed_warnings_do_not_strand_the_caller(start, warnings):
+    youtube = start()
+    worker = await pid(youtube)
+    with pytest.raises(YouTubeError, match="unexpected answer"):
+        await asyncio.wait_for(youtube.search(f"raw-warnings:{warnings}"), 5)
+    assert len(of_kind(youtube, "youtube_job_failed")) == 1
+    assert await asyncio.wait_for(pid(youtube), 5) == worker
+
+
 async def test_error_output_never_blocks_the_worker(start):
     assert (await start().search("noise"))[0].title == "noise"
 

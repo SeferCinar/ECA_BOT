@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from eca_bot.model import QueueItem
 
 _LOOP_MODES = ("off", "song", "queue")
+_REASONS = ("ended", "skipped", "failed", "stopped", "back")
 
 
 class Queue:
@@ -64,6 +65,8 @@ class Queue:
 
     def advance(self, current: QueueItem | None, reason: str) -> QueueItem | None:
         """Finish `current` for `reason` and take the item to play next."""
+        if reason not in _REASONS:
+            raise ValueError(f"unknown reason: {reason!r}")
         if current is not None:
             if reason == "ended" and self.loop == "song":
                 return current

@@ -104,6 +104,21 @@ def test_upcoming_matches_advance(loop, queued, current):
     assert upcoming is queue.advance(current, "ended")
 
 
+@pytest.mark.parametrize("current", [None, A])
+def test_advance_rejects_an_unknown_reason(current):
+    queue = make(B)
+    with pytest.raises(ValueError):
+        queue.advance(current, "finished")
+    assert queue.items == [B] and list(queue.history) == []
+
+
+def test_back_puts_current_ahead_of_waiting_items():
+    queue = make(C)
+    queue.history.append(A)
+    assert queue.back(B) is A
+    assert queue.items == [B, C]
+
+
 def test_back_returns_previous_and_keeps_current():
     queue = make(B)
     queue.advance(A, "ended")
