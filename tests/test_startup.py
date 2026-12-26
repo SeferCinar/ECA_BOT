@@ -495,7 +495,19 @@ async def test_new_cookie_file_is_used_without_a_restart(program, tmp_path, monk
     await until(lambda: again.app.health.problem == "cookies")
     await asyncio.sleep(0.1)
     assert await again.end() == 0
-    assert len(again.rows(told)) == len(again.rows(checks)) == 1
+    assert len(again.rows(checks)) == 1
+    assert len(again.rows(told)) == 2  # again, as there was no server to tell it in
+
+
+@pytest.mark.parametrize("news", ["ready", "resumed"])
+async def test_notices_learn_that_discord_is_back(program, monkeypatch, news):
+    program.start()
+    await program.ready()
+    calls = []
+    monkeypatch.setattr(program.app.cog.notices, "on_connected", lambda: calls.append(news))
+    program.bot.dispatch(news)
+    await until(lambda: calls)
+    assert await program.end() == 0
 
 
 async def test_shutdown_during_a_check(program, monkeypatch, caplog):

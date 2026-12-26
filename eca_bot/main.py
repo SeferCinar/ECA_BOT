@@ -212,6 +212,7 @@ class App:
         self._was_ready.set()
         logger.info("✅ Discord'a bağlanıldı: %s, %d sunucu", self.bot.user, len(self.bot.guilds))
         self.idle.on_connected()
+        self.cog.notices.on_connected()
         self.presence.on_ready()
         await self.returner.on_ready()
 
@@ -220,6 +221,7 @@ class App:
         logger.info("✅ Discord bağlantısı geri geldi.")
         self.returner.on_resumed()
         self.idle.on_connected()
+        self.cog.notices.on_connected()
         self.presence.on_resumed()
 
     async def _on_disconnect(self) -> None:

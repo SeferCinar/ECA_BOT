@@ -4,6 +4,7 @@ file used."""
 import asyncio
 import json
 import logging
+import math
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
@@ -11,7 +12,7 @@ from pathlib import Path
 
 from eca_bot.core.events import Event, EventBus
 from eca_bot.storage.meta import Meta
-from eca_bot.youtube.client import Access, YouTube
+from eca_bot.youtube.client import YouTube
 from eca_bot.youtube.errors import ACCESS_PROBLEMS, YouTubeError
 from eca_bot.youtube.worker import clean_cookies
 
@@ -21,7 +22,7 @@ LOOK_SECONDS = 60.0  # between two looks at the cookie file, and at whether a ch
 # How long after the last check the next one is due.
 CHECK_INTERVAL = 24 * 3600.0
 PROBLEM_INTERVAL = 6 * 3600.0  # while there is a problem, or a cookie file nobody has tried
-SUSPICION_INTERVAL = 600.0
+SUSPICION_INTERVAL = 600.0  # doubled after each check of a suspicion that had no result
 FIRST_CHECK = 300.0  # seconds after the very first start
 ALERT_INTERVAL = 24 * 3600.0  # between two alerts about the same problem
 BLOCKED_JOBS = 3  # so many in a row are suspicious
@@ -85,21 +86,36 @@ class _State:
     """What a restart must not forget. All times are wall-clock times."""
 
     checked: float  # when the last check began
-    file: _Stamp  # the cookie file that was used last
-    untested: bool = False  # nobody knows yet whether that file works
-    problem: str | None = None
-    since: float | None = None
+
+    # The cookie file
+    file: _Stamp  # the one that was used last
+    untested: bool = False  # nobody knows yet whether it works
+
+    # What is wrong
+    found: str | None = None  # by the last check that had a result
+    songs_blocked: bool = False  # until one plays, whatever a check finds
+    since: float | None = None  # when `problem` became what it is
     serious: bool = False  # songs ran into the problem, or it came with a new cookie file
-    by_songs: bool = False  # it is known from blocked songs, whatever a check says
-    told: bool = False  # in Discord
-    alerts: dict[str, float] = field(default_factory=dict)  # when each problem was told last
+    trouble: list[str] = field(default_factory=list)  # what jobs ran into, not checked yet
+    fruitless: int = 0  # checks of that without a result
+
+    # What people know
+    told: bool = False  # that there is a problem, and not yet that it is over
+    alerts: dict[str, float] = field(default_factory=dict)  # when each problem was seen last
+    waiting: dict | None = None  # the last news, until somebody has seen it
+
+    @property
+    def problem(self) -> str | None:
+        """The one to tell about. The others explain why songs are blocked."""
+        return self.found or ("blocked" if self.songs_blocked else None)
 
 
 class Health:
     """Checks our access to YouTube once a day, and when something else looks like a problem.
 
     Every check is a request to YouTube, so there are few. Emits "youtube_alert",
-    "youtube_recovered" and "cookies_changed".
+    "youtube_recovered" and "cookies_changed", and again after a restart if no
+    "youtube_news_posted" came back: only then has somebody seen it.
 
     Songs mostly come in another way than the video of a check. So what only a check has run into
     is no alert, except for bad cookies.
@@ -119,10 +135,9 @@ class Health:
         self._meta = meta
         self._cookies = cookies
         self._clock = clock
-        self._state: _State | None = None  # not loaded yet
-        self._unsaved = False
+        self._state: _State | None = None  # only while it runs
+        self._unsaved = asyncio.Event()
         self._seen: _Stamp | str = "not looked at yet"  # the cookie file at the last look
-        self._trouble: set[str] = set()  # problems that jobs seem to have, not checked yet
         self._blocked = 0  # resolve jobs in a row
         self._failing: set[str] = set()  # steps that failed the last time
         bus.subscribe(self._on_event)
@@ -138,18 +153,30 @@ class Health:
 
     async def run(self) -> None:
         """Until it is cancelled. Nothing else ends it."""
-        while True:
-            if self._state is None:
-                await self._try(self._load)
-            if self._state is not None:
-                await self._try(self._look_at_the_file)
-                await self._try(self._check_if_due)
-                if self._unsaved:
-                    await self._try(self._save)
-            await asyncio.sleep(LOOK_SECONDS)
+        try:
+            while True:
+                if self._state is None:
+                    await self._try(self._load)
+                if self._state is not None:
+                    await self._try(self._look_at_the_file)
+                    await self._try(self._check_if_due)
+                await self._pause()
+        finally:
+            self._state = None  # nothing could be stored any more
 
-    async def _try(self, step: Callable[[], Awaitable[None]]) -> None:
-        """Log what goes wrong, once per streak."""
+    async def _pause(self) -> None:
+        """Until the next look. What happens meanwhile is stored at once, a restart may be near."""
+        end = time.monotonic() + LOOK_SECONDS
+        while (left := end - time.monotonic()) > 0:
+            try:
+                await asyncio.wait_for(self._unsaved.wait(), left)
+            except TimeoutError:
+                return
+            if not await self._try(self._save):
+                await asyncio.sleep(end - time.monotonic())
+
+    async def _try(self, step: Callable[[], Awaitable[None]]) -> bool:
+        """Log what goes wrong, once per streak. Returns whether nothing did."""
         name = step.__name__
         try:
             await step()
@@ -157,8 +184,9 @@ class Health:
             level = logging.DEBUG if name in self._failing else logging.ERROR
             logger.log(level, "watching over YouTube failed in %s", name, exc_info=True)
             self._failing.add(name)
-        else:
-            self._failing.discard(name)
+            return False
+        self._failing.discard(name)
+        return True
 
     # --- What is remembered ---
 
@@ -168,15 +196,17 @@ class Health:
         if state is None:  # the first start
             checked = self._clock() - CHECK_INTERVAL + FIRST_CHECK
             state = _State(checked, await asyncio.to_thread(_stamp, self._cookies))
-            self._unsaved = True
+            self._unsaved.set()
         self._state = state
+        if state.waiting is not None:
+            self._emit_waiting()
 
     async def _save(self) -> None:
-        self._unsaved = False
+        self._unsaved.clear()
         try:
             await self._meta.set(KEY, json.dumps(asdict(self._state)))
         except Exception:
-            self._unsaved = True
+            self._unsaved.set()
             raise
 
     # --- The cookie file ---
@@ -192,31 +222,39 @@ class Health:
             self._tell_not_checked(await asyncio.to_thread(_condition, self._cookies))
 
     def _tell_not_checked(self, condition: str) -> None:
+        state = self._state
         if condition != _USABLE:
-            self._state.untested = False  # there is nothing to find out
-        text = _NOT_USABLE.get(condition, _NOT_CHECKED)
-        self._tell_changed(text, condition, "warning")
+            state.untested = False  # there is nothing to find out
+            if state.found == "cookies":
+                self._learn(None, state.songs_blocked)  # it was about cookies that are gone
+        if condition == _USABLE:
+            self._tell_changed(_NOT_CHECKED, condition, "warning")
+        else:
+            text = _NOT_USABLE[condition] + _TROUBLE.get(self.problem, "")
+            self._tell_changed(text, condition, "warning", self.problem)
 
-    def _tell_changed(self, text: str, condition: str, level: str) -> None:
-        self._bus.emit(
-            "cookies_changed", text, level=level, file=condition, reason=self._state.problem
-        )
+    def _tell_changed(
+        self, text: str, condition: str, level: str, reason: str | None = None
+    ) -> None:
+        """`reason` is the problem that `text` tells about."""
+        self._tell("cookies_changed", text, level, file=condition, reason=reason)
 
-    # --- Checking ---
+    # --- Events ---
 
     def _on_event(self, event: Event) -> None:
+        if self._state is None:
+            return
         if event.kind == "youtube_auth_problem":
             self._suspect(event.data["reason"])
+        elif event.kind == "youtube_news_posted":
+            self._was_seen(event.data["about"], event.data["reason"])
         elif event.kind not in ("youtube_job_finished", "youtube_job_failed"):
             return
         elif event.data["name"] != "resolve" or not event.data["youtube"]:
             return
         elif event.kind == "youtube_job_finished":
             self._blocked = 0
-            # Songs also play without cookies, so for those this proves nothing.
-            self._trouble &= {"cookies"}
-            if self.problem in ("bot_check", "blocked"):
-                self._recover()
+            self._song_plays()
         elif event.data["kind"] != "blocked":
             self._blocked = 0
         else:
@@ -225,29 +263,52 @@ class Health:
                 self._blocked = 0
                 self._songs_are_blocked()
 
+    def _song_plays(self) -> None:
+        state, before = self._state, self.problem
+        # Songs also play without cookies, so for those this proves nothing.
+        found = "cookies" if state.found == "cookies" else None
+        trouble = [reason for reason in state.trouble if reason == "cookies"]
+        if (found, False, trouble) == (state.found, state.songs_blocked, state.trouble):
+            return
+        state.trouble = trouble
+        self._learn(found, False)
+        if before is not None and self.problem is None:
+            self._recover(before)
+
     def _songs_are_blocked(self) -> None:
+        self._learn(self._state.found, True)
         if self.problem == "blocked" and self._state.serious:
-            self._state.by_songs = self._unsaved = True
             self._alert()  # it may be another day
         else:
             self._suspect("blocked")
 
     def _suspect(self, reason: str) -> None:
         """Have it checked, unless it is known, or something that explains it."""
-        problem = self.problem
-        if problem == "cookies" or (problem is not None and self._state.serious):
-            if ACCESS_PROBLEMS.index(problem) <= ACCESS_PROBLEMS.index(reason):
-                return
-        self._trouble.add(reason)
+        state, problem = self._state, self.problem
+        if problem == "cookies":
+            known = not state.untested  # else it is about the file before
+        else:
+            known = problem is not None and state.serious
+        if known and ACCESS_PROBLEMS.index(problem) <= ACCESS_PROBLEMS.index(reason):
+            return
+        if reason not in state.trouble:
+            state.trouble.append(reason)
+            state.fruitless = 0
+            self._unsaved.set()
+
+    # --- Checking ---
 
     async def _check_if_due(self) -> None:
-        if self._trouble:
-            interval = SUSPICION_INTERVAL
-        elif self._state.problem or self._state.untested:
+        state = self._state
+        if state.trouble:
+            # An outage may last for days.
+            pause = SUSPICION_INTERVAL * 2 ** min(max(state.fruitless - 1, 0), 10)
+            interval = min(pause, PROBLEM_INTERVAL)
+        elif state.problem or state.untested:
             interval = PROBLEM_INTERVAL
         else:
             interval = CHECK_INTERVAL
-        if self._is_over(self._state.checked, interval):
+        if self._is_over(state.checked, interval):
             await self._check()
 
     def _is_over(self, since: float, interval: float) -> bool:
@@ -256,96 +317,133 @@ class Health:
 
     async def _check(self) -> bool:
         """Returns whether anything was found out."""
-        self._state.checked, self._unsaved = self._clock(), True
+        state = self._state
+        state.checked = self._clock()
         await self._try(self._save)  # before the request: a restart must not repeat it
         try:
             access = await self._youtube.check()
         except YouTubeError as error:
             logger.info("could not check the access to YouTube: %s", error)
-            access = None
+            self._found_nothing_out()
+            return False
         except Exception:
-            self._trouble.clear()
+            self._found_nothing_out()
             raise
         condition = await asyncio.to_thread(_condition, self._cookies)
-        if access is not None and condition == _USABLE and not access.login:
+        if condition == _USABLE and not access.login:
             condition = _NO_LOGIN
-        # Also what came up in the meantime: it has the same reason.
-        trouble, self._trouble = self._trouble, set()
-        self._conclude(access, trouble, condition)
-        return access is not None
+        self._conclude(access.problem, condition)
+        return True
 
-    def _conclude(self, access: Access | None, trouble: set[str], condition: str) -> None:
-        """`access` is None if the check found out nothing, `trouble` is what jobs ran into."""
+    def _found_nothing_out(self) -> None:
+        """What songs ran into stays to be checked."""
         state = self._state
-        found = access.problem if access is not None else state.problem
-        # Only a song that plays tells that songs are no longer blocked, no check does.
-        songs_blocked = "blocked" in trouble or state.by_songs
-        problem = found or ("blocked" if songs_blocked else None)
-        if access is None:
-            has_news = problem is not None and bool(trouble)
-        else:
-            has_news = found == problem or bool(trouble) or state.untested
-        if not has_news:
+        self._unsaved.set()
+        if not state.trouble:
             return
-        by_songs = songs_blocked and problem == "blocked"
-        self._unsaved = True
-        if state.untested and access is not None:
-            self._note(problem)
-            self._tell_new_file(access, condition, by_songs)
+        state.fruitless += 1
+        if self.problem in state.trouble or "blocked" in state.trouble:  # known without a check
+            state.serious = True
+            self._alert()
+
+    def _conclude(self, found: str | None, condition: str) -> None:
+        state, before = self._state, self.problem
+        # Also what came up during the check: it has the same reason.
+        in_trouble, state.trouble, state.fruitless = bool(state.trouble), [], 0
+        self._learn(found, state.songs_blocked)
+        problem = self.problem
+        if problem is not None:
+            state.serious = state.serious or in_trouble or state.songs_blocked
+        if state.untested:
+            self._tell_new_file(condition)
         elif problem is None:
-            self._recover()
+            if before is not None:
+                self._recover(before)
+        elif found is None and problem == before and not in_trouble:
+            pass  # songs were blocked, and none was tried since
+        elif problem == "cookies" or state.serious:
+            self._alert(condition)
         else:
-            self._note(problem)
-            state.serious = state.serious or bool(trouble)
-            if problem == "cookies" or state.serious:
-                self._alert(condition)
-            else:
-                logger.warning("a check ran into a problem, but no song did: %s", problem)
-        state.by_songs = by_songs
+            logger.warning("a check ran into a problem, but no song did: %s", problem)
 
-    def _tell_new_file(self, access: Access, condition: str, by_songs: bool) -> None:
-        state = self._state
+    def _learn(self, found: str | None, songs_blocked: bool) -> None:
+        state, before = self._state, self.problem
+        state.found, state.songs_blocked = found, songs_blocked
+        if self.problem != before:
+            state.since = self._clock() if self.problem else None
+        if self.problem is None:
+            state.serious = False
+        self._unsaved.set()
+
+    # --- Telling ---
+
+    def _tell_new_file(self, condition: str) -> None:
+        state, problem = self._state, self.problem
         state.untested = False
-        if state.problem is not None:  # this message is as good as an alert
-            state.serious = state.told = True
-            state.alerts[state.problem] = self._clock()
+        if problem is not None:  # this message is as good as an alert
+            state.serious = True
         if condition != _USABLE:
-            text = _NOT_USABLE[condition] + _TROUBLE.get(state.problem, "")
+            text = _NOT_USABLE[condition] + _TROUBLE.get(problem, "")
         else:
-            text = _NEW_FILE[access.problem]
-            if by_songs and access.problem is None:
-                text += _STILL_BLOCKED
-        fine = state.problem is None and condition in (_USABLE, _MISSING)
-        self._tell_changed(text, condition, "info" if fine else "warning")
-
-    def _note(self, problem: str | None) -> None:
-        state = self._state
-        if problem is None:
-            state.problem = state.since = None
-            state.serious = state.by_songs = state.told = False
-        elif problem != state.problem:
-            state.problem, state.since = problem, self._clock()
+            text = _NEW_FILE[state.found]
+            if state.found is None:
+                state.alerts.pop("cookies", None)  # that was about others
+                if state.songs_blocked:
+                    text += _STILL_BLOCKED
+        fine = problem is None and condition in (_USABLE, _MISSING)
+        self._tell_changed(text, condition, "info" if fine else "warning", problem)
 
     def _alert(self, condition: str = _USABLE) -> None:
-        problem, last = self._state.problem, self._state.alerts.get(self._state.problem)
-        if last is not None and not self._is_over(last, ALERT_INTERVAL):
+        """Once a day for each problem. But people must not be left with older news that they are
+        yet to see."""
+        state, problem = self._state, self.problem
+        if state.waiting is not None:
+            if state.waiting["data"]["reason"] == problem and not state.waiting["end"]:
+                return
+        elif not self._is_over(state.alerts.get(problem, -math.inf), ALERT_INTERVAL):
             return
-        self._state.alerts[problem], self._state.told = self._clock(), True
         text = _ALERTS[problem]
         if problem == "bot_check" and condition != _USABLE:
             text = _BOT_CHECK_WITHOUT_COOKIES
-        self._bus.emit("youtube_alert", text, level="warning", reason=problem)
+        self._tell("youtube_alert", text, "warning", reason=problem)
 
-    def _recover(self) -> None:
-        problem, told = self._state.problem, self._state.told
-        if problem is None:
-            return
-        self._note(None)
-        self._unsaved = True
-        if told:
-            self._bus.emit("youtube_recovered", _RECOVERED, reason=problem)
+    def _recover(self, problem: str) -> None:
+        """`problem` is over, and there is no other."""
+        state = self._state
+        if state.waiting is not None and state.waiting["end"]:
+            logger.info("a problem with YouTube is over before its last end was seen: %s", problem)
+        elif state.told:
+            self._tell("youtube_recovered", _RECOVERED, "info", reason=problem, told=True)
+        elif state.waiting is not None and state.waiting["data"]["reason"] is not None:
+            state.waiting = None
+            self._bus.emit("youtube_recovered", _RECOVERED, reason=problem, told=False)
         else:
             logger.info("a problem with YouTube that was no alert is over: %s", problem)
+
+    def _tell(self, kind: str, text: str, level: str, **data) -> None:
+        # With no problem left the news are the end of the last one.
+        news = {"kind": kind, "text": text, "level": level, "data": data}
+        self._state.waiting = news | {"end": self.problem is None}
+        self._unsaved.set()
+        self._emit_waiting()
+
+    def _emit_waiting(self) -> None:
+        news = self._state.waiting
+        self._bus.emit(news["kind"], news["text"], level=news["level"], **news["data"])
+
+    def _was_seen(self, kind: str, reason: str | None) -> None:
+        """At least one server has these news."""
+        state = self._state
+        waiting = state.waiting
+        if waiting and (waiting["kind"], waiting["data"]["reason"]) == (kind, reason):
+            state.told, state.waiting = state.told and not waiting["end"], None
+        if kind != "youtube_recovered" and reason is not None:
+            state.told = True
+            if self.problem is not None:
+                state.alerts[reason] = self._clock()
+            else:  # it was solved while they were being sent
+                self._recover(reason)
+        self._unsaved.set()
 
 
 def _parse(stored: str) -> _State | None:
@@ -355,11 +453,15 @@ def _parse(stored: str) -> _State | None:
         if state.file is not None:
             size, modified = state.file
             state.file = int(size), int(modified)
+        if not {state.found, *state.trouble} <= {None, *ACCESS_PROBLEMS}:
+            raise ValueError("no known problem")
         if state.problem is not None:
-            if state.problem not in ACCESS_PROBLEMS:
-                raise ValueError("no known problem")
             state.since = float(state.since)
         state.alerts = {problem: float(when) for problem, when in state.alerts.items()}
+        if (news := state.waiting) is not None:
+            needed = {"kind", "text", "level", "data", "end"}
+            if not needed <= news.keys() or "reason" not in news["data"]:
+                raise ValueError("no news")
         return state
     except (AttributeError, TypeError, ValueError) as error:
         logger.warning("ignored what was stored about the access to YouTube: %r", error)
