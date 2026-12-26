@@ -77,3 +77,5 @@ Bot çalarken kanaldan atılır:
 | Yeniden deploy | 25 sn | İmaj sunucudaydı, yalnızca alan adı değişti (2026-12-26) |
 | `/play` ile ilk ses arası | 8,8 sn | İlk şarkı: arama 4,3 sn, adres bulma 4,0 sn, başlatma 0,4 sn; çerezsiz, WARP'sız |
 | Kartta sanatçı | görünüyor | Kullanıcı doğruladı (2026-12-26) |
+| Çalarken bellek | 141 MB | Bot, FFmpeg ve YouTube işçisi birlikte (cgroup, 2026-12-26) |
+| Çalarken CPU | bir çekirdeğin %21'i | 30 sn ortalama; **hedef %10'un altı, tutmadı**, nedeni araştırılıyor |
