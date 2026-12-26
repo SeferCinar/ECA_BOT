@@ -159,11 +159,18 @@ class MusicCog(
         self,
         inter: disnake.ApplicationCommandInteraction,
         query: str = ext.Param(description="Şarkı adı veya YouTube linki"),
+        download: str = ext.Param(
+            default="off",
+            choices={"aç": "on", "kapat": "off"},
+            description="Açarsan şarkı MP3 olarak müzik klasörüne de kaydedilir (listeler hariç)",
+        ),
     ):
         await inter.response.defer()
         with self._checking(inter, "play"):
             await self._ensure_voice(inter)
-        added = await self._commands.play(inter.guild_id, query, actor_of(inter))
+        added = await self._commands.play(
+            inter.guild_id, query, actor_of(inter), download=download == "on"
+        )
         await answer(inter, added_text(added))
 
     @ext.slash_command(description="YouTube'da şarkı ara ve seç")

@@ -3,6 +3,8 @@ import logging
 import subprocess
 import threading
 from collections import deque
+from collections.abc import Iterator
+from typing import IO
 
 from eca_bot.core.redact import redact
 from eca_bot.model import Stream
@@ -49,6 +51,36 @@ def _one_line(text: object) -> str:
     return str(text).replace("\r", "").replace("\n", "")
 
 
+def address_args(input: str, headers: dict, proxy: str | None = None) -> list[str]:
+    """The options for reading `input`, to be given before it. A file needs none."""
+    if not input.lower().startswith(("http://", "https://")):
+        return []
+    args = ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
+    lines = ""
+    for name, value in headers.items():
+        name, value = _one_line(name), _one_line(value)
+        if name.lower() == "user-agent":
+            args += ["-user_agent", value]
+        else:
+            lines += f"{name}: {value}\r\n"
+    if lines:
+        args += ["-headers", lines]
+    if proxy:
+        args += ["-http_proxy", proxy]
+    return args
+
+
+def error_lines(errors: IO[bytes]) -> Iterator[str]:
+    """What FFmpeg writes to `errors` until it closes that, without secrets."""
+    line_start = True
+    while chunk := errors.readline(ERROR_LINE_LIMIT):
+        # The rest of an overlong line is dropped: cut off from its beginning, a secret in it
+        # could not be recognised.
+        if line_start and (line := redact(chunk.decode("utf-8", "replace").strip())):
+            yield line
+        line_start = chunk.endswith(b"\n")
+
+
 def ffmpeg_args(
     input: str,
     *,
@@ -62,19 +94,7 @@ def ffmpeg_args(
         raise ValueError(f"unknown filter: {filter!r}")
 
     args = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "warning"]
-    if input.lower().startswith(("http://", "https://")):
-        args += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
-        lines = ""
-        for name, value in headers.items():
-            name, value = _one_line(name), _one_line(value)
-            if name.lower() == "user-agent":
-                args += ["-user_agent", value]
-            else:
-                lines += f"{name}: {value}\r\n"
-        if lines:
-            args += ["-headers", lines]
-        if proxy:
-            args += ["-http_proxy", proxy]
+    args += address_args(input, headers, proxy)
     if start > 0:
         args += ["-ss", f"{start:.2f}"]
     args += ["-i", input, "-vn"]
@@ -258,17 +278,10 @@ class Deck:
         self._process.wait()
 
     def _read_errors(self) -> None:
-        line_start = True
         with self._process.stderr as errors:
-            while chunk := errors.readline(ERROR_LINE_LIMIT):
-                # The rest of an overlong line is dropped: cut off from its beginning,
-                # a secret in it could not be recognised.
-                if line_start:
-                    line = redact(chunk.decode("utf-8", "replace").strip())
-                    if line:
-                        with self._changed:
-                            self._error_lines.append(line)
-                line_start = chunk.endswith(b"\n")
+            for line in error_lines(errors):
+                with self._changed:
+                    self._error_lines.append(line)
 
 
 def open_deck(

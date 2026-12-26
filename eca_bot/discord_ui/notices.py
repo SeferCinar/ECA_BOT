@@ -13,10 +13,13 @@ from eca_bot.core.events import Event
 from eca_bot.core.settings import Settings
 from eca_bot.discord_ui.channels import NotKnownYet, chosen_channel
 from eca_bot.discord_ui.replies import DISCORD_ERRORS, NO_MENTIONS
+from eca_bot.discord_ui.text import title_of
 
 logger = logging.getLogger(__name__)
 
 KINDS = ("playback_halted", "voice_lost", "autoplay_failed")  # events that are posted
+# How the saving of one song ended.
+SAVE_KINDS = ("track_saved", "save_failed")
 # These are for every guild. The newest replaces the others, and one that nobody could get is kept:
 # an alert comes only once a day.
 YOUTUBE_KINDS = ("youtube_alert", "youtube_recovered", "cookies_changed")
@@ -26,7 +29,7 @@ RETRY_SECONDS = 5.0
 RETRY_LIMIT = 300.0  # an older notice helps nobody
 _NETWORK_ERRORS = (OSError, aiohttp.ClientError)
 
-_Topic = tuple[int, str | None, bool]  # guild, setting, "about YouTube"
+_Topic = tuple[int, str | None, bool, str | None]  # guild, setting, "about YouTube", song
 
 
 @dataclass(eq=False, slots=True)
@@ -47,12 +50,20 @@ class _Notice:
     created: float
     kind: str | None = None  # of the event it tells about, if there is one
     news: _News | None = None
+    song: str | None = None  # the id of the only queue item it is about
     was_kept: bool = False  # it failed before, which the log has
 
     @property
     def topic(self) -> _Topic:
         """A newer notice takes the place of one with the same topic."""
-        return self.guild_id, self.setting, self.news is not None
+        return self.guild_id, self.setting, self.news is not None, self.song
+
+
+def _save_text(event: Event) -> str:
+    title = title_of(event.data["track"])
+    if event.kind == "track_saved":
+        return f"💾 Kütüphaneye kaydedildi: **{title}**"
+    return f"⚠️ Kütüphaneye kaydedilemedi: **{title}**\n{event.data['reason']}"
 
 
 class Notices:
@@ -129,6 +140,9 @@ class Notices:
         now = time.monotonic()
         if event.kind in KINDS:
             self._start_post(_Notice(event.guild_id, event.message, None, None, now, event.kind))
+        elif event.kind in SAVE_KINDS:
+            notice = _Notice(event.guild_id, _save_text(event), None, None, now, song=event.op)
+            self._start_post(notice)
         elif event.kind == "playback_returned":
             self._returned[event.guild_id] = now
         elif event.kind in YOUTUBE_KINDS:

@@ -9,6 +9,7 @@ from disnake.ext import commands as ext
 from fakes import settle, song
 
 from eca_bot.core.commands import Commands
+from eca_bot.core.errors import UserError
 from eca_bot.core.events import Event, EventBus
 from eca_bot.discord_ui import card_manager, channels, cog, notices, pickers
 from eca_bot.discord_ui.cog import MusicCog
@@ -74,6 +75,7 @@ async def test_every_command_is_registered():
             options[command.name, option.name] = option
     assert set(options) == {
         ("play", "query"),
+        ("play", "download"),
         ("search", "query"),
         ("seek", "position"),
         ("remove", "position"),
@@ -88,6 +90,8 @@ async def test_every_command_is_registered():
     assert limits["remove"][0] == 1
     assert [c.value for c in options["loop", "mode"].choices] == ["off", "song", "queue"]
     assert options["filter", "effect"].choices and options["autoplay", "state"].choices
+    assert [c.name for c in options["play", "download"].choices] == ["aç", "kapat"]
+    assert not options["play", "download"].required
 
     assert [type(view).__name__ for view in bot.persistent_views] == ["CardView"]
     bot.remove_cog("MusicCog")
@@ -101,9 +105,9 @@ async def test_play_defers_first(rig):
     order = []
     play, connect = rig.commands.play, rig.voice.connect
 
-    async def spy_play(*args):
+    async def spy_play(*args, **options):
         order.append(("play", inter.names.copy()))
-        return await play(*args)
+        return await play(*args, **options)
 
     async def spy_connect(**options):
         order.append(("connect", inter.names.copy()))
@@ -795,6 +799,70 @@ async def test_notice_is_given_up(rig, short_retries, monkeypatch, end):
     await asyncio.sleep(0.03)
     assert len(rig.text.requests) == count and posted(rig.text) == []
     assert len(rig.of_kind("notice_not_sent")) == (0 if end == "stop" else 1)
+
+
+@pytest.fixture
+def loose_text(rig):
+    """The channel of the commands. Two requests at once are fine there: a card and a notice."""
+    send = rig.text.request
+
+    async def request(name):
+        rig.text.busy = 0
+        await send(name)
+        rig.text.busy = 0
+
+    rig.text.request = request
+    return rig.text
+
+
+async def test_saved_song_is_told(rig, loose_text):
+    rig.youtube.found = found("@everyone *Bir*")
+    held = rig.library.saving = asyncio.get_running_loop().create_future()
+    inter = await rig.run("play", query="x", download="on")
+    assert "birazdan" in inter.text and posted(loose_text) == []
+    held.set_result(None)
+    await until(lambda: posted(loose_text))
+    assert posted(loose_text) == ["💾 Kütüphaneye kaydedildi: **@everyone \\*Bir\\***"]
+    (message,) = [m for m in loose_text.messages if m.shown["content"]]
+    assert message.shown["allowed_mentions"].to_dict() == {"parse": []}
+
+
+async def test_failed_save_is_told_with_its_reason(rig, loose_text):
+    rig.youtube.found = found("*Bir*")
+    rig.library.saving = UserError("🔇 Neden.")
+    await rig.run("play", query="x", download="on")
+    await until(lambda: posted(loose_text))
+    assert posted(loose_text) == ["⚠️ Kütüphaneye kaydedilemedi: **\\*Bir\\***\n🔇 Neden."]
+
+
+async def test_song_is_saved_only_if_asked(rig):
+    await rig.run("play", query="x")
+    await rig.run("play", query="x", download="off")
+    await settle()
+    assert rig.library.saved == [] and len(rig.queued) == 1
+
+
+async def test_refused_download_is_told_only_to_the_asker(rig, loose_text):
+    rig.youtube.lists["PL1"] = ("Liste", found("a"))
+    link = "https://youtube.com/playlist?list=PL1"
+    inter = await rig.run("play", query=link, download="on")
+    assert is_private(inter) and "Listeler kaydedilemez" in inter.text
+    rig.youtube.found = []
+    assert is_private(await rig.run("play", query="x", download="on"))
+    assert posted(loose_text) == [] and rig.library.saved == [] and rig.title is None
+
+
+async def test_no_news_of_a_save_is_lost_in_an_outage(rig, loose_text, short_retries):
+    rig.cog.notices.use(GUILD, loose_text)
+    loose_text.errors["send"] = OSError("no network")
+    rig.bus.emit("voice_lost", "🔌 koptu", guild_id=GUILD)
+    for name in ("a", "b"):
+        track = Track(f"yt:{name}", name)
+        rig.bus.emit("track_saved", "x", guild_id=GUILD, op=name, track=track)
+    await asyncio.sleep(0.03)
+    loose_text.errors.clear()
+    await until(lambda: len(posted(loose_text)) == 3)
+    assert {text[-5:] for text in posted(loose_text)} == {"koptu", "**a**", "**b**"}
 
 
 async def test_lost_voice_from_the_player_is_posted(playing):

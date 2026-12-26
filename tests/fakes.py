@@ -150,13 +150,30 @@ class FakeResolver:
 
 
 class FakeLibrary:
-    """A music folder with the tracks in `files`, by the name that finds them."""
+    """A music folder with the tracks in `files`, by the name that finds them.
+
+    `saving` is how saving ends: None (well), an exception, or a Future to hold it.
+    """
 
     def __init__(self):
         self.files = {}
+        self.saving = None
+        self.saved = []
 
     async def find(self, name):
         return self.files.get(name)
+
+    async def check(self, track):
+        await asyncio.sleep(0)
+
+    async def save(self, stream):
+        outcome = self.saving
+        if isinstance(outcome, asyncio.Future):
+            outcome = await outcome
+        if isinstance(outcome, Exception):
+            raise outcome
+        self.saved.append(stream.track)
+        return stream.track
 
 
 class MemoryStore:

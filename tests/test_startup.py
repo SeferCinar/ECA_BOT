@@ -315,6 +315,18 @@ async def test_music_folder_is_created(program, caplog, blocked):
     assert await program.end() == 0
 
 
+async def test_half_saved_songs_are_removed_at_the_start(program):
+    music = program.config.data_dir / "music"
+    music.mkdir(parents=True)
+    left, own = music / f"eca-bot-{'0' * 32}.mp3.part", music / "a.mp3.part"
+    left.touch()
+    own.touch()
+    program.start()
+    await program.ready()
+    assert not left.exists() and own.exists()
+    assert await program.end() == 0
+
+
 async def test_settings_survive_a_restart_of_the_program(program, tmp_path):
     program.start()
     await program.ready()

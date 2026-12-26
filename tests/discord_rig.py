@@ -37,9 +37,10 @@ class DiscordRig(Rig):
         super().__init__()
         self.youtube = self.player._loads._resolver = self.resolver = FakeYouTube()
         self.store = MemoryStore()
+        self.library = FakeLibrary()
         self.settings = Settings(self.store, self.bus)
         self.commands = Commands(
-            self.youtube, self.bus, lambda guild_id: self.player, self.settings, FakeLibrary()
+            self.youtube, self.bus, lambda guild_id: self.player, self.settings, self.library
         )
         self.commands.player(GUILD)
         self.guild = FakeGuild()

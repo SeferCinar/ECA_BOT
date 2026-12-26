@@ -1,22 +1,27 @@
 import asyncio
 import logging
 import os
+import shutil
+import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
-from fakes import MemoryStore, Rig, song, stream_of
+from fakes import MemoryStore, Rig, settle, song, stream_of
 from test_commands import FakeYouTube
 
 from eca_bot.core.commands import Commands
+from eca_bot.core.errors import UserError
 from eca_bot.core.settings import Settings
 from eca_bot.core.sources import Sources
 from eca_bot.discord_ui.card import build_embed
 from eca_bot.discord_ui.pages import queue_embed
-from eca_bot.model import Actor, Priority, Requester, Track
+from eca_bot.model import Actor, Priority, Requester, Stream, Track
 from eca_bot.player.interfaces import State
 from eca_bot.player.records import usable
 from eca_bot.storage import library as library_module
+from eca_bot.storage import mp3
 from eca_bot.storage.library import Library
 from eca_bot.youtube.errors import TEXTS, YouTubeError
 
@@ -406,3 +411,384 @@ async def test_autoplay_goes_on_from_the_last_youtube_song(music, rig):
     rig.player.skip(ALI.requester)
     await until(lambda: rig.title == "next")
     assert [video_id for video_id, _ in rig.youtube.searches] == ["first"]
+
+
+# --- Saving ---
+
+ADDRESS = "https://rr1.googlevideo.com/videoplayback?expire=1&sig=SECRET"
+
+# In place of FFmpeg: writes a file that PROBE can read, with the tags it was given. What else it
+# does, the file `mode` in the folder says; `started` gets a line with its process id each time.
+ENCODE = r"""
+import os, sys, time
+args, out = sys.argv[1:], sys.argv[-1]
+folder = os.path.dirname(out)
+mode = open(os.path.join(folder, "mode")).read()
+print(os.getpid(), file=open(os.path.join(folder, "started"), "a"))
+tags = [args[i + 1].partition("=") for i, arg in enumerate(args) if arg == "-metadata"]
+length = "00:01:00.00" if mode == "short" else "00:03:20.02"
+lines = ["Input #0, mp3, from 'x':", "  Metadata:"]
+lines += [f"    {name:16}: {value}" for name, _, value in tags]
+lines += [f"  Duration: {length}, start: 0.0", "  Stream #0:0: Audio: mp3, 48000 Hz", ""]
+with open(out, "wb") as file:
+    file.write("\n".join(lines).encode())
+if mode == "hang":
+    time.sleep(60)
+while mode == "wait" and not os.path.exists(os.path.join(folder, "go")):
+    time.sleep(0.005)
+if mode in ("fail", "full"):
+    url = args[args.index("-i") + 1]
+    print(f"[https @ 0x1] Opening '{url}' for reading", file=sys.stderr)
+    print(f"[in#0 @ 0x2] Error opening input {url}: 403 Forbidden", file=sys.stderr)
+    if mode == "full":
+        print("[out#0/mp3 @ 0x3] Error muxing: No space left on device", file=sys.stderr)
+    sys.exit(1)
+"""
+
+
+@pytest.fixture
+def encoder(music, monkeypatch):
+    """Sets what the stand-in for FFmpeg does."""
+
+    def set_mode(mode):
+        (music / "mode").write_text(mode)
+
+    monkeypatch.setattr(mp3, "ENCODER", [sys.executable, "-I", "-S", "-c", ENCODE])
+    set_mode("ok")
+    return set_mode
+
+
+def saved_files(music):
+    return sorted(set(os.listdir(music)) - {"mode", "started", "go"})
+
+
+def starts(music):
+    log = music / "started"
+    return log.read_text().split() if log.exists() else []
+
+
+def is_running(pid):
+    if os.name == "nt":
+        listed = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True)
+        return str(pid).encode() in listed.stdout
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def outcome_of(rig):
+    """The one event that tells how a save went."""
+    (event,) = [e for e in rig.events if e.kind in ("track_saved", "save_failed")]
+    return event
+
+
+def saved_or_not(rig):
+    return [e.kind for e in rig.events if e.kind in ("track_saved", "save_failed")]
+
+
+async def save(rig, text="x"):
+    """Play the first song that is found, save it, and wait for the end of that."""
+    before = len(saved_or_not(rig))
+    added = await rig.commands.play(GUILD, text, ALI, download=True)
+    await until(lambda: len(saved_or_not(rig)) > before)
+    return added.items[0]
+
+
+def named(title="Şımarık", artist="Tarkan", duration=200, key="yt:a"):
+    return Track(key, title, artist, duration, url="https://www.youtube.com/watch?v=a")
+
+
+async def test_saved_song_can_be_played_by_name(music, rig, encoder):
+    rig.youtube.found = [named()]
+    item = await save(rig)
+    event = outcome_of(rig)
+    assert (event.kind, event.guild_id, event.op) == ("track_saved", GUILD, item.id)
+    assert event.message == "💾 Kütüphaneye kaydedildi: Şımarık"
+    assert saved_files(music) == ["Tarkan - Şımarık.mp3"]
+    added = await rig.commands.play(GUILD, "tarkan - şımarık", ALI)
+    (track,) = [item.track for item in added.items]
+    assert track == Track("file:Tarkan - Şımarık.mp3", "Şımarık", "Tarkan", 200, source="file")
+    assert event.data["track"] == track
+
+
+async def test_song_plays_while_it_is_saved(music, rig, encoder):
+    encoder("wait")
+    rig.youtube.found = [named()]
+    await rig.commands.play(GUILD, "x", ALI, download=True)
+    await until(lambda: rig.player.state is State.PLAYING and starts(music))
+    assert rig.title == "Şımarık" and saved_or_not(rig) == []
+    assert await Library(music).find("tarkan - şımarık") is None  # not before it is whole
+    (music / "go").touch()
+    await until(lambda: saved_or_not(rig))
+    assert outcome_of(rig).kind == "track_saved"
+    # Both used one address.
+    assert [key for key, *_ in rig.youtube.calls] == ["yt:a"]
+
+
+async def test_saves_run_one_at_a_time_and_ask_late(music, rig, encoder):
+    encoder("wait")
+    rig.player.add([song("first")])
+    for name in ("b", "c"):
+        rig.youtube.found = [named(name, key=f"yt:{name}")]
+        await rig.commands.play(GUILD, "x", ALI, download=True)
+    await until(lambda: starts(music))
+    await asyncio.sleep(0.05)
+    assert len(starts(music)) == 1
+    assert [key for key, *_ in rig.youtube.calls] == ["yt:first", "yt:b"]
+    (music / "go").touch()
+    await until(lambda: len(saved_or_not(rig)) == 2)
+    assert saved_files(music) == ["Tarkan - b.mp3", "Tarkan - c.mp3"]
+    # What was found is kept for playing.
+    assert all(usable(item.stream) for item in rig.player.queue.items)
+
+
+@pytest.mark.parametrize("how", ["fail", "short", "timeout", "close", "no program"])
+async def test_broken_save_leaves_nothing(music, rig, encoder, monkeypatch, caplog, how):
+    reason = {
+        "fail": "sesi alınamadı",
+        "short": "yarıda kesildi",
+        "timeout": "dakikada bitmedi",
+        "close": "yeniden başlatılıyor",
+        "no program": "sesi alınamadı",
+    }[how]
+    encoder(how if how in ("fail", "short") else "hang")
+    if how == "timeout":
+        monkeypatch.setattr(library_module, "SAVE_SECONDS", 0.7)
+    elif how == "no program":
+        monkeypatch.setattr(mp3, "ENCODER", ["no-such-program"])
+    rig.youtube.found = [named()]
+    if how == "close":
+        await rig.commands.play(GUILD, "x", ALI, download=True)
+        await until(lambda: starts(music))
+        started = time.monotonic()
+        rig.commands.stop()
+        await rig.commands.close()
+        assert time.monotonic() - started < 0.3
+    else:
+        await save(rig)
+        assert rig.player.state is State.PLAYING
+    event = outcome_of(rig)
+    assert event.kind == "save_failed" and event.level == "warning"
+    assert reason in event.data["reason"] and event.message.endswith(event.data["reason"])
+    assert saved_files(music) == []
+    assert not any(map(is_running, starts(music)))
+    assert "never retrieved" not in caplog.text
+
+
+async def test_closing_tells_about_every_song_that_waits(music, rig, encoder):
+    encoder("hang")
+    for name in "abc":
+        rig.youtube.found = [named(name, key=f"yt:{name}")]
+        await rig.commands.play(GUILD, "x", ALI, download=True)
+    rig.commands.stop()
+    await rig.commands.close()
+    failed = [e.data["track"].title for e in rig.of_kind("save_failed")]
+    assert failed == ["a", "b", "c"] and saved_files(music) == []
+
+
+async def test_save_that_is_cancelled_twice_still_cleans_up(music, library, encoder):
+    encoder("hang")
+    saving = asyncio.create_task(library.save(stream_of(named())))
+    await until(lambda: starts(music))
+    saving.cancel()
+    await asyncio.sleep(0)
+    saving.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await saving
+    await until(lambda: saved_files(music) == [] and not is_running(*starts(music)))
+
+
+@pytest.mark.parametrize(
+    "duration,reason,asked", [(None, "Süresi bilinmiyor", 1), (7201, "2 saatten uzun", 1)]
+)
+async def test_live_and_long_songs_are_refused(music, rig, encoder, duration, reason, asked):
+    rig.youtube.found = [named(duration=duration)]
+    await save(rig)
+    event = outcome_of(rig)
+    assert event.kind == "save_failed" and reason in event.message
+    assert starts(music) == [] and saved_files(music) == []
+    await until(lambda: rig.player.state is State.PLAYING)
+    assert len(rig.youtube.calls) == asked  # by the player
+
+
+async def test_two_hours_are_not_too_long(music, library, encoder):
+    with pytest.raises(UserError, match="yarıda kesildi"):  # the stand-in writes 3:20
+        await library.save(stream_of(named(duration=7200)))
+
+
+@pytest.mark.parametrize("missing,ok", [(0, True), (1, False)])
+async def test_full_disk_is_refused(music, rig, encoder, monkeypatch, missing, ok):
+    free = 2**30 + 200 * 40_000 - missing  # what has to stay, and the song at 320 kbit/s
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(1, 1, free))
+    rig.youtube.found = [named()]
+    await save(rig)
+    if ok:
+        assert outcome_of(rig).kind == "track_saved"
+    else:
+        assert "diskinde" in outcome_of(rig).data["reason"]
+        assert starts(music) == [] and saved_files(music) == []
+
+
+async def test_disk_that_fills_up_meanwhile(music, rig, encoder):
+    encoder("full")
+    rig.youtube.found = [named()]
+    await save(rig)
+    assert "diskinde" in outcome_of(rig).data["reason"] and saved_files(music) == []
+
+
+@pytest.mark.parametrize(
+    "title,artist,name",
+    [
+        ("a/b:c?", "", "a_b_c_"),
+        ('<>:"/\\|?*', "x", "x - _________"),
+        ("../../eca", "", "_.._eca"),
+        ("...", "", "yt_a"),
+        ("...", "Tarkan", "Tarkan - yt_a"),
+        (" Son... ", ". .", "Son"),
+        ("bir\niki\tüç\0dört\x9f\ud83d", "", "bir iki üç dört"),
+        ("CON", "", "_CON"),
+        ("nul.txt", "", "_nul.txt"),
+        ("Com¹ .x", "", "_Com¹ .x"),
+        ("CON", "AC/DC", "AC_DC - CON"),
+        ("x" * 300, "", "x" * 146),
+        ("x" * 145 + ". y", "", "x" * 145),
+        ("歌" * 150, "", "歌" * 82),  # 246 bytes
+        ("🎵" * 150, "", "🎵" * 61),
+    ],
+)
+async def test_odd_titles_become_valid_names(music, library, encoder, title, artist, name):
+    track = await library.save(stream_of(named(title, artist)))
+    assert track.key == f"file:{name}.mp3"
+    assert saved_files(music) == [f"{name}.mp3"]
+    assert len(f"{name}.mp3") <= 150 and len(f"{name}.mp3.part".encode()) <= 255
+    assert library.path(track).parent == music.resolve()
+
+
+@pytest.mark.parametrize("there", ["Tarkan - Şımarık.mp3", "TARKAN - simarik.ogg"])
+async def test_song_that_is_there_is_not_fetched(music, rig, encoder, there):
+    put(music, there)
+    rig.player.add([song("first")])
+    rig.youtube.found = [named()]
+    await save(rig)
+    assert "zaten kütüphanede" in outcome_of(rig).data["reason"]
+    assert starts(music) == [] and saved_files(music) == [there]
+    assert [key for key, *_ in rig.youtube.calls] == ["yt:first"]
+
+
+async def test_local_file_is_not_saved_again(music, rig, encoder):
+    put(music, "a.mp3")
+    await save(rig, "a")
+    assert "zaten kütüphanede" in outcome_of(rig).data["reason"]
+    assert starts(music) == [] and saved_files(music) == ["a.mp3"]
+
+
+async def test_file_that_appears_meanwhile_is_not_overwritten(music, rig, encoder, monkeypatch):
+    encoder("wait")
+    rig.youtube.found = [named()]
+    await rig.commands.play(GUILD, "x", ALI, download=True)
+    await until(lambda: starts(music))
+    file = put(music, "Tarkan - Şımarık.mp3", OGG)
+    before = file.read_bytes()
+    if os.name == "posix":  # even if it came after the last look
+        monkeypatch.setattr(Library, "_names", lambda self: [])
+    (music / "go").touch()
+    await until(lambda: saved_or_not(rig))
+    assert "zaten kütüphanede" in outcome_of(rig).data["reason"]
+    assert file.read_bytes() == before and saved_files(music) == [file.name]
+
+
+async def test_folder_that_cannot_be_written(tmp_path, encoder, caplog):
+    (tmp_path / "blocked").touch()
+    with pytest.raises(UserError, match="klasörüne yazılamadı"):
+        await Library(tmp_path / "blocked").save(stream_of(named()))
+    assert caplog.records
+
+
+async def test_missing_folder_is_created(tmp_path, music, encoder):
+    encoder("ok")
+    folder = tmp_path / "new"
+    with pytest.raises(UserError, match="sesi alınamadı"):  # the stand-in finds no `mode` there
+        await Library(folder).save(stream_of(named()))
+    assert folder.is_dir()
+
+
+@pytest.mark.parametrize("mode", ["fail", "full"])
+async def test_address_never_reaches_the_log(music, rig, encoder, caplog, mode):
+    caplog.set_level(logging.DEBUG)
+    encoder(mode)
+    track = named()
+    rig.youtube.found = [track]
+    rig.youtube.results["yt:a"] = Stream(ADDRESS, {"Cookie": "SECRET"}, track, None)
+    await save(rig)
+    assert "403 Forbidden" in caplog.text  # but the reason does
+    told = caplog.text + "".join(f"{event.message} {event.data}" for event in rig.events)
+    for part in ("googlevideo", "videoplayback", "SECRET"):
+        assert part not in told
+
+
+async def test_link_is_saved_under_its_real_name(music, rig, encoder):
+    full = Track("yt:dQw4w9WgXcQ", "Başlık", "Sanatçı", 200)
+    rig.youtube.results[full.key] = stream_of(full)
+    rig.player.add([song("first")])
+    await save(rig, "https://youtu.be/dQw4w9WgXcQ")
+    assert saved_files(music) == ["Sanatçı - Başlık.mp3"]
+    assert [key for key, *_ in rig.youtube.calls].count(full.key) <= 2  # the real one shares them
+
+
+async def test_failed_lookup_is_the_reason(music, rig, encoder):
+    rig.player.add([song("first")])
+    rig.youtube.results["yt:a"] = YouTubeError("unavailable", "Private video")
+    rig.youtube.found = [named()]
+    await save(rig)
+    assert outcome_of(rig).data["reason"] == TEXTS["unavailable"]
+
+
+async def test_refused_command_saves_nothing(music, rig, encoder):
+    rig.youtube.lists["PL1"] = ("Liste", [named()])
+    with pytest.raises(UserError, match="Listeler kaydedilemez"):
+        await rig.commands.play(GUILD, "https://youtube.com/playlist?list=PL1", ALI, download=True)
+    assert rig.youtube.asked == []  # nobody waits for the list either
+    rig.youtube.found = []
+    with pytest.raises(UserError, match="Sonuç bulunamadı"):
+        await rig.commands.play(GUILD, "x", ALI, download=True)
+    await settle()
+    assert saved_or_not(rig) == [] and rig.title is None and rig.queued == []
+
+
+async def test_leftovers_are_removed_and_nothing_else(music, library):
+    part = f"eca-bot-{'0a' * 16}.mp3.part"
+    others = [
+        "Tarkan - Şımarık.mp3.part",
+        "Tarkan - Şımarık.mp3",
+        f"x{part}",
+        f"{part}2",
+        part.replace("0a", "0A"),
+        part.replace("0a", "0g"),
+    ]
+    if os.name == "nt":
+        others.remove(part.replace("0a", "0A"))  # the same file
+    for name in (part, *others):
+        put(music, name)
+    folder = f"eca-bot-{'1b' * 16}.mp3.part"
+    (music / folder).mkdir()
+    library.remove_leftovers()
+    assert saved_files(music) == sorted([*others, folder])
+    Library(music / "none").remove_leftovers()
+
+
+def test_command_for_ffmpeg():
+    stream = Stream(ADDRESS, {"User-Agent": "ua", "Referer": "r"}, named("a=b\n c\0"), None)
+    args = mp3.mp3_args(stream, Path("out.mp3.part"))
+    assert args[: len(mp3.ENCODER)] == mp3.ENCODER
+    if os.name == "posix":
+        assert args[0] == "nice"
+    before, after = args[: args.index("-i")], args[args.index("-i") + 1 :]
+    assert "-reconnect" in before and before[before.index("-user_agent") + 1] == "ua"
+    assert before[before.index("-headers") + 1] == "Referer: r\r\n"
+    options = dict(zip(after, after[1:], strict=False))
+    assert after[0] == ADDRESS and after[-1] == "out.mp3.part"
+    assert (options["-c:a"], options["-q:a"], options["-f"]) == ("libmp3lame", "2", "mp3")
+    assert options["-threads"] == "1" and "-vn" in after
+    assert "title=a=b c" in after and "artist=Tarkan" in after

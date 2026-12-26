@@ -6,6 +6,7 @@ Prints one line per component and exits with 1 if something is missing. Needs no
 network.
 """
 
+import asyncio
 import os
 import subprocess
 import sys
@@ -20,11 +21,14 @@ from tempfile import TemporaryDirectory
 from eca_bot.config import data_dir
 from eca_bot.core.redact import redact
 from eca_bot.logs import use_utf8
+from eca_bot.model import Stream, Track
 from eca_bot.player.audio import FILTERS, SILENCE, ffmpeg_args
 from eca_bot.storage.files import require_writable
+from eca_bot.storage.library import Library
 
 TIMEOUT = 20
 BYTES_PER_SECOND = 48000 * 4
+HEADERS = {"User-Agent": "selfcheck", "Accept": "*/*"}
 
 
 def run(*args: str) -> bytes:
@@ -74,14 +78,12 @@ def yt_dlp_ejs() -> str:
 def audio() -> str:
     """Decode a tone the way the player does, so that FFmpeg has to know all our options."""
     with TemporaryDirectory() as folder:
-        tone = Path(folder, "tone.wav")
-        source = "sine=frequency=440:duration=1"
-        run("ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", source, str(tone))
+        tone = _tone(folder, 1)
         with _served(folder) as address:
             for name, (_, _, speed) in FILTERS.items():
                 args = ffmpeg_args(
                     f"{address}/{tone.name}",
-                    headers={"User-Agent": "selfcheck", "Accept": "*/*"},
+                    headers=HEADERS,
                     start=0.0,
                     filter=name,
                     normalize=True,
@@ -92,6 +94,31 @@ def audio() -> str:
                 if seconds < 0.75 or not any(sound):
                     raise RuntimeError(f"{name}: {seconds:.2f} s of sound, silent or too short")
     return f"{len(FILTERS)} filters"
+
+
+def mp3() -> str:
+    """Save a song the way the bot does. The library then has to understand what this FFmpeg tells
+    about the file."""
+    title, artist, seconds = "Işıl Şöğüç", "Çağrı İğdır", 3
+    with TemporaryDirectory() as folder:
+        tone, music = _tone(folder, seconds + 0.5), Path(folder, "music")
+        with _served(folder) as address:
+            track = Track("url:selfcheck", title, artist, seconds)
+            song = Stream(f"{address}/{tone.name}", HEADERS, track, None)
+            asyncio.run(Library(music).save(song))
+        found = asyncio.run(Library(music).find(f"{artist} - {title}"))
+    if found is None:
+        raise RuntimeError("the saved file was not found or could not be read")
+    if (found.title, found.artist, found.duration) != (title, artist, seconds):
+        raise RuntimeError(f"wrong details: {found}")
+    return f"{found.artist} - {found.title}, {found.duration} s"
+
+
+def _tone(folder: str, seconds: float) -> Path:
+    file = Path(folder, "tone.wav")
+    source = f"sine=frequency=440:duration={seconds}"
+    run("ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", source, str(file))
+    return file
 
 
 @contextmanager
@@ -133,6 +160,7 @@ CHECKS: dict[str, Callable[[], str]] = {
     "dave": dave,
     "yt-dlp-ejs": yt_dlp_ejs,
     "audio": audio,
+    "mp3": mp3,
     "timezone": timezone,
     "data": data,
 }

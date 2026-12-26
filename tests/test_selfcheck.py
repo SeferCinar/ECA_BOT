@@ -1,14 +1,17 @@
 import os
 import subprocess
+import sys
 import urllib.request
 from ctypes.util import find_library
 
 import pytest
 
 from eca_bot import selfcheck
+from eca_bot.core.errors import UserError
 from eca_bot.player.audio import FILTERS
+from eca_bot.storage import library, mp3
 
-NAMES = "ffmpeg deno opus dave yt-dlp-ejs audio timezone data".split()
+NAMES = "ffmpeg deno opus dave yt-dlp-ejs audio mp3 timezone data".split()
 
 
 def test_every_component_has_a_line(monkeypatch, capsys):
@@ -100,3 +103,30 @@ def test_audio_that_is_missing_short_or_silent(ffmpeg, sound):
     ffmpeg.sound = sound
     with pytest.raises(RuntimeError):
         selfcheck.CHECKS["audio"]()
+
+
+# In place of FFmpeg: writes what it would print about the file, with some of it replaced.
+ENCODE = """
+import sys
+args, wrong = sys.argv[2:], sys.argv[1].split("|")
+tags = [args[i + 1].partition("=") for i, arg in enumerate(args) if arg == "-metadata"]
+lines = ["Input #0, mp3, from 'x':", "  Metadata:"]
+lines += [f"    {name:16}: {value}" for name, _, value in tags]
+lines += ["  Duration: 00:00:03.55, start: 0.0", "  Stream #0:0: Audio: mp3, 44100 Hz"]
+text = "\\n".join(lines).replace(*wrong)
+open(args[-1], "wb").write(text.encode())
+"""
+PRINT = "import sys; sys.stderr.buffer.write(open(sys.argv[1], 'rb').read())"
+
+
+@pytest.mark.parametrize("wrong", [None, "ş|s", "ğ|g", "03.55|02.10", "03.55|13.55", "Audio|Video"])
+def test_mp3_has_to_be_what_was_saved(monkeypatch, wrong):
+    monkeypatch.setattr(selfcheck, "run", lambda *args: open(args[-1], "wb").close())
+    python = [sys.executable, "-I", "-S", "-c"]
+    monkeypatch.setattr(library, "PROBE", [*python, PRINT])
+    monkeypatch.setattr(mp3, "ENCODER", [*python, ENCODE, wrong or "nothing|nothing"])
+    if wrong is None:
+        assert "Şöğüç" in selfcheck.CHECKS["mp3"]()
+        return
+    with pytest.raises((RuntimeError, UserError)):
+        selfcheck.CHECKS["mp3"]()

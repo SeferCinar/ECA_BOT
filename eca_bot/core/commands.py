@@ -12,6 +12,7 @@ from typing import Any
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
 from eca_bot.core.redact import redact
+from eca_bot.core.saves import Saves
 from eca_bot.core.settings import Settings, check, shown
 from eca_bot.core.texts import UNEXPECTED
 from eca_bot.model import Actor, Priority, QueueItem, Track
@@ -30,6 +31,7 @@ _STOPPED = "🔄 Bot yeniden başlatılıyor, birazdan tekrar dene."
 _CANCELLED = "🚫 Komut yarıda kesildi."
 _NOT_SAVED = "⚠️ Şimdi geçerli ama kaydedilemedi: bot yeniden başlayınca eski ayara döner."
 _EMPTY_LIST = "📭 Bu listede çalınabilecek şarkı yok!"
+_NO_LISTS = "❌ Listeler kaydedilemez! `download` ile tek bir şarkı aç ya da listeyi onsuz çal."
 _BAD_SEEK = "❌ Geçersiz konum! Örnek: `1:30`, `90`, `+15`, `-10`"
 _SEEK = re.compile(r"([+-]?)\s*(?:(?:(\d{1,9}):)?(\d{1,9}):)?(\d{1,9})", re.ASCII)
 
@@ -78,6 +80,7 @@ class Commands:
     ) -> None:
         self._youtube = youtube
         self._library = library
+        self._saves = Saves(youtube, library, bus)
         self._bus = bus
         self._make_player = make_player
         self._settings = settings
@@ -107,32 +110,41 @@ class Commands:
         return self._players[guild_id]
 
     def stop(self) -> None:
-        """Refuse every command from now on. Those going on may finish."""
+        """Refuse every command from now on. Those going on may finish, but no song is saved."""
         self._stopped = True
+        self._saves.stop()
 
     async def close(self) -> None:
-        """Stop looking up the details of queued links."""
+        """Stop looking up the details of queued links, and saving songs."""
         self._closed = True
         for task in self._lookups:
             task.cancel()
-        await asyncio.gather(*self._lookups, return_exceptions=True)
+        await asyncio.gather(self._saves.close(), *self._lookups, return_exceptions=True)
 
     # --- Adding songs ---
 
-    async def play(self, guild_id: int, text: str, actor: Actor) -> Added:
+    async def play(
+        self, guild_id: int, text: str, actor: Actor, *, download: bool = False
+    ) -> Added:
         """Queue what `text` stands for: a link, a list, a file or the first search result.
 
-        Songs are queued in the order of the calls, however long YouTube takes for each.
+        Songs are queued in the order of the calls, however long YouTube takes for each. With
+        `download` the song is also saved in the music folder. Nobody waits for that: how it ends,
+        the event track_saved or save_failed tells.
         """
         with (
             self._recorded(_Call("play", guild_id, actor)) as call,
             self._in_line(guild_id) as earlier,
         ):
+            if download and isinstance(links.parse(text), links.Collection):
+                raise UserError(_NO_LISTS)
             title, tracks = await self._find(text)
             added = await self._add(call, earlier, tracks, title)
             # At position 0 the player asks for it right now.
             if _is_bare_link(title, tracks) and added.position and not self._closed:
                 self._start_look_up(self.player(guild_id), added.items[0])
+            if download:
+                self._saves.add(self.player(guild_id), added.items[0])
             return added
 
     async def find(self, text: str) -> tuple[str | None, list[Track]]:

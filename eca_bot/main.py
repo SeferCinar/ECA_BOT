@@ -145,6 +145,7 @@ class App:
         settings = Settings(SettingsStore(self.database), self.bus)
         await settings.load()
         library = Library(_music_folder(config))
+        await asyncio.to_thread(library.remove_leftovers)
         sources = Sources(self.youtube, library)
         self.commands = Commands(
             self.youtube,
