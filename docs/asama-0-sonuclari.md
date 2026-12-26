@@ -95,3 +95,6 @@ Düzeltme ac4b076 ile sunucuda: toplam %22,3'ten %13,1'e, ses gönderme %18,3'te
 Kalan yük kesin açıklanmadı. Windows'ta aynı gönderme işi aralıksız %0,7-0,9, saniyede 50 kez uyanarak
 %1,4 tuttu; dizüstü işlemcide düşük saat hızı bunu büyütüyor olabilir. DAVE şifrelemesi ölçülmedi.
 Opus karmaşıklığını 9'dan 5'e indirmek kodlamayı yalnızca beşte bir azaltıyor, bu yüzden yapılmadı.
+
+Sunucuda bir şarkı iki kez 403 aldı, üçüncüde açıldı; arada 6 sn sessizlik oldu (ac4b076).
+Aynısı bu bilgisayarda da oluştu: o şarkının adreslerinin 10'da 5'i sakattı. Düzeltmeyle 10 denemenin 10'u çaldı.
