@@ -106,7 +106,7 @@
 
 - [ ] **Step 3: Yerelde Docker ile çalıştır.** Bu bilgisayarda FFmpeg yok; imaj `python:3.14-slim` + `ffmpeg` + `libopus0`. Expected: kullanıcı 60 sn boyunca kesintisiz ses duyar, ton 20. saniyede değişir.
 
-- [ ] **Step 4: Kopma denemesi.** Çalarken kullanıcı botu kanaldan atar. `is_connected()` ve `guild.voice_client` değerlerinin zamanla değişimini sonuç dosyasına yaz. disnake bu durumda `after` bildirimini vermeyebilir; Görev 10 bu yüzden ona güvenmez.
+- [ ] **Step 4: Kopma denemesi.** Çalarken kullanıcı botu kanaldan atar. `is_connected()` ve `guild.voice_client` değerlerinin zamanla değişimini sonuç dosyasına yaz. disnake bu durumda `after` bildirimini vermeyebilir; Görev 9 ve 12 bu yüzden ona güvenmez.
 
 - [ ] **Step 5: Sonucu yaz, commit'le.** Ses yoksa yedek discord.py + davey 0.1.7'dir; fark yalnızca `eca_bot/discord_ui/` içinde kalır.
 
@@ -331,7 +331,7 @@ class YouTube:
     async def close(self) -> None
 ```
 
-Protokol: istek `{"id":1,"op":"resolve","args":{...}}`, yanıt `{"id":1,"ok":{...}}` veya `{"id":1,"error":"..."}`. İşçinin stdout'u yalnızca protokoldür; yt-dlp çıktısı stderr'e gider.
+Protokol: istek `{"id":1,"op":"resolve","args":{...}}`, yanıt `{"id":1,"ok":{...}}` veya `{"id":1,"error":"..."}`; ikisinde de `"warnings":["..."]` bulunabilir. İşçinin stdout'u yalnızca protokoldür; yt-dlp çıktısı stderr'e gider.
 
 - [ ] **Step 1: Testleri yaz.** `tests/fake_worker.py` aynı protokolü konuşur; sorgu metnine göre bekler, çöker, hata verir ya da bozuk satır basar.
 
@@ -344,6 +344,8 @@ Protokol: istek `{"id":1,"op":"resolve","args":{...}}`, yanıt `{"id":1,"ok":{..
 | `test_now_runs_before_queued_prefetch` | `slots=1`, bekleyen PREFETCH ve NOW: önce NOW |
 | `test_garbage_line_is_ignored` | JSON olmayan satır sonraki yanıtı bozmaz |
 | `test_error_is_classified` | `Sign in to confirm...` → `kind == "bot_check"` |
+| `test_cookie_warning_is_reported` | yanıt başarılı ama `warnings` içinde "cookies are no longer valid" var → sonuç döner, `youtube_auth_problem` olayı (`level="warning"`, `reason="cookies"`) yazılır |
+| `test_bot_check_with_cookie_warning_is_cookies` | hata `bot_check` ve aynı uyarı → `YouTubeError.kind == "cookies"` |
 | `test_artist_sources` (mapping) | sırayla: `artists` listesi → `"A, B"`; yoksa `artist`; yoksa kanal, `"Rick Astley - Topic"` → `"Rick Astley"` |
 | `test_rejected_address_falls_through` (mapping) | sınama işlevi ilk biçime 403, ikinciye 206 verir → ikinci seçilir; hepsi 403 → ikinci denemeye geçilir; o da 403 → hata metninde `403` |
 | `test_first_attempt_success_skips_second` (mapping) | `visionos` çalışınca varsayılan istemciler hiç denenmez |
@@ -355,6 +357,7 @@ Protokol: istek `{"id":1,"op":"resolve","args":{...}}`, yanıt `{"id":1,"ok":{..
   - `resolve`: `YoutubeDL` ile `noplaylist=True`, `socket_timeout=15`, `js_runtimes={"deno": {}}`. YouTube için sırayla iki deneme: (1) `player_client=["visionos"]`, cookie'siz; (2) yt-dlp'nin varsayılan istemcileri, varsa cookie ve PO token ile. Her denemede yalnızca ses içeren biçimler kaliteye göre sıralanır (yoksa sesli video), her adres 2 baytlık `Range` isteğiyle sınanır ve ilk kabul edilen döner. Hiçbiri kabul edilmezse hata `HTTP Error 403: Forbidden` olur. Neden: 2026-12-26 denemesinde varsayılan istemcinin (`TVHTML5`) adresleri üç şarkıda çoğunlukla 403, arada 206 verdi; `VISIONOS` 15 adresin 15'inde 206 verdi. YouTube dışı adresler sınanmaz. Yanıtta `url`, `http_headers`, başlık, sanatçı, süre, kapak. Track'te sanatçı zaten varsa (YT Music'ten) korunur.
   - `search`: ytmusicapi `songs`; boşsa yt-dlp `ytsearch`. `related`: `get_watch_playlist(radio=True)`; boşsa yt-dlp `RD<id>` listesi. `collection`: ytmusicapi (`MPRE` albüm); hata verirse cookie'li yt-dlp düz liste.
   - Cookie dosyası işçi açılırken geçici bir kopyaya alınır; yt-dlp asıl dosyayı değiştiremez.
+  - yt-dlp geçersiz cookie'yi hata olarak değil yalnızca uyarı olarak bildirir. İşçi, yt-dlp uyarılarını kendi `logger`'ı ile toplar ve yanıta ekler; uyarı metni hata metniyle birleştirilmez. İstemci her uyarıyı `classify` ile türüne ayırır; Aşama 2'deki cookie uyarısı `youtube_auth_problem` olayını dinler.
   - Her iş için `youtube_job_started/finished/failed` olayı: `op`, süre, hata türü.
 - [ ] **Step 4: Run** → PASS.
 - [ ] **Step 5: Gerçek YouTube ile dene** (CI'da çalışmaz, `-m live`): `uv run pytest -m live -q`; bir arama, bir `resolve`, bir `related`. Yerelde Deno yoksa Görev 13'teki imajda çalıştırılır.
