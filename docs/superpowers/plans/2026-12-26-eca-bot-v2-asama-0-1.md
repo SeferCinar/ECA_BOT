@@ -389,7 +389,7 @@ class Player:
                  make_deck: Callable[..., Deck] = open_deck, clock: Callable[[], float] = time.monotonic)
     state; current: QueueItem | None; position: float; queue: Queue
     volume: int; crossfade: int; filter: str | None; normalize: bool; autoplay: bool
-    async def attach(self, output: Output) -> None      # kuyrukta şarkı varsa başlatır
+    async def attach(self, output: Output) -> None      # kullanıcının eklediği şarkı bekliyorsa başlatır
     async def detach(self) -> None                      # çalan şarkı kuyruğun başına döner
     def add(self, items: list[QueueItem]) -> None
     def skip(self, by: Requester) -> QueueItem; def previous(self) -> QueueItem; def stop(self) -> None
@@ -444,7 +444,7 @@ Kurallar: `skip`, `pause`, `seek` çalan şarkı yoksa; `pause` ve `seek` ayrıc
 | `test_early_end_resumes_from_position` | 200 sn'lik şarkı 90'da biter: yeni deck `start≈90`, `track_resumed`; ikinci kopuşta `track_failed` |
 | `test_end_within_10s_is_normal` | 200 sn'lik şarkı 192'de biter: `reason="ended"` |
 | `test_unknown_duration_end_is_normal` | `duration=None`: bitince `ended`, crossfade hazırlığı yok |
-| `test_three_failures_halt_and_keep_queue` | 5 şarkı, hepsi hatalı: 3 `track_failed`, `playback_halted`, `IDLE`, kuyrukta 2 şarkı |
+| `test_three_failures_halt_and_keep_queue` | 5 şarkı, hepsi hatalı: 3 `track_failed`, `playback_halted`, `IDLE`, 5 şarkı da kuyrukta (kaldırılmış veya gizli olanlar geri konmaz) |
 | `test_success_resets_failure_count` | hata, hata, 30 sn çalan şarkı, hata: durmaz |
 | `test_stalled_audio_is_treated_as_drop` | `PLAYING`, bağlı, konum 15 sn ilerlemedi: erken bitiş gibi işlenir |
 | `test_reconnect_within_60s_continues` | `connected=False` → `RECONNECTING`; `True` → `PLAYING` |
@@ -557,7 +557,7 @@ def parse_seek(text: str, current: float) -> float    # v1 kuralları: 1:30, 90,
 |---|---|
 | `test_artist_has_own_field` | "Sanatçı" alanı var; sanatçı boşsa alan yok |
 | `test_long_and_markdown_titles` | 300 karakter → 256; "Sıradaki" alanında `*_~` kaçırılmış |
-| `test_failed_reason_on_card` | son `track_failed` nedeni kartta, sonraki `track_started` ile kalkar |
+| `test_failed_reason_on_card` | son `track_failed` nedeni kartta, sonraki şarkı bitince kalkar |
 | `test_buttons_have_stable_ids` | `np:previous np:pause np:skip np:shuffle np:loop np:autoplay`, `timeout is None` |
 | `test_edits_are_coalesced` | 1 sn içinde 10 değişiklik → en fazla 2 düzenleme |
 | `test_kick_detected_after_5s` | `me_in_voice` 5 sn boyunca `False` → `alive is False`; 2 sn sonra düzelirse `True` kalır |
@@ -568,7 +568,7 @@ def parse_seek(text: str, current: float) -> float    # v1 kuralları: 1:30, 90,
 - [ ] **Step 2: Run** `uv run pytest tests/test_card.py tests/test_voice_output.py tests/test_cog.py -q` → FAIL.
 - [ ] **Step 3: `voice.py`.** `Mixer`'ı saran `disnake.AudioSource`. `after` bildirimi yalnızca loglanır, akış için kullanılmaz. 5 saniyelik bekleme gereklidir: disnake yeniden bağlanırken botu bir an kanaldan çıkmış gösterir. `close()` → `vc.disconnect(force=True)`.
 - [ ] **Step 4: `card.py`.** v1 `now_playing.py` görünümü + sanatçı ve hata satırı. Sunucuda tek kart; çalarken 15 sn'de bir güncellenir.
-- [ ] **Step 5: `cog.py`.** Komutlar: `join leave play search skip previous stop pause resume queue nowplaying seek loop filter crossfade volume remove clear shuffle autoplay logs help`. Parametre adları v1 ile aynı. `leave` kuyruğu korur (v1 siliyordu; spec Bölüm 5'teki "kuyruk korunur" ilkesiyle aynı). `search` 5 düğme, 60 sn. `logs` son 15 olayı yalnızca yazana gösterir. `help`, komut listesinden üretilir. `playback_halted` ve `voice_lost` son komutun yazıldığı kanala mesaj atar.
+- [ ] **Step 5: `cog.py`.** Komutlar: `join leave play search skip previous stop pause resume queue nowplaying seek loop filter crossfade volume remove clear shuffle autoplay logs help`. Parametre adları v1 ile aynı. `leave` kuyruğu korur (v1 siliyordu; spec Bölüm 5'teki "kuyruk korunur" ilkesiyle aynı). `search` 5 düğme, 60 sn. `logs` son 15 olayı yalnızca yazana gösterir. `help`, komut listesinden üretilir. `playback_halted`, `voice_lost` ve `autoplay_failed` son komutun yazıldığı kanala mesaj atar.
 - [ ] **Step 6: Run** → PASS. **Step 7: Commit** `feat: add discord commands and now playing card`.
 
 ### Task 13: Açılış, imaj, dağıtım
@@ -592,7 +592,7 @@ def parse_seek(text: str, current: float) -> float    # v1 kuralları: 1:30, 90,
 **Files:** Modify: `docs/asama-0-sonuclari.md` (ölçümler)
 
 - [ ] **Step 1: Yerelde, test botuyla.** `docker compose up`. Kullanıcı ses kanalındayken: link, metin, playlist linki, skip, seek, filtre, crossfade, autoplay, duraklat/devam, botu kanaldan atma. Her adımda `/logs` beklenen olayları gösterir.
-- [ ] **Step 2: Hata denemesi.** Çalarken FFmpeg sürecini öldür → şarkı kaldığı yerden sürer. İşçiyi öldür → sıradaki istek çalışır. Gizli bir video ekle → nedeni kartta yazar, sıradaki çalar.
+- [ ] **Step 2: Hata denemesi.** Çalarken FFmpeg sürecini öldür → şarkı kaldığı yerden sürer. İşçiyi öldür → sıradaki istek çalışır. İki iyi şarkının arasına gizli bir video ekle → nedeni kartta yazar, sıradaki çalar. Arama sürerken `/leave` yaz → yanıt botun kanalda olmadığını söyler. Bilgisayarın ağını 30 sn kes → müzik kendiliğinden sürer.
 - [ ] **Step 3: Ölç.** `docker stats`: boşta 10 dk sonra ve çalarken 10 dk ortalama. Hedefle ve v1 ile karşılaştırıp yaz.
 - [ ] **Step 4 (kullanıcı onayıyla): Push ve Coolify.** `v2` dalı gönderilir, Coolify'da **ayrı** bir uygulama olarak test botuyla kurulur. v1'e dokunulmaz. Redeploy süresi ölçülür.
 - [ ] **Step 5: Bir akşam kullanım.** Bitti ölçütü: sebepsiz atlanan veya kuyruğa girmeyen şarkı yok; her `track_failed` olayının nedeni dolu. Sonuç yazılır, commit'lenir.
