@@ -182,6 +182,14 @@ async def test_token_is_not_passed_on(start, monkeypatch):
     assert (await youtube.search("env:ECA_YOUTUBE_PROXY"))[0].title == "http://p"
 
 
+@pytest.mark.parametrize(("pot_url", "switch"), [(None, "1"), ("http://pot", "")])
+async def test_plugins_are_only_loaded_with_a_provider(start, monkeypatch, pot_url, switch):
+    monkeypatch.setenv("YTDLP_NO_PLUGINS", "from outside")
+    youtube = start(pot_url=pot_url)
+    assert (await youtube.search("env:YTDLP_NO_PLUGINS"))[0].title == switch
+    assert (await youtube.search("env:ECA_YOUTUBE_POT_URL"))[0].title == (pot_url or "")
+
+
 async def test_close_ends_everything(start):
     youtube = start(slots=1)
     waiting = [asyncio.create_task(youtube.search("hang")) for _ in range(3)]

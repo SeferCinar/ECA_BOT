@@ -28,13 +28,13 @@ def test_failing_subscriber_is_logged_and_caller_gets_the_event(caplog):
 
 def test_config_requires_only_token():
     c = Config.from_env({"DISCORD_TOKEN": "t"})
-    assert (str(c.data_dir), c.pot_url, c.port) == ("data", "http://pot-provider:4416", 8080)
+    assert (str(c.data_dir), c.pot_url, c.port) == ("data", None, 8080)
     with pytest.raises(SystemExit):
         Config.from_env({})
 
 
-@pytest.mark.parametrize("token", ["", "   "])
-def test_config_rejects_blank_token(token):
+@pytest.mark.parametrize("token", ["", "   ", "Bot abc", "a\nb", "ş"])
+def test_config_rejects_bad_token(token):
     with pytest.raises(SystemExit, match="DISCORD_TOKEN"):
         Config.from_env({"DISCORD_TOKEN": token})
 

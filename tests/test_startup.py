@@ -1,0 +1,542 @@
+import asyncio
+import json
+import logging
+import os
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import disnake
+import pytest
+from aiohttp import web
+from disnake.ext import commands as ext
+from fakes import FakeOutput, Rig, settle, song
+from test_health import get
+from test_youtube_client import FAKE, is_gone
+
+from eca_bot import main as main_module
+from eca_bot.config import Config
+from eca_bot.core.errors import UserError
+from eca_bot.core.events import EventBus
+from eca_bot.logs import LineFormatter, log_events
+from eca_bot.main import App, stop_on_signals
+from eca_bot.player import ticker as ticker_module
+from eca_bot.player.ticker import Ticker
+from eca_bot.storage.db import BrokenDatabase, Database
+from eca_bot.storage.files import DATABASE, require_writable, set_aside
+from eca_bot.youtube import client
+
+TOKEN = "s3cret-token"
+GUILD = 5
+
+
+async def until(condition, seconds=5):
+    async with asyncio.timeout(seconds):
+        while not condition():
+            await asyncio.sleep(0.005)
+
+
+# --- Logs ---
+
+
+def line(message, *args, secrets=(), exc_info=None, level=logging.INFO):
+    record = logging.LogRecord("a.b", level, "", 0, message, args, exc_info)
+    return LineFormatter(*secrets).format(record)
+
+
+def test_log_is_one_line_without_secrets():
+    text = line("a\nb %s https://x/a?sig=SECRET", TOKEN, secrets=(TOKEN, ""))
+    assert text.endswith(" INFO a.b: a b ... https://x/a")
+    assert len(text.splitlines()) == 1
+
+
+def test_traceback_is_redacted_too():
+    try:
+        raise ValueError(f"{TOKEN} https://x/a?sig=SECRET")
+    except ValueError:
+        text = line("broken", secrets=(TOKEN,), exc_info=sys.exc_info(), level=logging.ERROR)
+    assert "Traceback" in text and "ValueError" in text
+    assert TOKEN not in text and "SECRET" not in text
+
+
+def test_events_are_logged_at_their_level(caplog):
+    bus = EventBus()
+    log_events(bus)
+    caplog.set_level(logging.DEBUG)
+    bus.emit("player_changed", "x", level="debug")
+    bus.emit("track_failed", "olmadı", level="warning", error="HTTP Error 403")
+    bus.emit("command", "🎮 Komut: skip: olmaz", error="olmaz")
+    bus.emit("other", "y", level="debug")
+    assert [(r.levelname, r.message) for r in caplog.records] == [
+        ("WARNING", "track_failed: olmadı (HTTP Error 403)"),
+        ("INFO", "command: 🎮 Komut: skip: olmaz"),
+        ("DEBUG", "other: y"),
+    ]
+
+
+# --- Tick ---
+
+
+@pytest.fixture
+async def ticking(monkeypatch):
+    """A player and the ticker; `rig.ticks` counts the calls."""
+    monkeypatch.setattr(ticker_module, "INTERVAL", 0.01)
+    rig = Rig()
+    rig.ticks = 0
+    rig.looks = 0
+    tick = rig.player.tick
+
+    def counted():
+        rig.ticks += 1
+        tick()
+
+    def players():
+        rig.looks += 1
+        return [rig.player]
+
+    rig.player.tick = counted
+    task = asyncio.create_task(Ticker(players, rig.bus).run())
+    yield rig
+    assert not task.done()
+    task.cancel()
+    await rig.player.detach()
+
+
+async def test_ticks_only_while_not_idle(ticking):
+    rig = ticking
+    await asyncio.sleep(0.05)
+    assert (rig.ticks, rig.looks) == (0, 1)  # not even awake
+
+    await rig.play(song("A"))
+    await until(lambda: rig.ticks > 3)
+    rig.player.stop()
+    await asyncio.sleep(0.03)
+    ticks, looks = rig.ticks, rig.looks
+    await asyncio.sleep(0.05)
+    assert (rig.ticks, rig.looks) == (ticks, looks)
+
+    rig.player.add([song("B")])
+    await until(lambda: rig.ticks > ticks + 3)
+
+
+async def test_failing_tick_is_logged_once_and_goes_on(ticking, caplog):
+    rig, calls = ticking, []
+
+    def broken():
+        calls.append(1)
+        raise RuntimeError(f"boom {len(calls)}")
+
+    rig.player.tick = broken
+    await rig.play(song("A"))
+    await until(lambda: len(calls) > 5)
+    assert caplog.text.count("Traceback") == 1 and "boom 1" in caplog.text
+
+
+# --- Data folder ---
+
+
+def test_folder_is_created_and_left_clean(tmp_path):
+    folder = tmp_path / "a" / "b"
+    require_writable(folder)
+    assert folder.is_dir() and not list(folder.iterdir())
+
+
+def test_folder_that_cannot_be_written(tmp_path):
+    file = tmp_path / "file"
+    file.touch()
+    with pytest.raises(UserError, match="Veri klasörüne yazılamıyor") as caught:
+        require_writable(file / "data")
+    assert str(file / "data") in str(caught.value)
+    if hasattr(os, "getuid"):
+        assert str(os.getuid()) in str(caught.value)
+
+
+@pytest.mark.parametrize("damage", ["header", "inside"])
+async def test_damaged_database_is_recognised(tmp_path, damage):
+    path = tmp_path / DATABASE
+    database = await Database.open(path)
+    rows = [(1.0, "info", "x", "m" * 200, "{}")] * 500
+    insert = "INSERT INTO events (ts, level, kind, message, data) VALUES (?, ?, ?, ?, ?)"
+    await database.run(lambda con: con.executemany(insert, rows))
+    await database.close()
+    content = bytearray(path.read_bytes())
+    where = 0 if damage == "header" else len(content) // 2
+    content[where : where + 4096] = b"\xff" * 4096
+    path.write_bytes(content)
+    with pytest.raises(BrokenDatabase):
+        await Database.open(path)
+
+    moved = set_aside(path)  # the failed attempt does not hold the file any more
+    assert moved.read_bytes()[where : where + 4096] == b"\xff" * 4096 and not path.exists()
+
+
+def test_set_aside_moves_the_log_too(tmp_path):
+    path = tmp_path / DATABASE
+    for suffix in ("", "-wal", "-shm"):
+        Path(f"{path}{suffix}").write_text(suffix, "utf-8")
+    moved = set_aside(path)
+    assert moved.name.startswith(f"{DATABASE}.broken-20")
+    assert sorted(file.name for file in tmp_path.iterdir()) == [
+        moved.name,
+        f"{moved.name}-shm",
+        f"{moved.name}-wal",
+    ]
+
+
+# --- The whole program ---
+
+
+class OfflineBot(ext.InteractionBot):
+    """The real bot, only without Discord behind it."""
+
+    def __init__(self):
+        flags = ext.CommandSyncFlags.none()
+        super().__init__(intents=disnake.Intents.none(), command_sync_flags=flags)
+        self.failure = None
+        self.token = None
+
+    async def start(self, token):
+        self.token = token
+        if self.failure:
+            raise self.failure
+        self.dispatch("ready")
+        await asyncio.get_running_loop().create_future()
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+class Program:
+    """Runs App the way main() does. `closings` has the shutdown's exit codes."""
+
+    def __init__(self, folder):
+        self.config = Config(TOKEN, folder / "data", None, free_port())
+        self.bot = None
+        self.stop = asyncio.Event()
+        self.closings = []
+        self.app = App(self.config, self._make_bot)
+        self.task = None
+
+    def _make_bot(self):
+        self.bot = self.bot or OfflineBot()
+        return self.bot
+
+    def start(self):
+        self.task = asyncio.create_task(self.app.run(self.stop, self.closings.append))
+
+    async def end(self):
+        self.stop.set()
+        return await asyncio.wait_for(self.task, 8)
+
+    async def health(self):
+        return await get(self.config.port)
+
+    async def ready(self):
+        await until(lambda: self.app.ready or self.task.done())
+        assert not self.task.done(), self.task.result()
+
+    def rows(self, query):
+        con = sqlite3.connect(self.config.data_dir / DATABASE)
+        try:
+            return con.execute(query).fetchall()
+        finally:
+            con.close()
+
+
+@pytest.fixture
+async def program(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(client, "WORKER", FAKE)
+    monkeypatch.chdir(tmp_path)  # so that no cookie file is found
+    caplog.set_level(logging.INFO)
+    program = Program(tmp_path)
+    yield program
+    if program.task and not program.task.done():
+        await program.end()
+
+
+async def test_startup_and_shutdown(program, caplog):
+    program.start()
+    await program.ready()
+    assert program.bot.token == TOKEN
+    assert await program.health() == (200, "ok")
+    assert "cookies.txt" in caplog.text  # missing, which is only a warning
+
+    commands, output = program.app.commands, FakeOutput()
+    player = commands.player(GUILD)
+    (found,) = await commands.search("ok")
+    worker = int(found.artist)
+    await player.attach(output)
+    program.app.bus.emit("test", "son olay")
+
+    program.bot.dispatch("disconnect")
+    await until(lambda: not program.app.ready)
+    assert await program.health() == (503, "starting")
+    program.bot.dispatch("resumed")
+    await program.ready()
+
+    assert await program.end() == 0
+    assert program.closings == [0]
+    assert output.closed and program.bot.is_closed()
+    with pytest.raises(UserError, match="yeniden başlatılıyor"):
+        await commands.search("x")
+    with pytest.raises(OSError):
+        await program.health()
+    if os.name == "posix":
+        assert is_gone(worker)
+    assert ("son olay",) in program.rows("SELECT message FROM events")
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR], caplog.text
+    left = [t.get_name() for t in asyncio.all_tasks() if "disnake" not in t.get_name()]
+    assert len(left) == 1  # this test
+
+
+async def test_health_is_up_before_the_bot_is(program):
+    program.bot = OfflineBot()
+    held = asyncio.Event()
+    start = program.bot.start
+
+    async def slow_start(token):
+        await held.wait()
+        await start(token)
+
+    program.bot.start = slow_start
+    program.start()
+    await until(lambda: program.app.web is not None)
+    assert await program.health() == (503, "starting")
+    held.set()
+    await program.ready()
+    assert await program.health() == (200, "ok")
+
+
+async def test_order_of_closing(program, monkeypatch):
+    program.start()
+    await program.ready()
+    app, order = program.app, []
+    app.commands.player(GUILD)
+
+    def spy(owner, method, name):
+        real = getattr(owner, method)
+
+        async def spied():
+            order.append(name)
+            await real()
+
+        monkeypatch.setattr(owner, method, spied)
+
+    spy(app.cog, "close", "cards")
+    spy(app.commands.players[0], "detach", "player")
+    spy(app.commands, "close", "commands")
+    spy(app.youtube, "close", "youtube")
+    spy(app.recorder, "close", "recorder")
+    spy(app.database, "close", "database")
+    spy(program.bot, "close", "bot")
+    cleanup = web.AppRunner.cleanup
+
+    async def spied_cleanup(runner):
+        order.append("web")
+        await cleanup(runner)
+
+    monkeypatch.setattr(web.AppRunner, "cleanup", spied_cleanup)
+    await program.end()
+    # Closing the bot unloads the cog, which tries to close it once more.
+    assert (
+        list(dict.fromkeys(order))
+        == "cards player commands youtube recorder database bot web".split()
+    )
+
+
+async def test_failing_and_hanging_steps_stop_nothing(program, monkeypatch, caplog):
+    program.start()
+    await program.ready()
+
+    async def hang():
+        await asyncio.get_running_loop().create_future()
+
+    async def fail():
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(main_module, "LIMITS", dict.fromkeys(main_module.LIMITS, 0.1))
+    app = program.app
+    monkeypatch.setattr(app.cog, "close", hang)
+    monkeypatch.setattr(app.commands, "close", fail)
+    assert await program.end() == 0
+    assert program.bot.is_closed()
+    with pytest.raises(OSError):
+        await program.health()
+    assert "boom" in caplog.text and "0.1 s" in caplog.text
+
+
+def test_limits_fit_into_the_total():
+    assert sum(main_module.LIMITS.values()) < main_module.SHUTDOWN_SECONDS <= 8
+
+
+@pytest.mark.parametrize("moment", ["at once", "database", "login"])
+async def test_stopping_during_startup(program, monkeypatch, moment):
+    entered = asyncio.Event()
+
+    async def hang(*args):
+        entered.set()
+        await asyncio.get_running_loop().create_future()
+
+    if moment == "at once":
+        entered.set()
+    elif moment == "database":
+        monkeypatch.setattr(Database, "open", hang)
+    else:
+        program.bot = OfflineBot()
+        program.bot.start = hang
+    program.start()
+    await asyncio.wait_for(entered.wait(), 5)
+    assert await program.end() == 0
+
+
+@pytest.mark.parametrize(
+    ("failure", "text"),
+    [
+        (disnake.LoginFailure("Improper token has been passed."), "DISCORD_TOKEN"),
+        (OSError(1, "no network"), "Discord'a bağlanılamadı"),
+    ],
+)
+async def test_failed_login_is_one_line(program, caplog, failure, text):
+    program.bot = OfflineBot()
+    program.bot.failure = failure
+    program.start()
+    assert await asyncio.wait_for(program.task, 8) == 1
+    (record,) = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert text in record.message and record.exc_info is None
+    assert TOKEN not in caplog.text
+
+
+async def test_unexpected_failure_has_a_traceback(program, caplog):
+    program.bot = OfflineBot()
+    program.bot.failure = RuntimeError("boom")
+    program.start()
+    assert await asyncio.wait_for(program.task, 8) == 1
+    assert "Traceback" in caplog.text
+
+
+async def test_broken_database_is_replaced(program, caplog):
+    folder = program.config.data_dir
+    folder.mkdir()
+    (folder / DATABASE).write_bytes(b"this is no database" * 100)
+    program.start()
+    await program.ready()
+    assert await program.end() == 0
+    (moved,) = folder.glob("*.broken-*")
+    assert moved.read_bytes().startswith(b"this is no database")
+    ((level, data),) = program.rows("SELECT level, data FROM events WHERE kind LIKE 'database%'")
+    assert level == "error" and json.loads(data)["file"] == moved.name
+    assert moved.name in caplog.text
+
+
+async def test_newer_database_stops_the_start(program, caplog):
+    folder = program.config.data_dir
+    folder.mkdir()
+    con = sqlite3.connect(folder / DATABASE)
+    con.execute("PRAGMA user_version = 99")
+    con.close()
+    program.start()
+    assert await asyncio.wait_for(program.task, 8) == 1
+    assert "daha yeni" in caplog.text and "Traceback" not in caplog.text
+    assert [file.name for file in folder.iterdir()] == [DATABASE]
+
+
+async def test_unwritable_folder_stops_the_start(program, caplog):
+    program.config.data_dir.touch()  # a file is in its place
+    program.start()
+    assert await asyncio.wait_for(program.task, 8) == 1
+    assert "Veri klasörüne yazılamıyor" in caplog.text and "Traceback" not in caplog.text
+
+
+async def test_bot_asks_only_for_what_it_needs():
+    bot = main_module.make_bot()
+    wanted = disnake.Intents.none()
+    wanted.guilds = wanted.voice_states = True
+    assert bot.intents == wanted
+    assert bot._command_sync_flags.sync_global_commands and not bot._test_guilds
+
+
+PROCESS = """
+import functools, signal, sys, threading, time
+from eca_bot import main
+from test_startup import OfflineBot
+
+apps = []
+
+def make_app(config, App=main.App):
+    apps.append(App(config, OfflineBot))
+    return apps[0]
+
+main.App = make_app
+
+def end():
+    while not (apps and apps[0].ready):
+        time.sleep(0.01)
+    if "blocked" in sys.argv:
+        main.SHUTDOWN_SECONDS = 0.5
+        async def block():
+            time.sleep(60)
+        apps[0].cog.close = block
+    signal.raise_signal(signal.SIGTERM)
+
+threading.Thread(target=end, daemon=True).start()
+main.main()
+"""
+
+
+@pytest.mark.parametrize("mode", ["normal", "blocked"])
+def test_process_ends_after_a_signal(tmp_path, mode):
+    paths = os.pathsep.join([str(Path(__file__).parent), os.environ.get("PYTHONPATH", "")])
+    began = time.monotonic()
+    done = subprocess.run(
+        [sys.executable, "-c", PROCESS, mode],
+        cwd=tmp_path,
+        env=os.environ
+        | {"PYTHONPATH": paths, "DISCORD_TOKEN": TOKEN, "PORT": str(free_port()), "DATA_DIR": "d"},
+        capture_output=True,
+        timeout=30,
+    )
+    output = done.stdout.decode("utf-8")
+    assert done.returncode == 0, output + done.stderr.decode("utf-8", "replace")
+    assert "👋 Bot kapanıyor." in output and "Traceback" not in output
+    assert TOKEN not in output and not done.stderr
+    assert time.monotonic() - began < 20  # most of it is the start of Python
+    assert (tmp_path / "d" / DATABASE).exists()
+
+
+@pytest.mark.parametrize("env", [{}, {"DISCORD_TOKEN": TOKEN, "DATA_DIR": "file"}])
+def test_process_that_cannot_start(tmp_path, env):
+    (tmp_path / "file").touch()
+    clean = {name: value for name, value in os.environ.items() if name != "DISCORD_TOKEN"}
+    done = subprocess.run(
+        [sys.executable, "-m", "eca_bot"],
+        cwd=tmp_path,
+        env=clean | {"PORT": str(free_port())} | env,
+        capture_output=True,
+        timeout=30,
+    )
+    assert done.returncode == 1
+    output = (done.stdout + done.stderr).decode("utf-8")
+    assert len(output.splitlines()) == 1 and "❌" in output
+
+
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM])
+async def test_signals_stop_the_bot(number):
+    before = {n: signal.getsignal(n) for n in (signal.SIGINT, signal.SIGTERM)}
+    stop = asyncio.Event()
+    try:
+        stop_on_signals(stop)
+        signal.raise_signal(number)
+        await asyncio.wait_for(stop.wait(), 2)
+    finally:
+        for each, handler in before.items():
+            if os.name == "posix":
+                asyncio.get_running_loop().remove_signal_handler(each)
+            signal.signal(each, handler)
+    await settle()

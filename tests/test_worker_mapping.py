@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 
@@ -379,8 +380,7 @@ def test_yt_dlp_accepts_the_cookies_and_changes_no_file(tmp_path, monkeypatch):
     assert [*tmp_path.iterdir()] == [path]
 
 
-def test_simultaneous_first_jobs_load_the_plugins_once():
-    code = """
+PLUGINS = """
 import sys, threading
 from eca_bot.youtube import worker
 import yt_dlp
@@ -398,10 +398,20 @@ for job in jobs:
 from yt_dlp.extractor.youtube.pot._registry import _pot_providers
 print(sorted(_pot_providers.value))
 """
-    command = [sys.executable, "-c", code]
-    done = subprocess.run(command, capture_output=True, encoding="utf-8", timeout=30)
-    assert "BgUtilHTTP" in done.stdout
-    assert done.stderr == ""
+
+
+@pytest.mark.parametrize("switch", ["", "1"])
+def test_simultaneous_first_jobs_load_the_plugins_once(switch):
+    done = subprocess.run(
+        [sys.executable, "-c", PLUGINS],
+        capture_output=True,
+        encoding="utf-8",
+        timeout=30,
+        env=os.environ | {"YTDLP_NO_PLUGINS": switch},
+    )
+    # With the switch, which the client sets if there is no provider, nobody looks for one.
+    assert ("BgUtilHTTP" in done.stdout) == (not switch)
+    assert done.stdout.startswith("[") and done.stderr == ""
 
 
 def test_missing_cookie_file_is_no_cookies(tmp_path):

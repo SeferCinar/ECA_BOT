@@ -205,7 +205,8 @@ async def test_broken_audio_thread_is_replaced(setup, caplog, paused):
     await until(lambda: not setup.vc.is_playing())
     if paused:
         setup.output.pause()
-    assert setup.output.connected is False  # starts another one, which breaks as well
+        setup.send_error = None  # the next thread can still send a packet before its pause
+    assert setup.output.connected is False  # starts another one; if not paused it breaks as well
     await until(lambda: paused or not setup.vc.is_playing())
     assert setup.output.connected is False
     setup.send_error = None

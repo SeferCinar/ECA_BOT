@@ -9,6 +9,8 @@ from pathlib import Path
 
 BUSY_TIMEOUT = 5.0  # seconds
 
+_DAMAGED = (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+
 # Entry n brings the schema from version n to n + 1. Never edit one that was released.
 MIGRATIONS: tuple[tuple[str, ...], ...] = (
     (
@@ -51,6 +53,14 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
 )
 
 
+class BrokenDatabase(Exception):
+    """The file is damaged, or is no database at all."""
+
+
+class NewerDatabase(RuntimeError):
+    """The file was written by a newer release. Nothing is wrong with it."""
+
+
 class Database:
     """Create it with `open`."""
 
@@ -61,6 +71,7 @@ class Database:
 
     @classmethod
     async def open(cls, path: Path) -> Database:
+        """Raises BrokenDatabase or NewerDatabase, or sqlite3.Error if something else fails."""
         executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="database")
         try:
             connection = await asyncio.get_running_loop().run_in_executor(executor, _connect, path)
@@ -104,7 +115,7 @@ def _connect(path: Path) -> sqlite3.Connection:
         # Read first: switching to WAL already writes to the file.
         (version,) = connection.execute("PRAGMA user_version").fetchone()
         if version > len(MIGRATIONS):
-            raise RuntimeError(
+            raise NewerDatabase(
                 f"{path} has schema version {version}, this program only knows up to "
                 f"{len(MIGRATIONS)}; it was written by a newer release"
             )
@@ -113,6 +124,15 @@ def _connect(path: Path) -> sqlite3.Connection:
         connection.execute("PRAGMA foreign_keys = ON")
         for number, statements in enumerate(MIGRATIONS[version:], version + 1):
             _transaction(connection, functools.partial(_migrate, statements, number))
+        # Damage further inside would only show later, as writes that fail for ever.
+        (result,) = connection.execute("PRAGMA quick_check(1)").fetchone()
+        if result != "ok":
+            raise BrokenDatabase(result)
+    except sqlite3.DatabaseError as error:
+        connection.close()
+        if getattr(error, "sqlite_errorcode", 0) & 0xFF in _DAMAGED:
+            raise BrokenDatabase(str(error)) from error
+        raise
     except BaseException:
         connection.close()
         raise

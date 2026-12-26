@@ -130,6 +130,9 @@ class YouTube:
             "ECA_YOUTUBE_COOKIES": str(cookies or ""),
             "ECA_YOUTUBE_POT_URL": pot_url or "",
             "ECA_YOUTUBE_PROXY": proxy or "",
+            # yt-dlp's switch. The PO token plugin is the only one, and without an address it
+            # would look for a provider on this machine.
+            "YTDLP_NO_PLUGINS": "" if pot_url else "1",
         }
         self._timeout = timeout
         self._idle = idle

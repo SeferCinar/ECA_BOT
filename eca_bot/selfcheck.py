@@ -1,0 +1,144 @@
+"""Are all programs and libraries there, and do they work? For the finished image.
+
+    python -m eca_bot.selfcheck
+
+Prints one line per component and exits with 1 if something is missing. Needs no token and no
+network.
+"""
+
+import os
+import subprocess
+import sys
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from eca_bot.config import data_dir
+from eca_bot.core.redact import redact
+from eca_bot.logs import use_utf8
+from eca_bot.player.audio import FILTERS, SILENCE, ffmpeg_args
+from eca_bot.storage.files import require_writable
+
+TIMEOUT = 20
+BYTES_PER_SECOND = 48000 * 4
+
+
+def run(*args: str) -> bytes:
+    done = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT)
+    if done.returncode:
+        lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise RuntimeError(f"code {done.returncode}: {' | '.join(lines[-3:])}")
+    return done.stdout
+
+
+def ffmpeg() -> str:
+    if b"https" not in run("ffmpeg", "-hide_banner", "-protocols").split():
+        raise RuntimeError("no support for https")
+    return run("ffmpeg", "-version").decode().split()[2]
+
+
+def deno() -> str:
+    return run("deno", "--version").decode().split()[1]
+
+
+def opus() -> str:
+    from disnake.opus import Encoder
+
+    if not Encoder().encode(SILENCE, Encoder.SAMPLES_PER_FRAME):
+        raise RuntimeError("nothing was encoded")
+    return Encoder.get_opus_version()
+
+
+def dave() -> str:
+    import dave
+    from disnake import voice_client
+
+    if not voice_client.has_dave:
+        raise RuntimeError("disnake does not find it")
+    return f"protocol {dave.get_max_supported_protocol_version()}"
+
+
+def yt_dlp_ejs() -> str:
+    import yt_dlp_ejs
+    from yt_dlp_ejs.yt import solver
+
+    if not solver.core() or not solver.lib():
+        raise RuntimeError("the scripts are missing")
+    return yt_dlp_ejs.version
+
+
+def audio() -> str:
+    """Decode a tone the way the player does, so that FFmpeg has to know all our options."""
+    with TemporaryDirectory() as folder:
+        tone = Path(folder, "tone.wav")
+        source = "sine=frequency=440:duration=1"
+        run("ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", source, str(tone))
+        with _served(folder) as address:
+            for name, (_, _, speed) in FILTERS.items():
+                args = ffmpeg_args(
+                    f"{address}/{tone.name}",
+                    headers={"User-Agent": "selfcheck", "Accept": "*/*"},
+                    start=0.0,
+                    filter=name,
+                    normalize=True,
+                    proxy=None,
+                )
+                sound = run(*args)
+                seconds = len(sound) / BYTES_PER_SECOND * speed
+                if seconds < 0.75 or not any(sound):
+                    raise RuntimeError(f"{name}: {seconds:.2f} s of sound, silent or too short")
+    return f"{len(FILTERS)} filters"
+
+
+@contextmanager
+def _served(folder: str) -> Iterator[str]:
+    """Some of the options are only for addresses, so the tone comes from this machine's own."""
+
+    class Handler(SimpleHTTPRequestHandler):
+        def log_message(self, *args: object) -> None:
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=folder)) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+
+
+def data() -> str:
+    folder = data_dir(os.environ)
+    require_writable(folder)
+    return str(folder.absolute())
+
+
+CHECKS: dict[str, Callable[[], str]] = {
+    "ffmpeg": ffmpeg,
+    "deno": deno,
+    "opus": opus,
+    "dave": dave,
+    "yt-dlp-ejs": yt_dlp_ejs,
+    "audio": audio,
+    "data": data,
+}
+
+
+def main() -> int:
+    use_utf8()
+    failed = False
+    for name, check in CHECKS.items():
+        try:
+            line = f"OK ({check()})"
+        except Exception as error:
+            failed = True
+            line = f"HATA: {type(error).__name__}: {error}"
+        print(f"{name}: {' '.join(redact(line).split())}", flush=True)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

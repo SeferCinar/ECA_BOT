@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 COLLECTION_LIMIT = 500
 
 _UNEXPECTED = "❌ Beklenmeyen bir hata oluştu, tekrar dene."
+_STOPPED = "🔄 Bot yeniden başlatılıyor, birazdan tekrar dene."
 _CANCELLED = "🚫 Komut yarıda kesildi."
 _BAD_SEEK = "❌ Geçersiz konum! Örnek: `1:30`, `90`, `+15`, `-10`"
 _SEEK = re.compile(r"([+-]?)\s*(?:(?:(\d{1,9}):)?(\d{1,9}):)?(\d{1,9})", re.ASCII)
@@ -60,6 +61,7 @@ class Commands:
         self._make_player = make_player
         self._players: dict[int, Player] = {}
         self._lookups: set[asyncio.Task] = set()
+        self._stopped = False
         self._closed = False
         # The ends of the play() and add_track() calls going on, by guild, oldest first.
         self._adding: dict[int, list[asyncio.Future[None]]] = {}
@@ -78,6 +80,10 @@ class Commands:
         if guild_id not in self._players:
             self._players[guild_id] = self._make_player(guild_id)
         return self._players[guild_id]
+
+    def stop(self) -> None:
+        """Refuse every command from now on. Those going on may finish."""
+        self._stopped = True
 
     async def close(self) -> None:
         """Stop looking up the details of queued links."""
@@ -222,6 +228,8 @@ class Commands:
         started = time.monotonic()
         error, level = None, "info"
         try:
+            if self._stopped:
+                raise UserError(_STOPPED)
             yield call
         except asyncio.CancelledError:
             error = _CANCELLED

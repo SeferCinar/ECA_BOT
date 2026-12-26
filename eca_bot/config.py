@@ -7,20 +7,27 @@ from pathlib import Path
 class Config:
     token: str = field(repr=False)
     data_dir: Path
-    pot_url: str
+    pot_url: str | None  # None: no PO token provider
     port: int
+    cookies: Path = Path("cookies/cookies.txt")  # for YouTube; may be missing
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Config:
         token = env.get("DISCORD_TOKEN", "").strip()
         if not token:
             raise SystemExit("❌ DISCORD_TOKEN ayarlanmamış.")
+        if not token.isascii() or not token.isprintable() or " " in token:
+            raise SystemExit("❌ DISCORD_TOKEN hatalı: boşluk ya da geçersiz karakter içeriyor.")
         return cls(
             token=token,
-            data_dir=Path(env.get("DATA_DIR") or "data"),
-            pot_url=env.get("POT_PROVIDER_BASE_URL") or "http://pot-provider:4416",
+            data_dir=data_dir(env),
+            pot_url=env.get("POT_PROVIDER_BASE_URL") or None,
             port=_port(env.get("PORT") or "8080"),
         )
+
+
+def data_dir(env: Mapping[str, str]) -> Path:
+    return Path(env.get("DATA_DIR") or "data")
 
 
 def _port(value: str) -> int:
