@@ -110,6 +110,16 @@ def _served(folder: str) -> Iterator[str]:
             server.shutdown()
 
 
+def timezone() -> str:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from eca_bot.core.settings import SETTINGS
+
+    name = SETTINGS["timezone"].default
+    return f"{name}, UTC{datetime.now(ZoneInfo(name)):%:z}"
+
+
 def data() -> str:
     folder = data_dir(os.environ)
     require_writable(folder)
@@ -123,6 +133,7 @@ CHECKS: dict[str, Callable[[], str]] = {
     "dave": dave,
     "yt-dlp-ejs": yt_dlp_ejs,
     "audio": audio,
+    "timezone": timezone,
     "data": data,
 }
 

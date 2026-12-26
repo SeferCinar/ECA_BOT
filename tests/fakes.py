@@ -149,6 +149,32 @@ class FakeResolver:
         return list(result)
 
 
+class MemoryStore:
+    """A SettingsStore without a database. `writes` has all that was saved, in order.
+
+    With `error` everything fails; `hold` is a Future that the next writes wait for.
+    """
+
+    def __init__(self):
+        self.saved = {}
+        self.writes = []
+        self.error = None
+        self.hold = None
+
+    async def load(self):
+        if self.error:
+            raise self.error
+        return {guild_id: dict(values) for guild_id, values in self.saved.items()}
+
+    async def save(self, guild_id, key, value):
+        if self.hold:
+            await self.hold
+        if self.error:
+            raise self.error
+        self.saved.setdefault(guild_id, {})[key] = value
+        self.writes.append((guild_id, key, value))
+
+
 class Rig:
     """A player with fakes all around. `outcomes` are used up by the decks, in order.
 

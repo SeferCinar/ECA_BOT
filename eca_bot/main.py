@@ -17,6 +17,7 @@ from eca_bot.config import Config
 from eca_bot.core.commands import Commands
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
+from eca_bot.core.settings import Settings
 from eca_bot.discord_ui.cog import MusicCog
 from eca_bot.discord_ui.replies import DISCORD_ERRORS
 from eca_bot.logs import log_events, set_up_logging
@@ -25,6 +26,7 @@ from eca_bot.player.ticker import Ticker
 from eca_bot.storage.db import BrokenDatabase, CopyFailed, Database, NewerDatabase
 from eca_bot.storage.files import DATABASE, require_writable, set_aside
 from eca_bot.storage.recorder import Recorder
+from eca_bot.storage.settings import SettingsStore
 from eca_bot.web.health import serve_health
 from eca_bot.youtube.client import YouTube
 
@@ -113,8 +115,13 @@ class App:
 
         _check_cookies(config)
         self.youtube = YouTube(self.bus, cookies=config.cookies, pot_url=config.pot_url)
+        settings = Settings(SettingsStore(self.database), self.bus)
+        await settings.load()
         self.commands = Commands(
-            self.youtube, self.bus, lambda guild_id: Player(guild_id, self.youtube, self.bus)
+            self.youtube,
+            self.bus,
+            lambda guild_id: Player(guild_id, self.youtube, self.bus),
+            settings,
         )
         ticker = Ticker(lambda: self.commands.players, self.bus)
         self._ticking = asyncio.create_task(ticker.run())

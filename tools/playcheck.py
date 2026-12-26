@@ -21,16 +21,20 @@ import shutil
 import sys
 import threading
 import time
+from pathlib import Path
 
 import audioop
 
 from eca_bot.core.commands import Commands
 from eca_bot.core.events import Event, EventBus
+from eca_bot.core.settings import Settings
 from eca_bot.model import Actor, Requester
 from eca_bot.player.audio import FRAME_SECONDS
 from eca_bot.player.interfaces import State
 from eca_bot.player.player import Player
 from eca_bot.player.ticker import Ticker
+from eca_bot.storage.db import Database
+from eca_bot.storage.settings import SettingsStore
 from eca_bot.youtube.client import YouTube
 
 SONG = "Rick Astley Never Gonna Give You Up"
@@ -349,7 +353,9 @@ async def run(names: list[str]) -> int:
     bus = EventBus()
     bus.subscribe(_print_problem)
     youtube = YouTube(bus)
-    commands = Commands(youtube, bus, lambda guild_id: Player(guild_id, youtube, bus))
+    database = await Database.open(Path(":memory:"))
+    settings = Settings(SettingsStore(database), bus)
+    commands = Commands(youtube, bus, lambda guild_id: Player(guild_id, youtube, bus), settings)
     ticking = asyncio.create_task(Ticker(lambda: commands.players, bus).run())
     scenes = [Scene(name, number, commands) for number, name in enumerate(names, 1)]
 
@@ -368,6 +374,7 @@ async def run(names: list[str]) -> int:
         ticking.cancel()
         await commands.close()
         await youtube.close()
+        await database.close()
     return int(any(scene.failed for scene in scenes))
 
 

@@ -8,7 +8,7 @@ import pytest
 from eca_bot import selfcheck
 from eca_bot.player.audio import FILTERS
 
-NAMES = "ffmpeg deno opus dave yt-dlp-ejs audio data".split()
+NAMES = "ffmpeg deno opus dave yt-dlp-ejs audio timezone data".split()
 
 
 def test_every_component_has_a_line(monkeypatch, capsys):
@@ -30,6 +30,7 @@ def test_every_component_has_a_line(monkeypatch, capsys):
 
 def test_python_parts_are_there():
     assert selfcheck.CHECKS["dave"]() and selfcheck.CHECKS["yt-dlp-ejs"]()
+    assert selfcheck.CHECKS["timezone"]() == "Europe/Istanbul, UTC+03:00"
 
 
 # disnake brings the library only for Windows.

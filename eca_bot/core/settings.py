@@ -1,0 +1,172 @@
+"""The settings of each guild: which there are, what they may be, and what they are now."""
+
+import asyncio
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from eca_bot.core.errors import UserError
+from eca_bot.core.events import EventBus
+from eca_bot.core.redact import redact
+from eca_bot.model import Actor
+from eca_bot.player.audio import FILTERS
+from eca_bot.player.player import MAX_CROSSFADE, MAX_VOLUME
+from eca_bot.player.queue import LOOP_MODES
+from eca_bot.storage.settings import SettingsStore
+
+logger = logging.getLogger(__name__)
+
+MAX_LEAVE_AFTER = 120  # minutes
+MAX_LEAVE_MESSAGE = 500  # characters
+
+
+@dataclass(frozen=True, slots=True)
+class Setting:
+    default: Any
+    fits: Callable[[Any], bool]  # gets anything, also what somebody wrote into the database
+    refusal: str
+
+
+def _up_to(most: int) -> Callable[[Any], bool]:
+    return lambda value: type(value) is int and 0 <= value <= most  # True is an int too
+
+
+def _is_switch(value: Any) -> bool:
+    return isinstance(value, bool)
+
+
+def _is_id_or_none(value: Any) -> bool:
+    return value is None or (type(value) is int and value > 0)
+
+
+def _is_filter_or_none(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and value in FILTERS)
+
+
+def _is_message(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and len(value) <= MAX_LEAVE_MESSAGE
+
+
+def _is_timezone(value: Any) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        ZoneInfo(value)
+    except ZoneInfoNotFoundError, ValueError, OSError:  # OSError: the name of a folder
+        return False
+    return True
+
+
+_SWITCH = "❌ Bu ayar yalnızca açık ya da kapalı olabilir!"
+_CHANNEL = "❌ Geçersiz kanal!"
+
+SETTINGS = {
+    "volume": Setting(50, _up_to(MAX_VOLUME), f"❌ Ses seviyesi 0-{MAX_VOLUME} arasında olmalı!"),
+    "crossfade": Setting(
+        6, _up_to(MAX_CROSSFADE), f"❌ Şarkı geçişi 0-{MAX_CROSSFADE} saniye arasında olmalı!"
+    ),
+    "normalize": Setting(True, _is_switch, _SWITCH),
+    "autoplay": Setting(False, _is_switch, _SWITCH),
+    "loop": Setting(
+        "off",
+        lambda value: value in LOOP_MODES,
+        f"❌ Geçersiz döngü modu! Seçenekler: {', '.join(LOOP_MODES)}",
+    ),
+    "filter": Setting(
+        None, _is_filter_or_none, f"❌ Geçersiz filtre! Seçenekler: off, {', '.join(FILTERS)}"
+    ),
+    # Minutes alone in the voice channel; 0: never leave it.
+    "leave_after": Setting(
+        5, _up_to(MAX_LEAVE_AFTER), f"❌ Ayrılma süresi 0-{MAX_LEAVE_AFTER} dakika arasında olmalı!"
+    ),
+    "leave_channel": Setting(None, _is_id_or_none, _CHANNEL),
+    "leave_message": Setting(
+        "👋 **{channel}** kanalında {minutes} dakika kimse olmadığı için ayrıldım.",
+        _is_message,
+        f"❌ Ayrılma mesajı boş ya da {MAX_LEAVE_MESSAGE} karakterden uzun olamaz!",
+    ),
+    "card_channel": Setting(None, _is_id_or_none, _CHANNEL),
+    "alert_channel": Setting(None, _is_id_or_none, _CHANNEL),
+    "alert_user": Setting(None, _is_id_or_none, "❌ Geçersiz kullanıcı!"),
+    "timezone": Setting(
+        "Europe/Istanbul", _is_timezone, "❌ Böyle bir saat dilimi yok! Örnek: `Europe/Istanbul`"
+    ),
+}
+
+
+def check(key: str, value: Any) -> None:
+    """Raises a UserError if there is no such setting or it cannot have this value."""
+    if key not in SETTINGS:
+        raise UserError(f"❌ Böyle bir ayar yok: {key[:50]}")
+    if not SETTINGS[key].fits(value):
+        raise UserError(SETTINGS[key].refusal)
+
+
+class Settings:
+    """Reads come from memory, which never has a value that is not in the database."""
+
+    def __init__(self, store: SettingsStore, bus: EventBus) -> None:
+        self._store = store
+        self._bus = bus
+        self._values: dict[int, dict[str, Any]] = {}  # without those that were never set
+        self._unread = False  # the database may have other values than we think
+        self._changing = asyncio.Lock()
+
+    async def load(self) -> None:
+        """Called once, at the start. The bot can do without: what fails has its default."""
+        try:
+            stored = await self._store.load()
+        except Exception:
+            logger.exception("could not read the settings, all have their defaults")
+            self._unread = True
+            return
+        for guild_id, values in stored.items():
+            for key, value in values.items():
+                if key in SETTINGS and SETTINGS[key].fits(value):
+                    self._values.setdefault(guild_id, {})[key] = value
+                else:
+                    logger.warning("ignored the stored setting %s of guild %s", key, guild_id)
+
+    def get(self, guild_id: int, key: str) -> Any:
+        return self._values.get(guild_id, {}).get(key, SETTINGS[key].default)
+
+    async def set(self, guild_id: int, key: str, value: Any, actor: Actor | None = None) -> None:
+        """Raises a UserError if the value does not fit or cannot be saved; the old one stays.
+
+        For Commands, which also gives it to the player. `actor` is for the event.
+        """
+        check(key, value)
+        # Shielded: a cancelled caller must not leave the new value only in the database.
+        await asyncio.shield(self._change(guild_id, key, value, actor))
+
+    async def _change(self, guild_id: int, key: str, value: Any, actor: Actor | None) -> None:
+        async with self._changing:  # in the order of the calls, so the last one stays
+            if value == self.get(guild_id, key) and not self._unread:
+                return
+            try:
+                await self._store.save(guild_id, key, value)
+            except Exception as error:
+                logger.exception("could not save the setting %s", key)
+                raise UserError("❌ Ayar kaydedilemedi, eskisi geçerli. Tekrar dene.") from error
+            self._values.setdefault(guild_id, {})[key] = value
+        who = actor.requester if actor else None
+        self._bus.emit(
+            "setting_changed",
+            redact(f"⚙️ Ayar: {key} = {_shown(value)}{f' ({who.name})' if who else ''}"),
+            guild_id=guild_id,
+            key=key,
+            value=value,
+            via=actor.via if actor else None,
+            user_id=who.id if who else None,
+            user_name=who.name if who else None,
+        )
+
+
+def _shown(value: Any) -> str:
+    if value is None:
+        return "boş"
+    if isinstance(value, bool):
+        return "açık" if value else "kapalı"
+    return str(value)

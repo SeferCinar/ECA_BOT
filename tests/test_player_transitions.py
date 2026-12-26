@@ -225,11 +225,29 @@ async def test_changed_sound_discards_the_prepared_deck(rig, setting):
     if setting == "filter":
         await rig.player.set_filter("8d")
     else:
-        rig.player.normalize = False
+        rig.player.set_normalize(False)
     rig.player.skip(VELI)
     await settle()
     assert rig.decks[1].closed and rig.deck.key == "yt:B"
     assert (rig.deck.filter, rig.deck.normalize) == (rig.player.filter, rig.player.normalize)
+
+
+@pytest.mark.parametrize("ready", [True, False])
+async def test_normalize_counts_from_the_next_song_on(rig, ready):
+    await rig.play(song("A"), song("B"))
+    playing = rig.deck
+    if not ready:
+        rig.outcomes = [asyncio.get_running_loop().create_future()]
+    await rig.reach(14)
+    prepared = rig.decks[1]
+    rig.player.set_normalize(False)
+    await settle()
+    assert prepared.closed and prepared.normalize
+    assert rig.deck is playing and not playing.closed and len(rig.decks) == 2
+    await rig.reach(6)  # it is prepared again in time
+    await rig.finish()
+    assert rig.deck.key == "yt:B" and not rig.deck.normalize
+    assert rig.ends == [("A", "ended")]
 
 
 async def test_seek_back_closes_the_prepared_deck(rig):

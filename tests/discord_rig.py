@@ -12,10 +12,11 @@ from discord_fakes import (
     FakeVoiceChannel,
 )
 from disnake.ext import commands as ext
-from fakes import Rig, settle
+from fakes import MemoryStore, Rig, settle
 from test_commands import FakeYouTube
 
 from eca_bot.core.commands import Commands
+from eca_bot.core.settings import Settings
 from eca_bot.discord_ui.cog import MusicCog
 
 
@@ -31,7 +32,11 @@ class DiscordRig(Rig):
     def __init__(self):
         super().__init__()
         self.youtube = self.player._loads._resolver = self.resolver = FakeYouTube()
-        self.commands = Commands(self.youtube, self.bus, lambda guild_id: self.player)
+        self.settings = Settings(MemoryStore(), self.bus)
+        self.commands = Commands(
+            self.youtube, self.bus, lambda guild_id: self.player, self.settings
+        )
+        self.commands.player(GUILD)
         self.guild = FakeGuild()
         self.voice = FakeVoiceChannel(self.guild)
         self.other_voice = FakeVoiceChannel(self.guild, "Oyun", 71)

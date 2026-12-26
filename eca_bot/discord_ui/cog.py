@@ -37,6 +37,7 @@ from eca_bot.discord_ui.text import title_of
 from eca_bot.model import Track
 from eca_bot.player.audio import FILTERS
 from eca_bot.player.interfaces import State
+from eca_bot.player.player import MAX_CROSSFADE, MAX_VOLUME
 from eca_bot.storage.recorder import Recorder
 
 SEARCH_SECONDS = 60.0
@@ -287,7 +288,7 @@ class MusicCog(
         seconds: int | None = ext.Param(
             default=None,
             ge=0,
-            le=12,
+            le=MAX_CROSSFADE,
             description="Geçiş süresi, saniye (0 = kapalı). Boş bırakırsan mevcut değeri gösterir",
         ),
     ):
@@ -307,8 +308,8 @@ class MusicCog(
         vol: int | None = ext.Param(
             default=None,
             ge=0,
-            le=100,
-            description="Ses seviyesi (0-100). Boş bırakırsan mevcut değeri gösterir",
+            le=MAX_VOLUME,
+            description=f"Ses seviyesi (0-{MAX_VOLUME}). Boş bırakırsan mevcut değeri gösterir",
         ),
     ):
         if vol is None:

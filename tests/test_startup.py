@@ -24,6 +24,7 @@ from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
 from eca_bot.logs import LineFormatter, log_events
 from eca_bot.main import App, stop_on_signals
+from eca_bot.model import Actor, Requester
 from eca_bot.player import ticker as ticker_module
 from eca_bot.player.ticker import Ticker
 from eca_bot.storage.db import BrokenDatabase, Database
@@ -295,6 +296,20 @@ async def test_startup_and_shutdown(program, caplog):
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR], caplog.text
     left = [t.get_name() for t in asyncio.all_tasks() if "disnake" not in t.get_name()]
     assert len(left) == 1  # this test
+
+
+async def test_settings_survive_a_restart_of_the_program(program, tmp_path):
+    program.start()
+    await program.ready()
+    ali = Actor(Requester(1, "Ali"), "discord")
+    await program.app.commands.do(GUILD, "volume", ali, level=30)
+    assert await program.end() == 0
+
+    again = Program(tmp_path)
+    again.start()
+    await again.ready()
+    assert again.app.commands.player(GUILD).volume == 30
+    assert await again.end() == 0
 
 
 async def test_health_is_up_before_the_bot_is(program):

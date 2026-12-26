@@ -5,10 +5,12 @@ import time
 from pathlib import Path
 
 import pytest
-from fakes import FakeResolver, Rig, settle, song, stream_of
+from fakes import FakeResolver, MemoryStore, Rig, settle, song, stream_of
 
 from eca_bot.core.commands import ACTIONS, Commands, parse_seek
 from eca_bot.core.errors import UserError
+from eca_bot.core.events import EventBus
+from eca_bot.core.settings import Settings
 from eca_bot.model import Actor, Priority, Requester, Track
 from eca_bot.player.player import State
 from eca_bot.youtube.client import YouTube
@@ -51,7 +53,9 @@ class FakeYouTube(FakeResolver):
 async def rig(caplog):
     rig = Rig()
     rig.youtube = rig.player._loads._resolver = rig.resolver = FakeYouTube()
-    rig.commands = Commands(rig.youtube, rig.bus, lambda guild_id: rig.player)
+    settings = Settings(MemoryStore(), rig.bus)
+    rig.commands = Commands(rig.youtube, rig.bus, lambda guild_id: rig.player, settings)
+    rig.commands.player(GUILD)
     yield rig
     await rig.commands.close()
     await rig.player.detach()
@@ -172,7 +176,8 @@ async def test_link_that_starts_during_its_lookup_is_one_job(tmp_path):
     rig = Rig()
     fake = [sys.executable, "-I", "-S", str(Path(__file__).with_name("fake_worker.py"))]
     youtube = rig.player._loads._resolver = YouTube(rig.bus, command=fake, timeout=10.0, slots=1)
-    commands = Commands(youtube, rig.bus, lambda guild_id: rig.player)
+    settings = Settings(MemoryStore(), rig.bus)
+    commands = Commands(youtube, rig.bus, lambda guild_id: rig.player, settings)
     a = song("A")
     a.stream = stream_of(a.track)
     await rig.play(a)
@@ -594,6 +599,7 @@ ARGUMENTS = {
     "volume": {"level": 10},
     "loop": {"mode": "song"},
     "crossfade": {"seconds": 3},
+    "normalize": {"on": False},
     "remove": {"position": 1},
 }
 
@@ -629,7 +635,8 @@ def test_players_are_created_on_first_use():
         made.append(guild_id)
         return Rig().player
 
-    commands = Commands(FakeYouTube(), Rig().bus, make)
+    bus = EventBus()
+    commands = Commands(FakeYouTube(), bus, make, Settings(MemoryStore(), bus))
     assert commands.players == []
     first = commands.player(1)
     assert commands.player(1) is first and commands.players == [first]

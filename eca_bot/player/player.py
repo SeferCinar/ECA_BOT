@@ -23,6 +23,9 @@ from eca_bot.youtube.errors import YouTubeError
 
 logger = logging.getLogger(__name__)
 
+MAX_VOLUME = 100  # percent
+MAX_CROSSFADE = 12  # seconds
+
 RESTART_SECONDS = 5  # previous() restarts a song that is further in than this
 
 EARLY_END = 10  # a song that ends more than this before its duration was cut off
@@ -80,6 +83,26 @@ class Player:
         self._failures = Streak()
         self._autoplay = Autoplay(resolver, self._autoplay_searched)
         self._loop: asyncio.AbstractEventLoop | None = None
+
+    def set_up(
+        self,
+        *,
+        volume: int,
+        crossfade: int,
+        normalize: bool,
+        autoplay: bool,
+        loop: str,
+        filter: str | None,
+    ) -> None:
+        """Begin with these settings instead of the defaults. Only for a new player: nothing
+        plays yet, and nobody is told of a change."""
+        self.volume = volume
+        self._mixer.volume = volume / 100
+        self.crossfade = crossfade
+        self.normalize = normalize
+        self.autoplay = autoplay
+        self.queue.loop = loop
+        self.filter = filter
 
     @property
     def state(self) -> State:
@@ -314,7 +337,7 @@ class Player:
             raise UserError("❌ Filtre uygulanamadı, şarkı eskisi gibi devam ediyor.")
 
     def set_volume(self, v: int) -> None:
-        if not 0 <= v <= 100:
+        if not 0 <= v <= MAX_VOLUME:
             raise ValueError(f"volume out of range: {v!r}")
         self.volume = v
         self._mixer.volume = v / 100
@@ -325,9 +348,15 @@ class Player:
         self._announce.changed()
 
     def set_crossfade(self, s: int) -> None:
-        if not 0 <= s <= 12:
+        if not 0 <= s <= MAX_CROSSFADE:
             raise ValueError(f"crossfade out of range: {s!r}")
         self.crossfade = s
+        self._announce.changed()
+
+    def set_normalize(self, on: bool) -> None:
+        """For audio that is loaded from now on, so usually from the next song on."""
+        self.normalize = on
+        self._discard_stale_next()
         self._announce.changed()
 
     def set_autoplay(self, on: bool) -> None:

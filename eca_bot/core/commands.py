@@ -12,12 +12,11 @@ from typing import Any
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
 from eca_bot.core.redact import redact
+from eca_bot.core.settings import Settings, check
 from eca_bot.core.texts import UNEXPECTED
 from eca_bot.model import Actor, Priority, QueueItem, Track
-from eca_bot.player.audio import FILTERS
 from eca_bot.player.interfaces import State
 from eca_bot.player.player import Player
-from eca_bot.player.queue import LOOP_MODES
 from eca_bot.youtube import links
 from eca_bot.youtube.client import YouTube
 from eca_bot.youtube.errors import TEXTS, YouTubeError
@@ -28,8 +27,19 @@ COLLECTION_LIMIT = 500
 
 _STOPPED = "🔄 Bot yeniden başlatılıyor, birazdan tekrar dene."
 _CANCELLED = "🚫 Komut yarıda kesildi."
+_NOT_SAVED = "⚠️ Şimdi geçerli ama kaydedilemedi: bot yeniden başlayınca eski ayara döner."
 _BAD_SEEK = "❌ Geçersiz konum! Örnek: `1:30`, `90`, `+15`, `-10`"
 _SEEK = re.compile(r"([+-]?)\s*(?:(?:(\d{1,9}):)?(\d{1,9}):)?(\d{1,9})", re.ASCII)
+
+# The settings the player has, and what the action of the same name calls the value.
+_PLAYBACK = {
+    "volume": "level",
+    "crossfade": "seconds",
+    "normalize": "on",
+    "autoplay": "on",
+    "loop": "mode",
+    "filter": "name",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,17 +59,23 @@ class _Call:
     guild_id: int | None
     actor: Actor | None
     op: str | None = None  # the item it is about, if it is about one
+    setting: tuple[str, Any] | None = None  # what the player took, to be saved
 
 
 class Commands:
     """Every failure reaches the caller as a UserError, and every use sends one event."""
 
     def __init__(
-        self, youtube: YouTube, bus: EventBus, make_player: Callable[[int], Player]
+        self,
+        youtube: YouTube,
+        bus: EventBus,
+        make_player: Callable[[int], Player],
+        settings: Settings,
     ) -> None:
         self._youtube = youtube
         self._bus = bus
         self._make_player = make_player
+        self._settings = settings
         self._players: dict[int, Player] = {}
         self._lookups: set[asyncio.Task] = set()
         self._stopped = False
@@ -79,7 +95,9 @@ class Commands:
 
     def player(self, guild_id: int) -> Player:
         if guild_id not in self._players:
-            self._players[guild_id] = self._make_player(guild_id)
+            player = self._make_player(guild_id)
+            player.set_up(**{key: self._settings.get(guild_id, key) for key in _PLAYBACK})
+            self._players[guild_id] = player
         return self._players[guild_id]
 
     def stop(self) -> None:
@@ -207,11 +225,34 @@ class Commands:
     # --- Everything else ---
 
     async def do(self, guild_id: int, action: str, actor: Actor, **args) -> Any:
-        """Carry out one of ACTIONS. Which arguments and result it has, its function shows."""
+        """Carry out one of ACTIONS. Which arguments and result it has, its function shows.
+
+        If it changes a setting of the player, that is saved.
+        """
         if action not in ACTIONS:
             raise ValueError(f"unknown action: {action!r}")
         with self._recorded(_Call(action, guild_id, actor)) as call:
-            return await ACTIONS[action](self.player(guild_id), call, **args)
+            result = await ACTIONS[action](self.player(guild_id), call, **args)
+            if call.setting is not None:
+                await self._save(call)
+            return result
+
+    async def _save(self, call: _Call) -> None:
+        try:
+            await self._settings.set(call.guild_id, *call.setting, call.actor)
+        except UserError as error:
+            # The player keeps it: taking a filter back would interrupt the song once more.
+            raise UserError(_NOT_SAVED) from error
+
+    async def set_setting(self, guild_id: int, key: str, value: Any, actor: Actor) -> None:
+        """Change any of core.settings.SETTINGS."""
+        if key not in _PLAYBACK:
+            with self._recorded(_Call("set_setting", guild_id, actor)):
+                await self._settings.set(guild_id, key, value, actor)
+            return
+        with self._recorded(_Call(key, guild_id, actor), only_failure=True):
+            check(key, value)  # None would switch autoplay over
+        await self.do(guild_id, key, actor, **{_PLAYBACK[key]: value})
 
     @contextmanager
     def recorded(
@@ -339,32 +380,41 @@ async def _seek(player: Player, call: _Call, to: str) -> float:
 async def _filter(player: Player, call: _Call, name: str | None) -> None:
     if name == "off":
         name = None
-    if name is not None and name not in FILTERS:
-        raise UserError(f"❌ Geçersiz filtre! Seçenekler: off, {', '.join(FILTERS)}")
+    check("filter", name)
     await player.set_filter(name)
+    if player.filter == name:  # else somebody chose another one while it was loading
+        call.setting = ("filter", name)
 
 
 async def _volume(player: Player, call: _Call, level: int) -> None:
-    if not 0 <= level <= 100:
-        raise UserError("❌ Ses seviyesi 0-100 arasında olmalı!")
+    check("volume", level)
     player.set_volume(level)
+    call.setting = ("volume", level)
 
 
 async def _loop(player: Player, call: _Call, mode: str) -> None:
-    if mode not in LOOP_MODES:
-        raise UserError(f"❌ Geçersiz döngü modu! Seçenekler: {', '.join(LOOP_MODES)}")
+    check("loop", mode)
     player.set_loop(mode)
+    call.setting = ("loop", mode)
 
 
 async def _crossfade(player: Player, call: _Call, seconds: int) -> None:
-    if not 0 <= seconds <= 12:
-        raise UserError("❌ Şarkı geçişi 0-12 saniye arasında olmalı!")
+    check("crossfade", seconds)
     player.set_crossfade(seconds)
+    call.setting = ("crossfade", seconds)
+
+
+async def _normalize(player: Player, call: _Call, on: bool) -> None:
+    check("normalize", on)
+    player.set_normalize(on)
+    call.setting = ("normalize", on)
 
 
 async def _autoplay(player: Player, call: _Call, on: bool | None = None) -> bool:
     on = not player.autoplay if on is None else on
+    check("autoplay", on)
     player.set_autoplay(on)
+    call.setting = ("autoplay", on)
     return on
 
 
@@ -409,6 +459,7 @@ ACTIONS: dict[str, Callable[..., Awaitable[Any]]] = {
     "volume": _volume,
     "loop": _loop,
     "crossfade": _crossfade,
+    "normalize": _normalize,
     "autoplay": _autoplay,
     "shuffle": _shuffle,
     "remove": _remove,

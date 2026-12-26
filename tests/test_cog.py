@@ -60,7 +60,7 @@ def is_private(inter):
 async def test_every_command_is_registered():
     flags = ext.CommandSyncFlags.none()
     bot = ext.InteractionBot(intents=disnake.Intents.none(), command_sync_flags=flags)
-    bot.add_cog(MusicCog(bot, Commands(None, EventBus(), None), None))
+    bot.add_cog(MusicCog(bot, Commands(None, EventBus(), None, None), None))
     await settle()
     assert sorted(command.name for command in bot.slash_commands) == sorted(COMMANDS)
     options = {}
