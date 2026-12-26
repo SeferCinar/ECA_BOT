@@ -62,15 +62,27 @@ class CardManager:
         """Show the card in `channel` from now on, unless another one is chosen for it."""
         if not self._running:
             return
-        card = self._cards.get(guild_id)
-        if card is None:
-            chosen = partial(chosen_channel, self._bot, self._settings, guild_id, "card_channel")
-            card = _Card(self._commands.player(guild_id), channel, chosen)
-            self._cards[guild_id] = card
+        card = self._card_of(guild_id)
         card.channel = channel
         card.refresh()
 
+    def offer(self, guild_id: int, channel: disnake.abc.Messageable) -> None:
+        """A command was used in `channel`. That will do for a card that nobody has asked for."""
+        card = self._cards.get(guild_id)
+        if card is not None and card.channel is None:
+            self.use(guild_id, channel)
+
+    def _card_of(self, guild_id: int) -> _Card:
+        card = self._cards.get(guild_id)
+        if card is None:
+            chosen = partial(chosen_channel, self._bot, self._settings, guild_id, "card_channel")
+            card = self._cards[guild_id] = _Card(self._commands.player(guild_id), chosen)
+        return card
+
     def _on_event(self, event: Event) -> None:
+        if event.kind == "playback_returned" and self._running:
+            self._card_of(event.guild_id).refresh()
+            return
         card = self._cards.get(event.guild_id)
         if card is None:
             return
@@ -95,12 +107,12 @@ class _Card:
     def __init__(
         self,
         player: Player,
-        channel: disnake.abc.Messageable,
         chosen: Callable[[], disnake.abc.Messageable | None],
     ) -> None:
         """`chosen` gives the channel that goes before `channel`, if there is one right now, or
         raises NotKnownYet."""
-        self.channel = channel
+        # Of the last command. None: the bot came back by itself, and nobody has used one yet.
+        self.channel: disnake.abc.Messageable | None = None
         self._chosen = chosen
         self.refused: int | None = None  # the chosen channel that did not take the card
         self._place_known = True
@@ -214,7 +226,7 @@ class _Card:
         try:
             return await self._show(place.send)
         except (disnake.NotFound, disnake.Forbidden) as error:
-            if place.id == self.channel.id:
+            if self.channel is None or place.id == self.channel.id:
                 raise
             if place.id != self.refused:
                 self._log(error)
@@ -222,7 +234,7 @@ class _Card:
             return await self._show(self.channel.send)
 
     def _place(self, *, try_refused: bool = False) -> disnake.abc.Messageable | None:
-        """Where the card belongs. None: not known yet, so it stays where it is.
+        """Where the card belongs. None: nowhere or not known yet, so it stays where it is.
 
         A chosen channel that refused the card is only tried again when a new message is due.
         """

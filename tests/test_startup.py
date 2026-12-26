@@ -13,6 +13,7 @@ from pathlib import Path
 import disnake
 import pytest
 from aiohttp import web
+from discord_fakes import FakeGuild, FakeMember, FakeVoiceChannel
 from disnake.ext import commands as ext
 from fakes import FakeOutput, Rig, settle, song
 from test_health import get
@@ -337,6 +338,63 @@ async def test_queue_survives_a_restart_of_the_program(program, tmp_path):
     assert await again.end() == 0
 
 
+@pytest.mark.parametrize("cut_short", [False, True])
+async def test_bot_goes_back_after_a_restart_of_the_program(
+    program, tmp_path, monkeypatch, cut_short
+):
+    async def never(self, *args):
+        await asyncio.get_running_loop().create_future()
+
+    monkeypatch.setattr(client.YouTube, "resolve", never)
+
+    def next_guild(program):
+        guild = FakeGuild()
+        FakeMember(guild, 1, "Ali").enter(FakeVoiceChannel(guild))
+        program.bot = OfflineBot()
+        program.bot.get_guild = {GUILD: guild}.get
+        return guild
+
+    guild = next_guild(program)
+    guild.me.enter(guild.channels[70])
+    program.start()
+    await program.ready()
+    a = song("A")
+    a.resume_at = 150
+    player = program.app.commands.player(GUILD)
+    player.restore([a])
+    await player.attach(FakeOutput())
+    assert await program.end() == 0
+    state = "SELECT channel_id, active, saved_at FROM player_state"
+    ((channel_id, active, saved_at),) = program.rows(state)
+    assert (channel_id, active) == (70, 1)
+
+    again = Program(tmp_path)
+    voice = next_guild(again).channels[70]
+    if cut_short:  # the program ends while the bot is still connecting
+        voice.outcome = asyncio.get_running_loop().create_future()
+    again.start()
+    await until(lambda: voice.connects)
+    if cut_short:
+        close = again.app.cog.close
+
+        async def close_slowly():  # the connection would get ready during the shutdown
+            if not voice.outcome.done():
+                voice.outcome.set_result(None)
+            await asyncio.sleep(0.05)
+            await close()
+
+        monkeypatch.setattr(again.app.cog, "close", close_slowly)
+    else:
+        back = again.app.commands.player(GUILD)
+        await until(lambda: back.current is not None)
+        assert back.current.id == a.id and back.position == 150
+    assert await again.end() == 0
+    assert voice.guild.voice_client is None and voice.guild.me.voice is None
+    ((channel_id, active, now_saved_at),) = again.rows(state)
+    assert (channel_id, active) == (70, 1)
+    assert now_saved_at == saved_at if cut_short else now_saved_at > saved_at
+
+
 async def test_unreadable_queue_does_not_stop_the_start(program, monkeypatch, caplog):
     async def fail(self):
         raise sqlite3.OperationalError("disk I/O error")
@@ -425,6 +483,21 @@ async def test_failing_and_hanging_steps_stop_nothing(program, monkeypatch, capl
     with pytest.raises(OSError):
         await program.health()
     assert "boom" in caplog.text and "0.1 s" in caplog.text
+
+
+async def test_return_that_does_not_end_keeps_no_player_from_leaving(program, monkeypatch):
+    program.start()
+    await program.ready()
+
+    async def hang():
+        await asyncio.get_running_loop().create_future()
+
+    monkeypatch.setattr(main_module, "LIMITS", dict.fromkeys(main_module.LIMITS, 0.1))
+    monkeypatch.setattr(program.app.returner, "close", hang)
+    output = FakeOutput()
+    await program.app.commands.player(GUILD).attach(output)
+    assert await program.end() == 0
+    assert output.closed
 
 
 def test_limits_fit_into_the_total():

@@ -22,6 +22,7 @@ from eca_bot.core.settings import Settings
 from eca_bot.discord_ui.channels import bot_channel
 from eca_bot.discord_ui.cog import MusicCog
 from eca_bot.discord_ui.replies import DISCORD_ERRORS
+from eca_bot.discord_ui.returning import Returner
 from eca_bot.discord_ui.settings_cog import SettingsCog
 from eca_bot.logs import log_events, set_up_logging
 from eca_bot.player.player import Player
@@ -74,6 +75,7 @@ class App:
         self.keeper: Keeper | None = None
         self.bot: ext.InteractionBot | None = None
         self.cog: MusicCog | None = None
+        self.returner: Returner | None = None
         self.web: web.AppRunner | None = None
         self.ready = False  # the gateway is
         self._ticking: asyncio.Task | None = None
@@ -132,7 +134,7 @@ class App:
         self.keeper = Keeper(
             self.commands, QueueStore(self.database), self._voice_channel_of, self.bus
         )
-        await self.keeper.restore()
+        saved = await self.keeper.restore()
         self.keeper.start()
         ticker = Ticker(lambda: self.commands.players, self.bus)
         self._ticking = asyncio.create_task(ticker.run())
@@ -143,6 +145,9 @@ class App:
         self.bot.add_listener(self._on_disconnect, "on_disconnect")
         self.cog = MusicCog(self.bot, self.commands, settings, self.recorder)
         self.bot.add_cog(self.cog)
+        self.returner = Returner(
+            self.bot, self.commands, self.cog.notices, saved, self.keeper.return_decided
+        )
         self.bot.add_cog(SettingsCog(self.commands, settings))
         self.web = await serve_health(lambda: self.ready, config.port)
         self._connecting = True
@@ -185,15 +190,18 @@ class App:
     async def _on_ready(self) -> None:
         self.ready = True
         logger.info("✅ Discord'a bağlanıldı: %s, %d sunucu", self.bot.user, len(self.bot.guilds))
+        await self.returner.on_ready()
 
     async def _on_resumed(self) -> None:
         self.ready = True
         logger.info("✅ Discord bağlantısı geri geldi.")
+        self.returner.on_resumed()
 
     async def _on_disconnect(self) -> None:
         if self.ready:
             logger.info("🔌 Discord bağlantısı koptu, yeniden bağlanılıyor.")
         self.ready = False
+        self.returner.on_disconnect()
 
     # --- Shutdown ---
 
@@ -201,6 +209,8 @@ class App:
         self.ready = False
         if self.commands is not None:
             self.commands.stop()
+        if self.returner is not None:
+            self.returner.stop()
         if self._ticking is not None:
             self._ticking.cancel()
         for name, part, close in (
@@ -220,7 +230,9 @@ class App:
                 await _close(name, close)
 
     async def _detach_players(self) -> None:
-        await asyncio.gather(*(player.detach() for player in self.commands.players))
+        """And end what is still connecting. That can take longer, so no player waits for it."""
+        returns = [self.returner.close()] if self.returner is not None else []
+        await asyncio.gather(*returns, *(player.detach() for player in self.commands.players))
 
 
 async def _close(name: str, close: Callable[[], Awaitable[None]]) -> None:

@@ -73,6 +73,7 @@ class DiscordRig(Rig):
             await getattr(self.cog, name).callback(self.cog, inter, **args)
         except Exception as error:
             await self.cog.cog_slash_command_error(inter, ext.CommandInvokeError(error))
+        await self.cog.cog_after_slash_command_invoke(inter)
         await settle()
         return inter
 

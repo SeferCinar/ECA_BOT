@@ -55,7 +55,7 @@ class FakeGuild:
         self.id = GUILD
         self.unavailable = False  # True: a stub, as disnake has it early in a new session
         self.members = {}
-        self.channels = {}  # text channels by id
+        self.channels = {}  # by id
         self.voice_client = None
         self.moves = []  # channels the bot asked Discord for; None is leaving
         self.offline = None  # an exception, or "silent": disnake can drop what it should send
@@ -81,6 +81,7 @@ class FakeVoiceChannel:
         self.guild, self.name, self.id, self.type = guild, name, id, type
         self.user_limit = 0
         self.permissions = ALL
+        guild.channels[id] = self
         self.connects = 0
         self.outcome = None  # an exception, or a future to hold the connection
 

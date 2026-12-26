@@ -69,6 +69,12 @@ class Notices:
     def use(self, guild_id: int, channel: disnake.abc.Messageable) -> None:
         self._channels[guild_id] = channel
 
+    def has_place(self, guild_id: int, setting: str) -> bool:
+        """Is there any channel for a notice with this `setting`? After a restart none is known
+        until somebody uses a command."""
+        chosen = self._settings.get(guild_id, setting)
+        return chosen is not None or guild_id in self._channels
+
     def post(
         self, guild_id: int, text: str, *, setting: str | None = None, mention: int | None = None
     ) -> None:

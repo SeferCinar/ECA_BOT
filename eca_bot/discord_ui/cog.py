@@ -92,6 +92,11 @@ class MusicCog(
     ) -> None:
         self.notices.use(inter.guild_id, inter.channel)
 
+    async def cog_after_slash_command_invoke(
+        self, inter: disnake.ApplicationCommandInteraction
+    ) -> None:
+        self._cards.offer(inter.guild_id, inter.channel)
+
     async def cog_slash_command_error(
         self, inter: disnake.ApplicationCommandInteraction, error: Exception
     ) -> None:

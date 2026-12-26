@@ -11,6 +11,7 @@ from eca_bot.core.errors import UserError
 from eca_bot.core.settings import Settings
 from eca_bot.discord_ui.text import safe
 from eca_bot.discord_ui.voice import GuildVoiceClient, VoiceOutput, release
+from eca_bot.player.interfaces import State
 from eca_bot.player.player import Player
 
 logger = logging.getLogger(__name__)
@@ -47,10 +48,16 @@ def channel_name(channel: disnake.abc.GuildChannel) -> str:
     return safe(channel.name, 100)
 
 
+def shown_channel(guild: disnake.Guild):
+    """The voice channel in which Discord shows the bot. None at once after a kick, but also for
+    a moment while disnake reconnects."""
+    return _channel_of(guild.me) if guild.me is not None else None
+
+
 def bot_channel(guild: disnake.Guild):
     """The voice channel the bot is in, also while disnake reconnects to it. None: in none."""
-    if _me_in_voice(guild):
-        return guild.me.voice.channel
+    if (channel := shown_channel(guild)) is not None:
+        return channel
     return guild.voice_client.channel if guild.voice_client is not None else None
 
 
@@ -76,6 +83,28 @@ async def ensure_voice(inter: disnake.Interaction, commands: Commands) -> None:
             await _move(channel)
 
 
+async def has_joined(guild: disnake.Guild, commands: Commands) -> bool:
+    """Is the bot in a voice channel? Whoever is just bringing it there is waited for."""
+    player = commands.player(guild.id)
+    async with _lock_of(player):
+        return await _has_live_output(player, guild)
+
+
+async def return_to(channel, commands: Commands) -> bool:
+    """Go back to `channel` and on with what was cut off, or raise a UserError.
+
+    False: the bot is in a voice channel already, and nothing was done.
+    """
+    player = commands.player(channel.guild.id)
+    async with _lock_of(player):
+        if await _has_live_output(player, channel.guild):
+            return False
+        await _connect(channel, player)
+        if player.state is State.IDLE and player.queue.items:  # autoplay songs, see attach()
+            player.resume()
+        return True
+
+
 async def leave_voice(inter: disnake.Interaction, commands: Commands) -> None:
     """Leave the voice channel, or raise a UserError. The queue is kept."""
     player = commands.player(inter.guild_id)
@@ -92,7 +121,7 @@ def _lock_of(player: Player) -> asyncio.Lock:
 
 
 def _me_in_voice(guild: disnake.Guild) -> bool:
-    return guild.me is not None and _channel_of(guild.me) is not None
+    return shown_channel(guild) is not None
 
 
 def _channel_of(member: disnake.Member):
@@ -223,7 +252,7 @@ async def _connect(channel, player: Player) -> None:
 async def _move(channel) -> None:
     guild = channel.guild
     here = guild.me.voice.channel
-    if _has_listeners(here):
+    if has_listeners(here):
         raise UserError(f"❌ Şu anda **{channel_name(here)}** kanalında çalıyorum, oraya gel!")
     _require_access(channel)
     try:
@@ -236,7 +265,7 @@ async def _move(channel) -> None:
     await _become_speaker(channel)
 
 
-def _has_listeners(channel) -> bool:
+def has_listeners(channel) -> bool:
     members = (channel.guild.get_member(user_id) for user_id in channel.voice_states)
     # Somebody unknown may be a human.
     return any(member is None or not member.bot for member in members)
@@ -257,7 +286,9 @@ def _require_access(channel) -> None:
             raise UserError(_STAGE_SILENT)
     elif not allowed.speak:
         raise UserError(f"🚫 **{name}** kanalında konuşma iznim yok!")
-    full = 0 < channel.user_limit <= len(channel.voice_states)
+    # Discord can still show the bot itself there, for example after a crash.
+    others = channel.voice_states.keys() - {channel.guild.me.id}
+    full = 0 < channel.user_limit <= len(others)
     if full and not allowed.move_members:
         raise UserError(f"🚫 **{name}** kanalı dolu!")
 
