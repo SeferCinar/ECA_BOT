@@ -443,6 +443,8 @@ class Player:
             if self._loader is not this:
                 return
             self._store_stream(play.item, stream)
+            if self._loader is not this:  # a subscriber stopped or skipped the song
+                return
             deck = self._make_deck(stream, start=start, filter=filter, normalize=self.normalize)
             await deck.prime()
             if self._loader is this:

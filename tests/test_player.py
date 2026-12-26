@@ -414,6 +414,19 @@ async def test_stop_during_preparing(rig):
     assert rig.ends == [("A", "stopped")]
 
 
+async def test_stop_by_a_subscriber_when_the_details_arrive(rig):
+    rig.resolver.results["yt:A"] = stream_of(Track("yt:A", "A (Official)", "Singer", 200))
+
+    def stop(event):
+        current = rig.player.current
+        if event.kind == "player_changed" and current and current.track.artist:
+            rig.player.stop()
+
+    rig.bus.subscribe(stop)
+    await rig.play(song("A"))
+    assert rig.player.state is State.IDLE and rig.decks == []
+
+
 @pytest.mark.parametrize("loop", ["off", "song", "queue"])
 async def test_stop_clears_everything(rig, loop):
     await rig.play(song("A"), song("B"))
