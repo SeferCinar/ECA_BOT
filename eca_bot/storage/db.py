@@ -1,56 +1,23 @@
 """One SQLite connection on its own thread, and the schema it is brought to."""
 
 import asyncio
+import contextlib
 import functools
+import logging
+import os
 import sqlite3
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
+from eca_bot.core.texts import fold
+from eca_bot.storage.schema import MIGRATIONS
+
+logger = logging.getLogger(__name__)
+
 BUSY_TIMEOUT = 5.0  # seconds
 
 _DAMAGED = (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
-
-# Entry n brings the schema from version n to n + 1. Never edit one that was released.
-MIGRATIONS: tuple[tuple[str, ...], ...] = (
-    (
-        """CREATE TABLE tracks (
-            key TEXT PRIMARY KEY,
-            title TEXT NOT NULL DEFAULT '',
-            artist TEXT NOT NULL DEFAULT '',
-            duration INTEGER,
-            url TEXT NOT NULL DEFAULT '',
-            thumbnail TEXT NOT NULL DEFAULT '',
-            source TEXT NOT NULL DEFAULT ''
-        )""",
-        """CREATE TABLE plays (
-            id INTEGER PRIMARY KEY,
-            guild_id INTEGER NOT NULL,
-            track_key TEXT NOT NULL REFERENCES tracks (key),
-            requester_id INTEGER,
-            requester_name TEXT,
-            autoplay INTEGER NOT NULL,
-            skipped_by_id INTEGER,
-            skipped_by_name TEXT,
-            listened REAL NOT NULL,
-            reason TEXT NOT NULL,
-            ended_at REAL NOT NULL
-        )""",
-        "CREATE INDEX plays_guild_ended ON plays (guild_id, ended_at)",
-        """CREATE TABLE events (
-            id INTEGER PRIMARY KEY,
-            ts REAL NOT NULL,
-            level TEXT NOT NULL,
-            kind TEXT NOT NULL,
-            guild_id INTEGER,
-            op TEXT,
-            message TEXT NOT NULL,
-            data TEXT NOT NULL
-        )""",
-        "CREATE INDEX events_ts ON events (ts)",
-        "CREATE INDEX events_op ON events (op)",
-    ),
-)
 
 
 class BrokenDatabase(Exception):
@@ -59,6 +26,10 @@ class BrokenDatabase(Exception):
 
 class NewerDatabase(RuntimeError):
     """The file was written by a newer release. Nothing is wrong with it."""
+
+
+class CopyFailed(Exception):
+    """The file needs an upgrade, but could not be copied before. It is unchanged."""
 
 
 class Database:
@@ -71,7 +42,8 @@ class Database:
 
     @classmethod
     async def open(cls, path: Path) -> Database:
-        """Raises BrokenDatabase or NewerDatabase, or sqlite3.Error if something else fails."""
+        """Raises BrokenDatabase, NewerDatabase or CopyFailed, or sqlite3.Error if something
+        else fails."""
         executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="database")
         try:
             connection = await asyncio.get_running_loop().run_in_executor(executor, _connect, path)
@@ -122,21 +94,54 @@ def _connect(path: Path) -> sqlite3.Connection:
         connection.execute("PRAGMA journal_mode = WAL")
         connection.execute("PRAGMA synchronous = NORMAL")
         connection.execute("PRAGMA foreign_keys = ON")
-        for number, statements in enumerate(MIGRATIONS[version:], version + 1):
-            _transaction(connection, functools.partial(_migrate, statements, number))
-        # Damage further inside would only show later, as writes that fail for ever.
+        connection.create_function("fold", 1, _fold, deterministic=True)
+        # Damage further inside would only show later, as writes that fail for ever, or as a
+        # copy that fails for a reason that is not the real one.
         (result,) = connection.execute("PRAGMA quick_check(1)").fetchone()
         if result != "ok":
             raise BrokenDatabase(result)
+        if 0 < version < len(MIGRATIONS):
+            _keep_copy(connection, path.with_name(f"{path.name}.before-{len(MIGRATIONS)}"))
+        for number, statements in enumerate(MIGRATIONS[version:], version + 1):
+            _transaction(connection, functools.partial(_migrate, statements, number))
     except sqlite3.DatabaseError as error:
         connection.close()
-        if getattr(error, "sqlite_errorcode", 0) & 0xFF in _DAMAGED:
+        if _is_damage(error):
             raise BrokenDatabase(str(error)) from error
         raise
     except BaseException:
         connection.close()
         raise
     return connection
+
+
+def _is_damage(error: Exception) -> bool:
+    return getattr(error, "sqlite_errorcode", 0) & 0xFF in _DAMAGED
+
+
+def _fold(text: str | None) -> str | None:
+    return None if text is None else fold(text)
+
+
+def _keep_copy(connection: sqlite3.Connection, target: Path) -> None:
+    """An older release refuses the upgraded file, so this copy is the only way back to it."""
+    if target.exists():
+        logger.warning("upgrading the database without a new copy, there is already %s", target)
+        return
+    # The name says that it is complete, even if the process is killed at any moment.
+    part = target.with_name(f"{target.name}.part")
+    try:
+        part.unlink(missing_ok=True)
+        connection.execute("VACUUM INTO ?", (str(part),))
+        with part.open("r+b") as file:
+            os.fsync(file.fileno())  # the upgrade must not reach the disk before the copy
+        part.rename(target)
+    except (sqlite3.Error, OSError) as error:
+        with contextlib.suppress(OSError):
+            part.unlink(missing_ok=True)  # it may be what fills the disk
+        if _is_damage(error):
+            raise
+        raise CopyFailed(f"{target}: {error}") from error
 
 
 def _migrate(statements: tuple[str, ...], version: int, connection: sqlite3.Connection) -> None:

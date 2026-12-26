@@ -73,8 +73,8 @@ def test_only_queue_item_is_mutable():
         track.title = "B"
 
 
-@pytest.mark.parametrize("package", ["player", "core"])
-def test_player_and_core_do_not_import_disnake(package):
+@pytest.mark.parametrize("package", ["player", "core", "storage"])
+def test_player_core_and_storage_do_not_import_disnake(package):
     files = [*(ROOT / "eca_bot" / package).rglob("*.py")]
     assert files and not [f for f in files if "disnake" in f.read_text("utf-8")]
 

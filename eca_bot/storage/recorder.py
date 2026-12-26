@@ -22,11 +22,11 @@ logger = logging.getLogger(__name__)
 
 _INSERT_EVENT = """INSERT INTO events (ts, level, kind, guild_id, op, message, data)
     VALUES (?, ?, ?, ?, ?, ?, ?)"""
-# An empty value never replaces a known one.
+# An empty value never replaces a known one, nor does a title that is only the address.
 _UPSERT_TRACK = """INSERT INTO tracks (key, title, artist, duration, url, thumbnail, source)
     VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (key) DO UPDATE SET
-        title = coalesce(nullif(excluded.title, ''), title),
+        title = coalesce(nullif(nullif(excluded.title, ''), excluded.url), title),
         artist = coalesce(nullif(excluded.artist, ''), artist),
         duration = coalesce(excluded.duration, duration),
         url = coalesce(nullif(excluded.url, ''), url),
@@ -35,6 +35,21 @@ _UPSERT_TRACK = """INSERT INTO tracks (key, title, artist, duration, url, thumbn
 _INSERT_PLAY = """INSERT INTO plays (guild_id, track_key, requester_id, requester_name, autoplay,
         skipped_by_id, skipped_by_name, listened, reason, ended_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+
+# The database can never take a row that raises one of these. Any other error, such as an
+# OperationalError for a full disk, is about the database and passes.
+_BAD_ROW = (
+    OverflowError,
+    UnicodeEncodeError,
+    sqlite3.ProgrammingError,
+    sqlite3.IntegrityError,
+    sqlite3.DataError,
+)
+
+# Fields whose value is never stored, whatever it looks like.
+_SECRET_NAMES = frozenset(
+    "cookie cookies authorization token password secret signature headers".split()
+)
 
 
 class Recorder:
@@ -144,7 +159,8 @@ class Recorder:
         return task
 
     async def _write(self) -> None:
-        """Write what is pending. If that fails it is all still pending."""
+        """Write what is pending. If that fails it is all still pending, except for single rows
+        the database can never take."""
         async with self._writing:
             if not self._pending:
                 return
@@ -152,13 +168,7 @@ class Recorder:
             try:
                 events, plays = _to_rows(batch)
 
-                def insert(connection: sqlite3.Connection) -> None:
-                    connection.executemany(_INSERT_EVENT, events)
-                    for track, play in plays:
-                        connection.execute(_UPSERT_TRACK, track)
-                        connection.execute(_INSERT_PLAY, play)
-
-                await self._db.run(insert)
+                refused = await self._db.run(lambda con: _insert(con, events, plays))
             except Exception:
                 self._pending[:0] = batch
                 self._trim()
@@ -168,6 +178,8 @@ class Recorder:
                 self._failing = True
                 return
             self._failing = False
+            for what, error in refused:
+                logger.error("dropped a row that cannot be stored: %s", what, exc_info=error)
             if self._dropped:
                 logger.warning("dropped %d events that could not be kept", self._dropped)
                 self._dropped = 0
@@ -176,6 +188,30 @@ class Recorder:
         while True:
             await asyncio.sleep(seconds)
             await job()
+
+
+def upsert_track(connection: sqlite3.Connection, track: Track) -> None:
+    """Store `track`, or what it adds to the stored one with its key."""
+    connection.execute(_UPSERT_TRACK, _track_row(track))
+
+
+def _insert(
+    connection: sqlite3.Connection, events: list[tuple], plays: list[tuple[tuple, tuple]]
+) -> list[tuple[str, Exception]]:
+    """Returns what was left out, and why."""
+    refused = []
+    for row in events:
+        try:
+            connection.execute(_INSERT_EVENT, row)
+        except _BAD_ROW as error:
+            refused.append((f"{row[2]} event", error))
+    for track, play in plays:
+        try:
+            connection.execute(_UPSERT_TRACK, track)
+            connection.execute(_INSERT_PLAY, play)
+        except _BAD_ROW as error:
+            refused.append(("play", error))
+    return refused
 
 
 def _to_rows(batch: list[Event]) -> tuple[list[tuple], list[tuple[tuple, tuple]]]:
@@ -206,17 +242,8 @@ def _play_rows(event: Event) -> tuple[tuple, tuple] | None:
         return None
     if event.guild_id is None:
         raise ValueError("a play needs a guild")
-    track: Track = data["track"]
+    track_row = _track_row(data["track"])
     skipped = data["reason"] == "skipped"
-    track_row = (
-        _text(track.key),
-        _text(track.title),
-        _text(track.artist),
-        track.duration,
-        _text(track.url),
-        _text(track.thumbnail),
-        _text(track.source),
-    )
     play_row = (
         event.guild_id,
         track_row[0],
@@ -230,6 +257,18 @@ def _play_rows(event: Event) -> tuple[tuple, tuple] | None:
         event.ts,
     )
     return track_row, play_row
+
+
+def _track_row(track: Track) -> tuple:
+    return (
+        _text(track.key),
+        _text(track.title),
+        _text(track.artist),
+        track.duration,
+        _text(track.url),
+        _text(track.thumbnail),
+        _text(track.source),
+    )
 
 
 def _text(value: str) -> str:
@@ -246,14 +285,18 @@ def _plain(value):
     if isinstance(value, str):
         return _text(redact(value))
     if isinstance(value, dict):
-        return {_plain(str(key)): _plain(item) for key, item in value.items()}
+        return {_plain(str(key)): _plain_field(str(key), item) for key, item in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):
         return [_plain(item) for item in value]
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         # repr=False marks fields that must never reach logs.
         return {
-            field.name: _plain(getattr(value, field.name))
+            field.name: _plain_field(field.name, getattr(value, field.name))
             for field in dataclasses.fields(value)
             if field.repr
         }
     return _plain(str(value))
+
+
+def _plain_field(name: str, value):
+    return "..." if name.lower() in _SECRET_NAMES else _plain(value)

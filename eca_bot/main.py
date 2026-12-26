@@ -22,7 +22,7 @@ from eca_bot.discord_ui.replies import DISCORD_ERRORS
 from eca_bot.logs import log_events, set_up_logging
 from eca_bot.player.player import Player
 from eca_bot.player.ticker import Ticker
-from eca_bot.storage.db import BrokenDatabase, Database, NewerDatabase
+from eca_bot.storage.db import BrokenDatabase, CopyFailed, Database, NewerDatabase
 from eca_bot.storage.files import DATABASE, require_writable, set_aside
 from eca_bot.storage.recorder import Recorder
 from eca_bot.web.health import serve_health
@@ -147,6 +147,11 @@ class App:
             raise UserError(
                 f"❌ Veritabanı botun daha yeni bir sürümüne ait: {path.absolute()}. "
                 "Botun yeni sürümünü kur ya da bu dosyayı başka bir yere taşı."
+            ) from error
+        except CopyFailed as error:
+            raise UserError(
+                f"❌ Veritabanı yeni sürüme geçirilmedi, çünkü önce kopyası alınamadı: {error}. "
+                "Veriler olduğu gibi duruyor; diskte yer olduğundan emin olup yeniden başlat."
             ) from error
         except (sqlite3.Error, OSError) as error:
             raise UserError(f"❌ Veritabanı açılamadı: {path.absolute()}: {error}") from error

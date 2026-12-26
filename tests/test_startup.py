@@ -28,6 +28,7 @@ from eca_bot.player import ticker as ticker_module
 from eca_bot.player.ticker import Ticker
 from eca_bot.storage.db import BrokenDatabase, Database
 from eca_bot.storage.files import DATABASE, require_writable, set_aside
+from eca_bot.storage.schema import MIGRATIONS
 from eca_bot.youtube import client
 
 TOKEN = "s3cret-token"
@@ -445,6 +446,20 @@ async def test_newer_database_stops_the_start(program, caplog):
     assert await asyncio.wait_for(program.task, 8) == 1
     assert "daha yeni" in caplog.text and "Traceback" not in caplog.text
     assert [file.name for file in folder.iterdir()] == [DATABASE]
+
+
+async def test_no_start_when_the_old_database_cannot_be_copied(program, caplog):
+    folder = program.config.data_dir
+    (folder / f"{DATABASE}.before-2.part").mkdir(parents=True)  # in the way of the copy
+    con = sqlite3.connect(folder / DATABASE)
+    for statement in MIGRATIONS[0]:
+        con.execute(statement)
+    con.execute("PRAGMA user_version = 1")
+    con.close()
+    program.start()
+    assert await asyncio.wait_for(program.task, 8) == 1
+    assert "kopyası alınamadı" in caplog.text and "Traceback" not in caplog.text
+    assert program.rows("PRAGMA user_version") == [(1,)]
 
 
 async def test_unwritable_folder_stops_the_start(program, caplog):

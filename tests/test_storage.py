@@ -9,13 +9,16 @@ import time
 import pytest
 
 from eca_bot.core.events import EventBus
+from eca_bot.core.texts import fold
 from eca_bot.model import QueueItem, Requester, Stream, Track
 from eca_bot.player.announcer import Announcer
 from eca_bot.player.records import Play
 from eca_bot.storage import db as db_module
 from eca_bot.storage import recorder as recorder_module
-from eca_bot.storage.db import Database
-from eca_bot.storage.recorder import Recorder
+from eca_bot.storage.db import BrokenDatabase, CopyFailed, Database
+from eca_bot.storage.meta import Meta
+from eca_bot.storage.recorder import Recorder, upsert_track
+from eca_bot.storage.schema import MIGRATIONS
 
 TRACK = Track(
     key="yt:abc",
@@ -74,10 +77,10 @@ def counted_runs(db, monkeypatch):
 
 
 async def break_writes(db):
+    """Every insert fails with an OperationalError, as it does on a full disk."""
     await db.run(
         lambda con: con.execute(
-            "CREATE TRIGGER broken BEFORE INSERT ON events "
-            "BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+            "CREATE TRIGGER broken BEFORE INSERT ON events BEGIN SELECT * FROM missing; END"
         )
     )
 
@@ -93,7 +96,7 @@ async def test_migration_is_repeatable(tmp_path):
     path = tmp_path / "new" / "bot.db"
     for _ in range(2):
         database = await Database.open(path)
-        assert await rows(database, "PRAGMA user_version") == [(1,)]
+        assert await rows(database, "PRAGMA user_version") == [(len(MIGRATIONS),)]
         await database.close()
 
 
@@ -145,10 +148,8 @@ async def test_failed_migration_leaves_no_trace(tmp_path, monkeypatch):
     path = tmp_path / "bot.db"
     with pytest.raises(sqlite3.OperationalError):
         await Database.open(path)
-    con = sqlite3.connect(path)
-    assert con.execute("PRAGMA user_version").fetchone() == (1,)
-    assert con.execute("SELECT count(*) FROM sqlite_master WHERE name = 'extra'").fetchone() == (0,)
-    con.close()
+    assert read(path, "PRAGMA user_version") == [(len(MIGRATIONS),)]
+    assert "extra" not in tables(path)
 
 
 async def test_newer_schema_is_refused_and_untouched(tmp_path):
@@ -168,6 +169,171 @@ async def test_close_twice_then_run_fails(tmp_path):
     await database.close()
     with pytest.raises(RuntimeError, match="closed"):
         await database.run(lambda con: None)
+
+
+# --- Upgrade from phase 1 ---
+
+PHASE_2 = {"meta", "settings", "player_state", "queue_items", "playlists", "playlist_items"}
+
+
+def read(path, sql):
+    con = sqlite3.connect(path)
+    try:
+        return con.execute(sql).fetchall()
+    finally:
+        con.close()
+
+
+def tables(path):
+    return {name for (name,) in read(path, "SELECT name FROM sqlite_master WHERE type = 'table'")}
+
+
+@pytest.fixture
+def old_file(tmp_path):
+    """A database of phase 1 with one play in it."""
+    path = tmp_path / "eca.db"
+    con = sqlite3.connect(path)
+    con.execute("PRAGMA journal_mode = WAL")
+    for statement in MIGRATIONS[0]:
+        con.execute(statement)
+    con.execute("PRAGMA user_version = 1")
+    con.execute("INSERT INTO tracks (key, title) VALUES ('yt:abc', 'Şarkı')")
+    con.execute(
+        "INSERT INTO plays (guild_id, track_key, autoplay, listened, reason, ended_at) "
+        "VALUES (1, 'yt:abc', 0, 12.5, 'ended', 1000)"
+    )
+    con.commit()
+    con.close()
+    return path
+
+
+def assert_is_phase_1(path):
+    assert read(path, "PRAGMA user_version") == [(1,)]
+    assert tables(path) == {"tracks", "plays", "events"}
+    assert read(path, "SELECT track_key, listened FROM plays") == [("yt:abc", 12.5)]
+
+
+async def upgrade(path):
+    await (await Database.open(path)).close()
+    assert read(path, "PRAGMA user_version") == [(2,)]
+
+
+async def test_phase_1_database_is_upgraded(old_file):
+    await upgrade(old_file)
+    assert tables(old_file) == {"tracks", "plays", "events"} | PHASE_2
+    assert read(old_file, "SELECT track_key, listened FROM plays") == [("yt:abc", 12.5)]
+
+
+async def test_old_file_is_kept_before_an_upgrade(old_file):
+    await upgrade(old_file)
+    kept = old_file.with_name("eca.db.before-2")
+    assert_is_phase_1(kept)
+    before = kept.read_bytes()
+    await upgrade(old_file)  # nothing is left to upgrade
+    assert kept.read_bytes() == before
+    assert sorted(file.name for file in old_file.parent.iterdir()) == ["eca.db", "eca.db.before-2"]
+
+
+async def test_new_database_has_no_copy(tmp_path):
+    await upgrade(tmp_path / "eca.db")
+    assert [file.name for file in tmp_path.iterdir()] == ["eca.db"]
+
+
+async def test_existing_copy_is_not_overwritten(old_file, caplog):
+    kept = old_file.with_name("eca.db.before-2")
+    kept.write_bytes(b"older")
+    await upgrade(old_file)
+    assert kept.read_bytes() == b"older"
+    assert kept.name in caplog.text
+
+
+async def test_half_written_copy_is_made_again(old_file):
+    part = old_file.with_name("eca.db.before-2.part")  # the process was killed while writing it
+    part.write_bytes(b"half")
+    await upgrade(old_file)
+    assert_is_phase_1(old_file.with_name("eca.db.before-2"))
+    assert not part.exists()
+
+
+async def test_no_upgrade_without_a_copy(old_file):
+    obstacle = old_file.with_name("eca.db.before-2.part")
+    obstacle.mkdir()
+    with pytest.raises(CopyFailed, match="before-2"):
+        await Database.open(old_file)
+    assert_is_phase_1(old_file)
+    assert not old_file.with_name("eca.db.before-2").exists()
+    obstacle.rmdir()
+    await upgrade(old_file)
+
+
+async def test_damaged_old_file_is_broken_and_not_copied(old_file):
+    con = sqlite3.connect(old_file)
+    con.executemany(
+        "INSERT INTO events (ts, level, kind, message, data) VALUES (0, 'info', 'a', ?, '{}')",
+        [("x" * 1000,)] * 100,
+    )
+    con.commit()
+    con.close()
+    data = bytearray(old_file.read_bytes())
+    data[len(data) // 2 : len(data) // 2 + 8192] = b"\xff" * 8192
+    old_file.write_bytes(data)
+    with pytest.raises(BrokenDatabase):
+        await Database.open(old_file)
+    assert [file.name for file in old_file.parent.iterdir()] == ["eca.db"]
+
+
+async def test_failed_upgrade_can_be_repeated(old_file, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(db_module, "MIGRATIONS", (MIGRATIONS[0], (*MIGRATIONS[1], "not sql")))
+        with pytest.raises(sqlite3.OperationalError):
+            await Database.open(old_file)
+    assert_is_phase_1(old_file)
+    await upgrade(old_file)
+    assert_is_phase_1(old_file.with_name("eca.db.before-2"))
+
+
+# --- What the stores build on ---
+
+
+async def test_deleting_a_playlist_deletes_its_items(db):
+    def fill(con):
+        upsert_track(con, TRACK)
+        con.execute(
+            "INSERT INTO playlists (id, guild_id, name, folded, kind, created_at) "
+            "VALUES (1, 1, 'Ad', 'ad', 'saved', 0)"
+        )
+        con.execute(
+            "INSERT INTO playlist_items (playlist_id, place, track_key) VALUES (1, 1, ?)",
+            (TRACK.key,),
+        )
+
+    await db.run(fill)
+    await db.run(lambda con: con.execute("DELETE FROM playlists"))
+    assert (await count(db, "playlist_items"), await count(db, "tracks")) == (0, 1)
+
+
+async def test_meta(db):
+    meta = Meta(db)
+    assert await meta.get("a") is None
+    await meta.set("a", "1")
+    await meta.set("a", "2")
+    await meta.set("b", "")
+    assert (await meta.get("a"), await meta.get("b")) == ("2", "")
+
+
+def test_fold():
+    assert fold("ŞARKI") == fold("şarkı") == fold("sarki") == "sarki"
+    assert fold("İstanbul") == fold("istanbul") == fold("ISTANBUL") == "istanbul"
+    assert fold("i\u0307stanbul") == fold("I\u0307stanbul") == "istanbul"  # decomposed
+    assert fold("s\u0327arki") == "sarki"
+    assert fold("ÇĞÖÜ Straße") == "cgou strasse"
+    assert fold("が") != fold("か")  # marks of other scripts make other letters
+
+
+async def test_fold_in_sql_is_the_same(db):
+    for text in ("ŞARKI", "İstanbul", "i\u0307stanbul", "が", "%_", ""):
+        assert await rows(db, "SELECT fold(?)", text) == [(fold(text),)]
+    assert await rows(db, "SELECT fold(NULL)") == [(None,)]
 
 
 # --- Plays and tracks ---
@@ -208,6 +374,15 @@ async def test_metadata_update_keeps_known_artist(db, bus, recorder):
     (track,) = await rows(db, "SELECT * FROM tracks")
     assert track == dataclasses.astuple(dataclasses.replace(TRACK, title="Yeni ad"))
     assert await count(db, "plays") == 2
+
+
+async def test_track_known_only_by_its_link_keeps_what_is_known(db):
+    link_only = Track(TRACK.key, title=TRACK.url, url=TRACK.url)  # as Commands makes it
+    for tracks, title in (([link_only], TRACK.url), ([TRACK, link_only], TRACK.title)):
+        for track in tracks:
+            await db.run(lambda con, track=track: upsert_track(con, track))
+        assert await rows(db, "SELECT title FROM tracks") == [(title,)]
+    assert await rows(db, "SELECT * FROM tracks") == [dataclasses.astuple(TRACK)]
 
 
 async def test_play_ended_is_written_immediately(db, bus, recorder):
@@ -267,6 +442,24 @@ async def test_secrets_are_redacted_and_odd_data_is_kept(db, bus, recorder):
     assert data["thing"] == "sig=..."
 
 
+async def test_secrets_are_removed_by_name(db, bus, recorder):
+    headers = {"Accept": "SECRET"}
+    bus.emit(
+        "odd",
+        "",
+        data={"cookies": "SECRET", "token": "SECRET", "headers": headers, "title": "c"},
+        tries=[{"Cookie": "SECRET", "error": "sig=SECRET", "tokens": 3}],
+        password=["SECRET"],
+    )
+    await recorder.flush()
+    ((data,),) = await rows(db, "SELECT data FROM events")
+    assert json.loads(data) == {
+        "data": {"cookies": "...", "token": "...", "headers": "...", "title": "c"},
+        "tries": [{"Cookie": "...", "error": "sig=...", "tokens": 3}],
+        "password": "...",
+    }
+
+
 async def test_recent_events(db, bus, recorder):
     bus.emit("a", "debug", level="debug", guild_id=1)
     bus.emit("b", "info", guild_id=1, op="x", track=TRACK)
@@ -282,6 +475,45 @@ async def test_recent_events(db, bus, recorder):
 
 
 # --- Failing database ---
+
+
+async def test_one_bad_event_does_not_block_the_others(db, bus, recorder, caplog):
+    bus.emit("good", "1", guild_id=1)
+    bus.emit("bad", "2", guild_id=2**70)
+    bus.emit("good", "3", guild_id=1)
+    await recorder.flush()
+    assert await rows(db, "SELECT message FROM events ORDER BY id") == [("1",), ("3",)]
+    assert [(r.levelno, r.args) for r in caplog.records] == [(logging.ERROR, ("bad event",))]
+    await recorder.flush()
+    assert len(caplog.records) == 1  # it is not tried again
+
+
+async def test_bad_play_is_dropped_alone(db, bus, recorder, caplog):
+    end_play(bus, listened=10.0)
+    end_play(bus, by=Requester(2**70, "Ali"))
+    end_play(bus, Track("yt:odd", title=None))
+    end_play(bus, listened=20.0)
+    await recorder.flush()
+    assert await rows(db, "SELECT listened FROM plays ORDER BY id") == [(10.0,), (20.0,)]
+    assert await count(db, "events") == 4
+    assert [r.levelno for r in caplog.records] == [logging.ERROR] * 2
+
+
+async def test_full_disk_keeps_all_events(db, bus, recorder, caplog):
+    def limit(con):
+        (pages,) = con.execute("PRAGMA page_count").fetchone()
+        con.execute(f"PRAGMA max_page_count = {pages}")
+
+    await db.run(limit)
+    for number in range(3):
+        bus.emit("track_added", f"{number}" * 10_000)
+    await recorder.flush()
+    assert await count(db, "events") == 0
+    assert [r.exc_info[0] for r in caplog.records] == [sqlite3.OperationalError]
+    await db.run(lambda con: con.execute("PRAGMA max_page_count = 100000"))
+    await recorder.flush()
+    stored = await rows(db, "SELECT message FROM events ORDER BY id")
+    assert [message[0] for (message,) in stored] == ["0", "1", "2"]
 
 
 async def test_failure_keeps_rows_without_duplicates(db, bus, recorder, caplog):
