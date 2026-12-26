@@ -297,6 +297,12 @@ def test_header_values_cannot_add_headers():
     assert option(args, "-headers") == "X-Test: 1Cookie: b\r\n"
 
 
+def test_header_names_cannot_add_headers():
+    args = build(headers={"User-\nAgent": "UA", "X\r\nCookie": "1"})
+    assert option(args, "-user_agent") == "UA"
+    assert option(args, "-headers") == "XCookie: 1\r\n"
+
+
 def test_filter_and_normalize_share_one_chain():
     bass = FILTERS["bassboost"][1]
     assert option(build(normalize=True), "-af") == NORMALIZE

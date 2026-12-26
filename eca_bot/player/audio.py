@@ -1,10 +1,10 @@
 import asyncio
 import logging
-import re
 import subprocess
 import threading
 from collections import deque
 
+from eca_bot.core.redact import redact
 from eca_bot.model import Stream
 
 logger = logging.getLogger(__name__)
@@ -32,23 +32,14 @@ FILTERS: dict[str, tuple[str, str, float]] = {
 # The window is about 15 s, so the dynamics inside a song survive.
 NORMALIZE = "dynaudnorm=f=500:g=31:p=0.95:m=4:r=0.2"
 
-_SECRETS = (
-    (re.compile(r"((?:cookies?|authorization)[\"']?\s*[:=]).*", re.IGNORECASE), r"\1 ..."),
-    (re.compile(r"(://[^\s?#]*)[?#]\S*"), r"\1"),
-    (re.compile(r"://[^\s/@]*@"), "://"),  # proxy user and password
-    # HLS addresses carry their signature in the path.
-    (re.compile(r"/(l?sig|signature|pot)/[^\s/]+"), r"/\1/..."),
-)
-
 
 class DeckError(Exception):
     """A deck could not produce audio; the text says why and is safe to log."""
 
 
-def _without_secrets(line: str) -> str:
-    for pattern, replacement in _SECRETS:
-        line = pattern.sub(replacement, line)
-    return line
+def _one_line(text: object) -> str:
+    """A line break in a header's name or value would start a new header."""
+    return str(text).replace("\r", "").replace("\n", "")
 
 
 def ffmpeg_args(
@@ -68,8 +59,7 @@ def ffmpeg_args(
         args += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
         lines = ""
         for name, value in headers.items():
-            # A line break in a value would start a new header.
-            value = str(value).replace("\r", "").replace("\n", "")
+            name, value = _one_line(name), _one_line(value)
             if name.lower() == "user-agent":
                 args += ["-user_agent", value]
             else:
@@ -254,7 +244,7 @@ class Deck:
                 # The rest of an overlong line is dropped: cut off from its beginning,
                 # a secret in it could not be recognised.
                 if line_start:
-                    line = _without_secrets(chunk.decode("utf-8", "replace").strip())
+                    line = redact(chunk.decode("utf-8", "replace").strip())
                     if line:
                         with self._changed:
                             self._error_lines.append(line)

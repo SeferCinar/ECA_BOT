@@ -34,7 +34,11 @@ class Mixer:
     """
 
     def __init__(self, on_end: Callable[[Deck], None]) -> None:
-        """`on_end` gets each current deck that ends, on the audio thread."""
+        """`on_end` gets each current deck that ends, on the audio thread.
+
+        It can arrive after that deck was already replaced, so the receiver must compare the
+        deck it gets with `current`.
+        """
         self.volume = 1.0
         self.current: Deck | None = None
         self._on_end = on_end
