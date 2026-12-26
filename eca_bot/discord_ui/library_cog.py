@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
 from functools import partial
 from time import time
 
@@ -14,8 +13,8 @@ from eca_bot.core.errors import UserError
 from eca_bot.core.playlists import EMPTY, MAX_NAME, Playlist, Playlists
 from eca_bot.core.settings import Settings
 from eca_bot.core.texts import fold
+from eca_bot.discord_ui.adding import queue_songs
 from eca_bot.discord_ui.card_manager import CardManager
-from eca_bot.discord_ui.channels import ensure_voice
 from eca_bot.discord_ui.notices import Notices
 from eca_bot.discord_ui.pages import (
     PAGE,
@@ -31,7 +30,7 @@ from eca_bot.discord_ui.pickers import TracksPage, TracksView
 from eca_bot.discord_ui.replies import NO_MENTIONS, actor_of, answer, report_error
 from eca_bot.discord_ui.settings_cog import SUGGESTIONS
 from eca_bot.discord_ui.text import safe, title_of
-from eca_bot.model import Actor, Track
+from eca_bot.model import Track
 from eca_bot.storage.history import History
 from eca_bot.storage.stats import Stats
 
@@ -111,20 +110,9 @@ class LibraryCog(
         return TracksPage(embed, [heard.track for heard in songs], number, pages)
 
     async def _choose(self, inter: disnake.MessageInteraction, track: Track) -> None:
-        added = await self._queue(
-            inter, "add_track", partial(self._commands.add_track, inter.guild_id, track)
-        )
+        add = partial(self._commands.add_track, inter.guild_id, track)
+        added = await queue_songs(inter, self._commands, self._cards, "add_track", add)
         await inter.followup.send(added_text(added), allowed_mentions=NO_MENTIONS)
-
-    async def _queue[T](
-        self, inter: disnake.Interaction, action: str, add: Callable[[Actor], Awaitable[T]]
-    ) -> T:
-        """Have the bot in the voice channel of the user and `add` songs there."""
-        actor = actor_of(inter)
-        with self._commands.recorded(action, inter.guild_id, actor, only_failure=True):
-            await ensure_voice(inter, self._commands)
-            self._cards.use(inter.guild_id, inter.channel)
-        return await add(actor)
 
     @ext.slash_command(
         description="Dinleme istatistikleri: en çok çalınanlar, en çok şarkı açanlar…"
@@ -222,7 +210,8 @@ class LibraryCog(
         self, inter: disnake.ApplicationCommandInteraction, name: str = _LIST_NAME
     ):
         play = partial(self._playlists.play, inter.guild_id, name)
-        await answer(inter, played_text(await self._queue(inter, "playlist_play", play)))
+        played = await queue_songs(inter, self._commands, self._cards, "playlist_play", play)
+        await answer(inter, played_text(played))
 
     @playlist.sub_command(name="add", description="Listeye bir şarkı ekle")
     async def playlist_add(
