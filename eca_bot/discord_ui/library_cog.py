@@ -12,7 +12,6 @@ from eca_bot.core.commands import Commands
 from eca_bot.core.errors import UserError
 from eca_bot.core.playlists import EMPTY, MAX_NAME, Playlist, Playlists
 from eca_bot.core.settings import Settings
-from eca_bot.core.texts import fold
 from eca_bot.discord_ui.adding import queue_songs
 from eca_bot.discord_ui.card_manager import CardManager
 from eca_bot.discord_ui.notices import Notices
@@ -32,6 +31,7 @@ from eca_bot.discord_ui.settings_cog import SUGGESTIONS
 from eca_bot.discord_ui.text import safe, title_of
 from eca_bot.model import Track
 from eca_bot.storage.history import History
+from eca_bot.storage.playlists import folded
 from eca_bot.storage.stats import Stats
 
 logger = logging.getLogger(__name__)
@@ -89,7 +89,9 @@ class LibraryCog(
         self,
         inter: disnake.ApplicationCommandInteraction,
         query: str = ext.Param(
-            default="", description="Şarkı adı veya sanatçı. Boş bırakırsan hepsini gösterir"
+            default="",
+            max_length=200,
+            description="Şarkı adı veya sanatçı. Boş bırakırsan hepsini gösterir",
         ),
     ):
         await inter.response.defer()
@@ -146,9 +148,9 @@ class LibraryCog(
         except TimeoutError:
             logger.warning("the database is too slow to suggest playlists")
             return []
-        wanted = fold(" ".join(typed.split()))
+        wanted = folded(typed)
         names = [playlist.name for playlist in playlists]
-        return [name for name in names if wanted in fold(name)][:SUGGESTIONS]
+        return [name for name in names if wanted in folded(name)][:SUGGESTIONS]
 
     _LIST_NAME = ext.Param(name="name", description="Listenin adı", autocomplete=_suggest_names)
     _NEW_NAME = ext.Param(name="name", description="Yeni listenin adı", max_length=MAX_NAME)
@@ -168,7 +170,7 @@ class LibraryCog(
     async def playlist_create(
         self, inter: disnake.ApplicationCommandInteraction, name: str = _NEW_NAME
     ):
-        await self._playlists.create(inter.guild_id, name, actor_of(inter))
+        name = await self._playlists.create(inter.guild_id, name, actor_of(inter))
         text = f"✅ **{safe(name, 200)}** listesi oluşturuldu! `/playlist add` ile şarkı ekle."
         await answer(inter, text)
 
@@ -184,11 +186,11 @@ class LibraryCog(
             # are for /playlist remove, so they have to be right.
             if opened is None or opened[0].kind == "saved":
                 opened = await self._songs_of(inter, name)
-            playlist, tracks = opened
+            playlist, tracks, cut = opened
             pages = -(-len(tracks) // PAGE)
             number = min(number, pages - 1)
             shown = tracks[number * PAGE : (number + 1) * PAGE]
-            embed = playlist_embed(playlist, shown, len(tracks), number, pages)
+            embed = playlist_embed(playlist, tracks, cut, number, pages)
             return TracksPage(embed, shown, number, pages)
 
         first = await load(0)
@@ -196,14 +198,14 @@ class LibraryCog(
 
     async def _songs_of(
         self, inter: disnake.ApplicationCommandInteraction, name: str
-    ) -> tuple[Playlist, list[Track]]:
-        """At least one song, or a UserError."""
+    ) -> tuple[Playlist, list[Track], bool]:
+        """What Playlists.content() gives, with at least one song, or a UserError."""
         guild_id, actor = inter.guild_id, actor_of(inter)
         with self._commands.recorded("playlist_show", guild_id, actor, only_failure=True):
-            playlist, tracks = await self._playlists.tracks(guild_id, name)
+            playlist, tracks, cut = await self._playlists.content(guild_id, name)
             if not tracks:
                 raise UserError(EMPTY)
-            return playlist, tracks
+            return playlist, tracks, cut
 
     @playlist.sub_command(name="play", description="Listedeki bütün şarkıları kuyruğa ekle")
     async def playlist_play(
@@ -220,7 +222,7 @@ class LibraryCog(
         name: str = _LIST_NAME,
         song: str = ext.Param(description="Şarkı adı, linki ya da kütüphanedeki dosyanın adı"),
     ):
-        track = await self._playlists.add(inter.guild_id, name, song, actor_of(inter))
+        name, track = await self._playlists.add(inter.guild_id, name, song, actor_of(inter))
         await answer(inter, f"✅ **{title_of(track)}**, **{safe(name, 200)}** listesine eklendi!")
 
     @playlist.sub_command(name="remove", description="Listeden bir şarkı çıkar")
@@ -232,7 +234,7 @@ class LibraryCog(
             ge=1, description="Şarkının sırası (/playlist show listesindeki numara)"
         ),
     ):
-        track = await self._playlists.remove(inter.guild_id, name, position, actor_of(inter))
+        name, track = await self._playlists.remove(inter.guild_id, name, position, actor_of(inter))
         text = f"🗑️ **{title_of(track)}**, **{safe(name, 200)}** listesinden çıkarıldı!"
         await answer(inter, text)
 
@@ -245,7 +247,7 @@ class LibraryCog(
         name: str = _NEW_NAME,
         url: str = ext.Param(description="YouTube ya da YT Music'teki listenin veya albümün linki"),
     ):
-        await self._playlists.link(inter.guild_id, name, url, actor_of(inter))
+        name = await self._playlists.link(inter.guild_id, name, url, actor_of(inter))
         text = f"🔗 **{safe(name, 200)}** bağlandı! Çalınca YouTube'daki güncel şarkılar gelir."
         await answer(inter, text)
 
@@ -263,7 +265,7 @@ class LibraryCog(
         url: str = ext.Param(description="YouTube ya da YT Music'teki listenin veya albümün linki"),
     ):
         imported = await self._playlists.import_(inter.guild_id, name, url, actor_of(inter))
-        await answer(inter, imported_text(imported, name))
+        await answer(inter, imported_text(imported))
 
     @playlist.sub_command(name="delete", description="Bir listeyi sil")
     async def playlist_delete(

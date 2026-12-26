@@ -205,6 +205,20 @@ async def test_path_is_only_for_files_that_are_there(music, library):
     assert await library.find("şarkı") is None
 
 
+async def test_files_of_many_tracks_take_one_look_at_the_folder(music, library, monkeypatch):
+    outside = put(music.parent, "eca.mp3")
+    files = {f"file:{number}.mp3": put(music, f"{number}.mp3").resolve() for number in range(20)}
+    (music / "folder.mp3").mkdir()
+    put(music, "notes.txt")
+    looks, listdir = [], os.listdir
+    monkeypatch.setattr(os, "listdir", lambda path: looks.append(path) or listdir(path))
+    keys = ["yt:0.mp3", "0.mp3", "file:gone.mp3", "file:../eca.mp3", f"file:{outside}"]
+    keys += ["file:folder.mp3", "file:notes.txt", *files]
+    assert library.paths([Track(key, "x") for key in keys]) == files
+    assert len(looks) == 1
+    assert library.paths([Track("yt:a", "a")]) == {} and len(looks) == 1
+
+
 async def test_missing_folder_is_an_empty_one(tmp_path, caplog):
     library = Library(tmp_path / "none")
     assert await library.find("a") is None

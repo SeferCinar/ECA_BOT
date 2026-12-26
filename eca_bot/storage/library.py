@@ -88,10 +88,18 @@ class Library:
     def path(self, track: Track) -> Path | None:
         """The file of a track that find() gave, perhaps long ago. Reads the folder, so not for
         the event loop."""
-        name = track.key.removeprefix(KEY_PREFIX)
-        if name == track.key or name not in self._names():
-            return None
-        return self._file(name)
+        return self.paths([track]).get(track.key)
+
+    def paths(self, tracks: list[Track]) -> dict[str, Path]:
+        """path() of each track that has one, by its key, after a single look at the folder."""
+        keys = {track.key for track in tracks if track.key.startswith(KEY_PREFIX)}
+        names = set(self._names()) if keys else set()
+        found = {}
+        for key in keys:
+            name = key.removeprefix(KEY_PREFIX)
+            if name in names and (file := self._file(name)) is not None:
+                found[key] = file
+        return found
 
     def load(self, track: Track) -> tuple[Path, Track] | None:
         """path(), and the details as they are now: the track can be from a time when the file was

@@ -71,7 +71,7 @@ def test_history_is_registered():
     command = DiscordRig().library_cog.history
     assert command.body.contexts == disnake.InteractionContextTypes(guild=True)
     (option,) = command.body.options
-    assert option.name == "query" and not option.required
+    assert option.name == "query" and not option.required and option.max_length == 200
     assert 0 < len(option.description) <= 100 and 0 < len(command.description) <= 100
 
 
@@ -371,11 +371,13 @@ async def test_playlist_from_start_to_end(lists):
     created = await use(rig, "create", name="Yaz")
     assert created.names == ["defer", "edit"] and "**Yaz**" in created.text
     rig.youtube.found = [Track("yt:A", "A*", "S", 200)]
-    assert r"**A\***" in (await use(rig, "add", name="yaz", song="a")).text
+    added = (await use(rig, "add", name="yaz", song="a")).text
+    assert r"**A\***" in added and "**Yaz**" in added
     assert "zaten" in (await use(rig, "add", name="yaz", song="a")).text
     imported = (await fill(rig, "yaz", "A", "B", "C")).text
     assert "2 şarkı aktarıldı" in imported and "1 şarkı zaten" in imported
-    assert "**B**" in (await use(rig, "remove", name="yaz", position=2)).text
+    removed = (await use(rig, "remove", name="YAZ", position=2)).text
+    assert "**B**" in removed and "**Yaz**" in removed and "**Yaz**" in imported
 
     shown = await use(rig, "list")
     assert shown.last["embed"].description == "**Yaz** · 2 şarkı"
@@ -468,6 +470,23 @@ async def test_show_asks_youtube_once_for_a_linked_list(lists):
     assert "Sayfa 3/3" in turned.last["embed"].footer.text
     assert len(lists.youtube.asked) == 1
     view.stop()
+
+
+async def test_show_tells_that_a_linked_list_is_longer(lists):
+    await fill(lists, "x", *map(str, range(501)))
+    await use(lists, "link", name="Bağlı", url=LIST)
+    shown = await use(lists, "show", name="Bağlı")
+    turned = await lists.press(shown.last["view"], 1)
+    for inter in (shown, turned):
+        embed = inter.last["embed"]
+        assert "ilk 500 şarkı" in embed.footer.text and "Liste daha uzun" in embed.description
+    shown.last["view"].stop()
+
+    lists.youtube.lists["PL1"] = ("", lists.youtube.lists["PL1"][1][:500])
+    shown = await use(lists, "show", name="Bağlı")
+    embed = shown.last["embed"]
+    assert "· 500 şarkı" in embed.footer.text and "daha uzun" not in embed.description
+    shown.last["view"].stop()
 
 
 async def test_show_that_fails(lists):

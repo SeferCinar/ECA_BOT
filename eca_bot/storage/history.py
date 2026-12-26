@@ -20,8 +20,9 @@ WENT_ON = f"""(reason = 'stopped' AND track_key IS (
     ORDER BY later.ended_at, later.id LIMIT 1
 ))"""
 
-# The songs of the page are found before anything else is read, so that 100,000 plays take no
-# longer than about 0.1 s.
+# The songs of the page are found before anything else is read, so that 100,000 plays take about
+# 0.1 s. With a query, 100,000 different songs take about 0.4 s, however many words it has: the
+# LIMIT, which leaves nothing out, keeps SQLite from folding each text again for every word.
 _PAGE = f"""
 WITH resumed AS (
     SELECT track_key, count(*) AS times FROM plays
@@ -37,7 +38,7 @@ songs AS (
 found AS (
     SELECT *, count(*) OVER () AS total FROM songs
     WHERE :words = '[]' OR track_key IN (
-        SELECT key FROM (SELECT key, fold(title || char(10) || artist) AS text FROM tracks)
+        SELECT key FROM (SELECT key, fold(title || char(10) || artist) AS text FROM tracks LIMIT -1)
         WHERE NOT EXISTS (SELECT 1 FROM json_each(:words) WHERE NOT instr(text, value))
     )
     ORDER BY ended_at DESC, track_key LIMIT :size OFFSET :start

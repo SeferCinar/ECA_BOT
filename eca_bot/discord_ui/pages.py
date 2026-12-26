@@ -59,8 +59,8 @@ def played_text(played: Played) -> str:
     return text
 
 
-def imported_text(imported: Imported, name: str) -> str:
-    text = f"📥 **{safe(name, 200)}** listesine {imported.count} şarkı aktarıldı!"
+def imported_text(imported: Imported) -> str:
+    text = f"📥 **{safe(imported.name, 200)}** listesine {imported.count} şarkı aktarıldı!"
     if imported.repeated:
         text += f"\n🔁 {imported.repeated} şarkı zaten listede olduğu için atlandı."
     if imported.cut:
@@ -124,12 +124,16 @@ def history_embed(songs: list[Heard], query: str, number: int, pages: int) -> di
 
 
 def playlist_embed(
-    playlist: Playlist, tracks: list[Track], total: int, number: int, pages: int
+    playlist: Playlist, tracks: list[Track], cut: bool, number: int, pages: int
 ) -> disnake.Embed:
-    """Page `number`, from 0, of its `total` songs. `tracks` are those of the page."""
+    """Page `number`, from 0, of its songs. `tracks` are all of them, or with `cut` the first."""
+    start = number * PAGE
     lines = [
-        f"**{place}.** {_song(track)}" for place, track in enumerate(tracks, number * PAGE + 1)
+        f"**{place}.** {_song(track)}"
+        for place, track in enumerate(tracks[start : start + PAGE], start + 1)
     ]
+    if cut:
+        lines = [f"✂️ Liste daha uzun, bunlar ilk {len(tracks)} şarkısı.", "", *lines]
     if playlist.kind == "linked":
         lines = [f"🔗 <{playlist.ref}>", "", *lines]
     embed = disnake.Embed(
@@ -137,8 +141,9 @@ def playlist_embed(
         description="\n".join(lines),
         color=disnake.Color.blurple(),
     )
+    count = f"ilk {len(tracks)} şarkı" if cut else f"{len(tracks)} şarkı"
     embed.set_footer(
-        text=f"Sayfa {number + 1}/{pages} · {total} şarkı · Menüden seçilen şarkı kuyruğa eklenir"
+        text=f"Sayfa {number + 1}/{pages} · {count} · Menüden seçilen şarkı kuyruğa eklenir"
     )
     return embed
 

@@ -179,26 +179,31 @@ class Commands:
                 return None, [_bare_link(f"url:{link}", link)]
 
     async def add_track(self, guild_id: int, track: Track, actor: Actor) -> Added:
-        """Queue one song, see add_tracks()."""
-        return await self.add_tracks(guild_id, [track], actor)
+        """Queue a song that search() found or that is stored: its address is not checked."""
+        with (
+            self._recorded(_Call("add_track", guild_id, actor)) as call,
+            self._in_line(guild_id) as earlier,
+        ):
+            return await self._add(call, earlier, [track])
 
     async def add_tracks(
         self,
         guild_id: int,
-        tracks: list[Track],
+        fetch: Callable[[], Awaitable[tuple[str | None, list[Track]]]],
         actor: Actor,
         *,
-        title: str | None = None,
-        action: str = "add_track",
+        action: str,
     ) -> Added:
-        """Queue songs that search() found or that are stored: their addresses are not checked.
+        """Queue the songs that `fetch` gives, with the title of the list they are from.
 
-        `title` is that of the list they are from, `action` what the log calls this.
+        They are queued in the order of the calls, like those of play(), however long `fetch`
+        takes. Their addresses are not checked. `action` is what the log calls this.
         """
         with (
             self._recorded(_Call(action, guild_id, actor)) as call,
             self._in_line(guild_id) as earlier,
         ):
+            title, tracks = await fetch()
             return await self._add(call, earlier, tracks, title)
 
     async def search(

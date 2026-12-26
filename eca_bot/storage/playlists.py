@@ -5,7 +5,7 @@ import sqlite3
 import time
 from dataclasses import dataclass
 
-from eca_bot.core.texts import fold
+from eca_bot.core.texts import fold, without_unseen
 from eca_bot.model import Track
 from eca_bot.storage.db import Database
 from eca_bot.storage.recorder import storable, upsert_track
@@ -151,8 +151,9 @@ class PlaylistStore:
 
 
 def folded(name: str) -> str:
-    """What two names have in common if they are the same for users."""
-    return fold(" ".join(name.split()))
+    """What two names have in common if they are the same for users. Empty if nothing of the name
+    can be seen."""
+    return fold(" ".join(without_unseen(name).split()))
 
 
 def _find(connection: sqlite3.Connection, guild_id: int, name: str) -> Playlist | None:

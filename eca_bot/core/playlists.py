@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from eca_bot.core.commands import COLLECTION_LIMIT, Added, Commands
 from eca_bot.core.errors import UserError
 from eca_bot.core.redact import redact
+from eca_bot.core.texts import without_unseen
 from eca_bot.model import Actor, Track
 from eca_bot.storage.library import KEY_PREFIX, Library
 from eca_bot.storage.playlists import Playlist, PlaylistStore, folded
@@ -51,6 +52,7 @@ _CHANGES = {
 
 @dataclass(frozen=True, slots=True)
 class Imported:
+    name: str  # of the list, as it is stored
     count: int  # of the songs that are new in the list
     repeated: int  # songs left out because the list has them
     cut: bool  # there were more than fit
@@ -82,21 +84,35 @@ class Playlists:
         return await self._store.all(guild_id)
 
     async def tracks(self, guild_id: int, name: str) -> tuple[Playlist, list[Track]]:
-        """The songs, perhaps none; those of a linked list as YouTube has them now.
-
-        Sends no event and lets a YouTubeError through: see Commands.recorded().
-        """
-        playlist, tracks, _ = await self._content(guild_id, name)
+        """The first two of what content() gives."""
+        playlist, tracks, _ = await self.content(guild_id, name)
         return playlist, tracks
 
-    async def create(self, guild_id: int, name: str, actor: Actor) -> None:
+    async def content(self, guild_id: int, name: str) -> tuple[Playlist, list[Track], bool]:
+        """The list, its songs, perhaps none, and whether it has more than these.
+
+        Those of a linked list are the ones YouTube has now. Sends no event and lets a
+        YouTubeError through: see Commands.recorded().
+        """
+        found = await self._store.tracks(guild_id, name)
+        if found is None:
+            raise UserError(_UNKNOWN)
+        playlist, tracks = found
+        if playlist.kind == "saved":
+            return playlist, tracks, False
+        return playlist, *await self._fetch(_list_id(playlist.ref))
+
+    # Those that change a list give its name as it is stored, which can differ from the typed one.
+
+    async def create(self, guild_id: int, name: str, actor: Actor) -> str:
         with self._checking("create", guild_id, actor):
             name = _new_name(name)
             if not await self._store.create(guild_id, name):
                 raise UserError(_TAKEN)
             self._tell("create", guild_id, name, actor, 0)
+            return name
 
-    async def link(self, guild_id: int, name: str, url: str, actor: Actor) -> None:
+    async def link(self, guild_id: int, name: str, url: str, actor: Actor) -> str:
         """Make a list that has the songs `url` has whenever it is used. It is tried now."""
         with self._checking("link", guild_id, actor):
             name, list_id = _new_name(name), _list_id(url)
@@ -108,6 +124,7 @@ class Playlists:
             if not await self._store.create(guild_id, name, _address(list_id)):
                 raise UserError(_TAKEN)
             self._tell("link", guild_id, name, actor, len(tracks))
+            return name
 
     async def import_(self, guild_id: int, name: str, url: str, actor: Actor) -> Imported:
         """Copy the songs of `url` to the end of a saved list, which is made if it is missing."""
@@ -117,13 +134,13 @@ class Playlists:
                 _require_room(found)
             tracks, longer = await self._fetch(list_id)
             done = await self._store.append(guild_id, name, tracks, LIMIT, create=True)
-            _require_saved(done.playlist)
+            name = _require_saved(done.playlist).name
             if done.cut and not done.added:
                 raise UserError(_FULL)
-            self._tell("import", guild_id, done.playlist.name, actor, len(done.added))
-            return Imported(len(done.added), done.repeated, done.cut or longer)
+            self._tell("import", guild_id, name, actor, len(done.added))
+            return Imported(name, len(done.added), done.repeated, done.cut or longer)
 
-    async def add(self, guild_id: int, name: str, text: str, actor: Actor) -> Track:
+    async def add(self, guild_id: int, name: str, text: str, actor: Actor) -> tuple[str, Track]:
         """Put the song that `text` stands for at the end: a link, a file or the first result."""
         with self._checking("add", guild_id, actor):
             if isinstance(links.parse(text), links.Collection):
@@ -136,9 +153,11 @@ class Playlists:
             if not done.added:
                 raise UserError(_FULL if done.cut else _KNOWN)
             self._tell("add", guild_id, playlist.name, actor, 1, tracks[0])
-            return tracks[0]
+            return playlist.name, tracks[0]
 
-    async def remove(self, guild_id: int, name: str, position: int, actor: Actor) -> Track:
+    async def remove(
+        self, guild_id: int, name: str, position: int, actor: Actor
+    ) -> tuple[str, Track]:
         """Take out the song at `position`, from 1."""
         with self._checking("remove", guild_id, actor):
             found, track = await self._store.remove(guild_id, name, position) or (None, None)
@@ -148,21 +167,25 @@ class Playlists:
             if track is None:
                 raise UserError(f"❌ Geçersiz sıra! 1-{playlist.count} arasında olmalı.")
             self._tell("remove", guild_id, playlist.name, actor, 1, track)
-            return track
+            return playlist.name, track
 
     async def play(self, guild_id: int, name: str, actor: Actor) -> Played:
         """Queue all songs of the list."""
-        with self._checking("play", guild_id, actor):
-            playlist, tracks, cut = await self._content(guild_id, name)
+        missing, cut = 0, False
+
+        async def fetch() -> tuple[str, list[Track]]:
+            nonlocal missing, cut
+            playlist, tracks, cut = await self.content(guild_id, name)
             if not tracks:
                 raise UserError(EMPTY)
             there = await asyncio.to_thread(self._without_missing_files, tracks)
             if not there:
                 raise UserError(_FILES_GONE)
-        added = await self._commands.add_tracks(
-            guild_id, there, actor, title=playlist.name, action="playlist_play"
-        )
-        return Played(added, len(tracks) - len(there), cut)
+            missing = len(tracks) - len(there)
+            return playlist.name, there
+
+        added = await self._commands.add_tracks(guild_id, fetch, actor, action="playlist_play")
+        return Played(added, missing, cut)
 
     async def delete(self, guild_id: int, name: str, actor: Actor) -> Playlist:
         """Gives the list as it was."""
@@ -173,16 +196,6 @@ class Playlists:
             self._tell("delete", guild_id, playlist.name, actor, playlist.count)
             return playlist
 
-    async def _content(self, guild_id: int, name: str) -> tuple[Playlist, list[Track], bool]:
-        """The list, its songs and whether there are more than that."""
-        found = await self._store.tracks(guild_id, name)
-        if found is None:
-            raise UserError(_UNKNOWN)
-        playlist, tracks = found
-        if playlist.kind == "saved":
-            return playlist, tracks, False
-        return playlist, *await self._fetch(_list_id(playlist.ref))
-
     async def _fetch(self, list_id: str) -> tuple[list[Track], bool]:
         """The first songs YouTube has there, at least one, and whether there are more."""
         _, tracks = await self._youtube.collection(list_id, LIMIT + 1)
@@ -192,10 +205,9 @@ class Playlists:
 
     def _without_missing_files(self, tracks: list[Track]) -> list[Track]:
         """Reads the music folder, so not for the event loop."""
+        files = self._library.paths(tracks)
         return [
-            track
-            for track in tracks
-            if not track.key.startswith(KEY_PREFIX) or self._library.path(track) is not None
+            track for track in tracks if not track.key.startswith(KEY_PREFIX) or track.key in files
         ]
 
     def _checking(self, action: str, guild_id: int, actor: Actor) -> AbstractContextManager[None]:
@@ -232,8 +244,8 @@ class Playlists:
 
 def _new_name(name: str) -> str:
     """`name` as a list can be called, or a UserError."""
-    name = " ".join(name.split())
-    # Some characters show nothing at all, and some are nothing without another one.
+    name = " ".join(without_unseen(name, keep_looks=True).split())
+    # An accent alone, for example, leaves nothing to compare.
     if len(name) > MAX_NAME or not any(map(str.isprintable, folded(name))):
         raise UserError(_BAD_NAME)
     return name

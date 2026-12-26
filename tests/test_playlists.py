@@ -2,7 +2,7 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from fakes import FakeLibrary, MemoryStore, Rig, settle
+from fakes import FakeLibrary, MemoryStore, Rig, settle, song
 from test_commands import FakeYouTube
 
 from eca_bot.core.commands import COLLECTION_LIMIT, Commands
@@ -29,8 +29,8 @@ def tracks(*names):
 class Folder(FakeLibrary):
     """Also tells which of its files are still there."""
 
-    def path(self, track):
-        return track.key if track in self.files.values() else None
+    def paths(self, tracks):
+        return {track.key: track.title for track in tracks if track in self.files.values()}
 
 
 class ListRig(Rig):
@@ -102,9 +102,9 @@ async def test_saved_list_round_trip(rig):
     rig.library.files["yerel"] = LOCAL
     lists = rig.lists
     await lists.create(GUILD, "Yaz", ALI)
-    assert await lists.add(GUILD, "Yaz", f"https://youtu.be/{ID}", ALI) == link
-    assert await lists.add(GUILD, "Yaz", "metin", ALI) == tracks("Metin")[0]
-    assert await lists.add(GUILD, "Yaz", "yerel", ALI) == LOCAL
+    assert await lists.add(GUILD, "Yaz", f"https://youtu.be/{ID}", ALI) == ("Yaz", link)
+    assert await lists.add(GUILD, "yaz", "metin", ALI) == ("Yaz", tracks("Metin")[0])
+    assert await lists.add(GUILD, "Yaz", "yerel", ALI) == ("Yaz", LOCAL)
     playlist, songs = await lists.tracks(GUILD, "Yaz")
     assert (playlist.name, playlist.kind, playlist.ref, playlist.count) == ("Yaz", "saved", None, 3)
     assert songs == [link, *tracks("Metin"), LOCAL]
@@ -127,7 +127,21 @@ async def test_name_is_found_however_it_is_typed(rig):
     assert rig.youtube.asked == [] and len(await rig.lists.all(GUILD)) == 1
 
 
-@pytest.mark.parametrize("name", ["", "   ", "x" * 61, "\u200b", "\u0301"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "",
+        "   ",
+        "x" * 61,
+        "\u200b",
+        "\u0301",
+        "\u3164",
+        "\u2800 \u2800",
+        "\u115f",
+        "\ufe0f",
+        "\u200d",
+    ],
+)
 async def test_names_that_cannot_be_used(rig, name):
     rig.youtube.lists["PL1"] = ("", tracks("A"))
     for work in (
@@ -137,6 +151,24 @@ async def test_names_that_cannot_be_used(rig, name):
     ):
         assert "1-60" in await refused(work)
     assert await rig.lists.all(GUILD) == [] and rig.youtube.asked == []
+
+
+@pytest.mark.parametrize("unseen", ["\u200b", "\u3164", "\u2800", "\ufe0f", "\u200d", "\u202e"])
+async def test_names_that_look_alike_are_the_same(rig, unseen):
+    await rig.fill("a b", "A")
+    typed = f"a{unseen} b{unseen}"
+    assert "zaten" in await refused(rig.lists.create(GUILD, typed, ALI))
+    assert await rig.titles(typed) == ["A"]
+
+
+async def test_shown_name_keeps_its_emoji(rig):
+    family, heart = "👨\u200d👩\u200d👧", "❤\ufe0f"
+    flag = "🏴\U000e0067\U000e0062\U000e0065\U000e006e\U000e0067\U000e007f"
+    name = f"{family} {heart} {flag}"
+    assert await rig.lists.create(GUILD, f"\u202e{name}\u200b\u3164", ALI) == name
+    (found,) = await rig.lists.all(GUILD)
+    assert found.name == name
+    assert await rig.titles(name.replace("\u200d", "").replace("\ufe0f", "")) == []
 
 
 async def test_odd_names_are_only_names(rig):
@@ -155,7 +187,7 @@ async def test_song_is_in_a_list_once(rig):
 
 async def test_removing_closes_the_gap(rig):
     await rig.fill("Yaz", "A", "B", "C")
-    assert (await rig.lists.remove(GUILD, "Yaz", 2, ALI)).title == "B"
+    assert await rig.lists.remove(GUILD, "yaz", 2, ALI) == ("Yaz", tracks("B")[0])
     assert await rig.titles("Yaz") == ["A", "C"] and await rig.places() == [1, 2]
     for position in (0, -1, 3):
         assert "1-2" in await refused(rig.lists.remove(GUILD, "Yaz", position, ALI))
@@ -180,7 +212,7 @@ async def test_only_one_song_can_be_added(rig):
     # A song that is opened out of a list is one song.
     rig.youtube.results[f"yt:{ID}"] = SimpleNamespace(track=tracks("A")[0])
     link = f"https://music.youtube.com/watch?v={ID}&list=RDAMVM{ID}"
-    assert (await rig.lists.add(GUILD, "Yaz", link, ALI)).title == "A"
+    assert await rig.lists.add(GUILD, "Yaz", link, ALI) == ("Yaz", tracks("A")[0])
 
 
 async def test_two_guilds_can_use_the_same_name(rig):
@@ -223,7 +255,7 @@ async def test_import_into_an_existing_list_adds(rig):
     await rig.fill("Yaz", "A", "B")
     rig.youtube.lists["PL1"] = ("", tracks("C", "A", "D", "C"))
     done = await rig.lists.import_(GUILD, "yaz", LIST, ALI)
-    assert (done.count, done.repeated, done.cut) == (2, 2, False)
+    assert (done.name, done.count, done.repeated, done.cut) == ("Yaz", 2, 2, False)
     assert await rig.titles("Yaz") == ["A", "B", "C", "D"] and await rig.places() == [1, 2, 3, 4]
 
 
@@ -360,6 +392,65 @@ async def test_missing_local_file_is_left_out_with_a_note(rig):
     await rig.lists.remove(GUILD, "Yaz", 1, ALI)
     assert "dosyaları" in await refused(rig.lists.play(GUILD, "Yaz", ALI))
     assert rig.queued == ["A", "Yerel"]
+
+
+@pytest.fixture
+async def playing(rig):
+    """A list "Bağlı" that is linked, a saved one "Yaz" with B, and A is playing."""
+    await rig.fill("Yaz", "B")
+    rig.youtube.lists["PL1"] = ("", tracks("X"))
+    await rig.lists.link(GUILD, "Bağlı", LIST, ALI)
+    await rig.play(song("A"))
+    rig.youtube.asked.clear()
+    rig.events.clear()
+    yield rig
+    assert rig.commands._adding == {}
+
+
+async def test_slow_list_keeps_its_place_in_line(playing):
+    rig, held = playing, playing.hold()
+    rig.youtube.found = tracks("C")
+    slow = asyncio.create_task(rig.lists.play(GUILD, "Bağlı", ALI))
+    await until_asked(rig)
+    saved = asyncio.create_task(rig.lists.play(GUILD, "Yaz", VELI))
+    await settle()
+    later = asyncio.create_task(rig.commands.play(GUILD, "c", VELI))
+    await asyncio.wait({saved, later}, timeout=0.05)
+    assert rig.queued == [] and not saved.done() and not later.done()
+    held.set_result(("", tracks("X", "Y")))
+    await asyncio.gather(slow, saved, later)
+    assert rig.queued == ["X", "Y", "B", "C"]
+
+
+async def test_saved_list_keeps_its_place_in_line(playing):
+    rig = playing
+    rig.youtube.found = tracks("C")
+    # The database answers from its own thread, so the search is over first.
+    works = [rig.lists.play(GUILD, "Yaz", ALI), rig.commands.play(GUILD, "c", VELI)]
+    await asyncio.gather(*works)
+    assert rig.queued == ["B", "C"]
+
+
+@pytest.mark.parametrize("ending", ["failed", "cancelled"])
+async def test_list_that_does_not_come_lets_the_next_one_through(playing, ending):
+    rig, held = playing, playing.hold()
+    rig.youtube.found = tracks("C")
+    slow = asyncio.create_task(rig.lists.play(GUILD, "Bağlı", ALI))
+    await until_asked(rig)
+    later = asyncio.create_task(rig.commands.play(GUILD, "c", VELI))
+    await settle()
+    assert rig.queued == [] and not later.done()
+    if ending == "failed":
+        held.set_result(YouTubeError("network", "x"))
+        assert await refused(slow) == TEXTS["network"]
+    else:
+        slow.cancel()
+        await asyncio.wait({slow})
+        assert slow.cancelled()
+    await later
+    assert rig.queued == ["C"]
+    told = [(event.data["action"], "error" in event.data) for event in rig.of_kind("command")]
+    assert told == [("playlist_play", True), ("play", False)]
 
 
 # --- Several people at once ---

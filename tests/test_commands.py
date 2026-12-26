@@ -311,15 +311,22 @@ async def test_guilds_do_not_wait_for_each_other(slow):
 
 async def test_add_tracks(playing):
     rig = playing
-    added = await rig.commands.add_tracks(
-        GUILD, tracks("X", "Y"), VELI, title="Listem", action="playlist"
-    )
+
+    async def fetch():
+        return "Listem", tracks("X", "Y")
+
+    async def fetch_nothing():
+        return "Boş", []
+
+    added = await rig.commands.add_tracks(GUILD, fetch, VELI, action="playlist")
     assert (added.title, added.position, rig.queued) == ("Listem", 3, ["B", "C", "X", "Y"])
     assert {item.requester for item in added.items} == {VELI.requester}
     assert last_command(rig).data["action"] == "playlist"
     rig.events.clear()
-    assert "şarkı yok" in await refused(rig.commands.add_tracks(GUILD, [], ALI))
-    assert last_command(rig).data["action"] == "add_track"
+    assert "şarkı yok" in await refused(
+        rig.commands.add_tracks(GUILD, fetch_nothing, ALI, action="playlist")
+    )
+    assert last_command(rig).data["action"] == "playlist"
 
 
 # --- Links ---
