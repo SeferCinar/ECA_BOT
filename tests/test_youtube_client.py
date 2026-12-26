@@ -676,6 +676,7 @@ async def test_error_is_classified(start):
     assert caught.value.kind == "bot_check"
     (failed,) = of_kind(youtube, "youtube_job_failed")
     assert (failed.data["name"], failed.data["kind"]) == ("search", "bot_check")
+    assert failed.data["song"] is None
     (problem,) = of_kind(youtube, "youtube_auth_problem")
     assert problem.data["reason"] == "bot_check"
 
@@ -685,6 +686,15 @@ async def test_other_sites_are_no_problem_with_youtube(start):
     with pytest.raises(YouTubeError):
         await youtube.resolve(Track("url:https://b/x", "error:Please sign in"))
     assert "youtube_auth_problem" not in kinds(youtube)
+
+
+@pytest.mark.parametrize(("key", "expected"), [("yt:a", "yt:a"), ("url:https://b/x?token=1", None)])
+async def test_failure_tells_which_song_of_youtube_it_was(start, key, expected):
+    youtube = start()
+    with pytest.raises(YouTubeError):
+        await youtube.resolve(Track(key, "error:HTTP Error 429"))
+    (failed,) = of_kind(youtube, "youtube_job_failed")
+    assert (failed.data["song"], failed.data["kind"]) == (expected, "blocked")
 
 
 async def test_event_text_is_redacted_and_short(start):

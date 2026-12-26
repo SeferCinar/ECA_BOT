@@ -25,7 +25,7 @@ PROBLEM_INTERVAL = 6 * 3600.0  # while there is a problem, or a cookie file nobo
 SUSPICION_INTERVAL = 600.0  # doubled after each check of a suspicion that had no result
 FIRST_CHECK = 300.0  # seconds after the very first start
 ALERT_INTERVAL = 24 * 3600.0  # between two alerts about the same problem
-BLOCKED_JOBS = 3  # so many in a row are suspicious
+BLOCKED_SONGS = 3  # so many in a row are suspicious
 KEY = "youtube_health"
 
 # What is in the place of the cookie file.
@@ -95,6 +95,7 @@ class _State:
     found: str | None = None  # by the last check that had a result
     songs_blocked: bool = False  # until one plays, whatever a check finds
     since: float | None = None  # when `problem` became what it is
+    blocked_songs: list[str] = field(default_factory=list)  # keys of the last ones in a row
     serious: bool = False  # songs ran into the problem, or it came with a new cookie file
     trouble: list[str] = field(default_factory=list)  # what jobs ran into, not checked yet
     fruitless: int = 0  # checks of that without a result
@@ -139,7 +140,6 @@ class Health:
         self._state: _State | None = None  # only while it runs
         self._unsaved = asyncio.Event()
         self._seen: _Stamp | str = "not looked at yet"  # the cookie file at the last look
-        self._blocked = 0  # resolve jobs in a row
         self._failing: set[str] = set()  # steps that failed the last time
         bus.subscribe(self._on_event)
 
@@ -254,15 +254,23 @@ class Health:
         elif event.data["name"] != "resolve" or not event.data["youtube"]:
             return
         elif event.kind == "youtube_job_finished":
-            self._blocked = 0
+            self._count_blocked([])
             self._song_plays()
         elif event.data["kind"] != "blocked":
-            self._blocked = 0
-        else:
-            self._blocked += 1
-            if self._blocked >= BLOCKED_JOBS:
-                self._blocked = 0
+            self._count_blocked([])
+        elif (song := event.data["song"]) not in self._state.blocked_songs:
+            songs = [*self._state.blocked_songs, song]
+            if len(songs) < BLOCKED_SONGS:
+                self._count_blocked(songs)
+            else:
+                self._count_blocked([])
                 self._songs_are_blocked()
+
+    def _count_blocked(self, songs: list[str]) -> None:
+        """One song can take several jobs, so not these are counted."""
+        if songs != self._state.blocked_songs:
+            self._state.blocked_songs = songs
+            self._unsaved.set()
 
     def _song_plays(self) -> None:
         state, before = self._state, self.problem
@@ -416,7 +424,9 @@ class Health:
     def _recover(self, problem: str) -> None:
         """`problem` is over, and there is no other."""
         state = self._state
-        if state.waiting is not None and state.waiting["end"]:
+        if state.untested:  # the check of the new cookie file may find the next one
+            logger.info("a problem with YouTube is over, a new file is yet to be checked")
+        elif state.waiting is not None and state.waiting["end"]:
             logger.info("a problem with YouTube is over before its last end was seen: %s", problem)
         elif state.told:
             self._tell("youtube_recovered", _RECOVERED, "info", reason=problem, told=True)
@@ -472,6 +482,9 @@ def _parse(stored: str) -> _State | None:
             raise ValueError("no known problem")
         if state.problem is not None:
             state.since = float(state.since)
+        songs = state.blocked_songs
+        if not isinstance(songs, list) or not all(isinstance(song, str) for song in songs):
+            state.blocked_songs = []  # not worth forgetting the rest
         state.alerts = {problem: float(when) for problem, when in state.alerts.items()}
         if (news := state.waiting) is not None:
             needed = {"kind", "text", "level", "data", "end"}

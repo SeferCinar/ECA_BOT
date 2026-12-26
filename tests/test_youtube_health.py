@@ -72,6 +72,7 @@ class HealthRig:
         self.path = folder / "cookies.txt"
         self.now = 1_000_000.0
         self.looks = 0
+        self.songs = 0
         self.task = None
 
     def listen_to(self, bus):
@@ -139,12 +140,14 @@ class HealthRig:
         for _ in range(3):
             self.job("blocked")
 
-    def job(self, kind=None, youtube=True):
-        """A resolve job ends."""
+    def job(self, kind=None, youtube=True, song=None):
+        """A resolve job ends, for another song each time if `song` does not say which."""
+        self.songs += 1
         if kind is None:
             data, what = {}, "finished"
         else:
-            data, what = {"kind": kind}, "failed"
+            song = f"yt:{song or self.songs}" if youtube else None
+            data, what = {"kind": kind, "song": song}, "failed"
         self.bus.emit(f"youtube_job_{what}", "x", name="resolve", youtube=youtube, **data)
 
     def suspect(self, reason="bot_check"):
@@ -288,6 +291,49 @@ async def test_three_blocked_songs_in_a_row_are_suspicious(rig):
     rig.job("blocked")
     await rig.turns()
     assert rig.checks == 1 and rig.told == ["youtube_alert"]
+
+
+async def test_one_blocked_song_is_not_suspicious(rig):
+    """Looking it up, preparing it, its turn, another try and saving it are a job each."""
+    await rig.start()
+    for song in "aaaabab":
+        rig.job("blocked", song=song)
+    await rig.turns()
+    assert rig.checks == 0 and rig.told == [] and rig.health.problem is None
+    rig.job("blocked", song="c")
+    await rig.turns()
+    assert rig.checks == 1 and rig.told == ["youtube_alert"]
+
+
+async def test_blocked_songs_are_counted_over_a_restart(rig):
+    await rig.start()
+    rig.job("blocked", song="a")
+    rig.job("blocked", song="b")
+    await rig.restart()
+    rig.job("blocked", song="a")
+    await rig.turns()
+    assert rig.checks == 0
+    rig.job("blocked", song="c")
+    await rig.turns()
+    assert rig.checks == 1
+
+
+@pytest.mark.parametrize("count", [None, 2, "2", [1, 2]])
+async def test_stored_state_without_the_blocked_songs_is_read(rig, count, caplog):
+    """As older versions made it, or with something else in that place."""
+    await rig.start()
+    await rig.ran_into("cookies")
+    await rig.end()
+    stored = rig.stored
+    del stored["blocked_songs"]
+    if count is not None:
+        stored["blocked_songs"] = count
+    rig.meta.values[health.KEY] = json.dumps(stored)
+    await rig.start()
+    assert rig.health.problem == "cookies" and caplog.records == []
+    rig.job("blocked", song="a")
+    await rig.end()
+    assert rig.stored["blocked_songs"] == ["yt:a"]
 
 
 async def test_network_trouble_changes_nothing(rig):
@@ -664,6 +710,25 @@ async def test_bad_cookies_that_are_gone_hide_nothing(rig, content):
     assert rig.checks == 3 and rig.health.problem == "bot_check" and len(rig.told) == 3
 
 
+@pytest.mark.parametrize(
+    ("answer", "text"),
+    [("cookies", "çalışmıyor"), ("bot_check", "çalışmıyor"), (None, "çalışıyor")],
+)
+async def test_song_that_plays_while_a_new_file_is_checked_is_no_end(rig, answer, text):
+    await rig.start()
+    await rig.fails_with("bot_check")
+    held = rig.youtube.hold = asyncio.get_running_loop().create_future()
+    rig.youtube.answer = answer
+    rig.write(LINE.format("newer"))
+    await until(lambda: rig.checks == 2)
+    rig.job()
+    assert rig.told == ["youtube_alert"]  # the check tells it
+    held.set_result(None)
+    await rig.turns()
+    assert rig.told == ["youtube_alert", "cookies_changed"] and text in rig.events[-1].message
+    assert rig.health.problem == answer
+
+
 async def test_new_file_that_nobody_has_tried_is_not_called_invalid(rig):
     await rig.start()
     await rig.ran_into("cookies")
@@ -1020,6 +1085,24 @@ async def test_solved_while_the_alert_is_being_sent(discord, watched):
     held.set_result(None)
     await until(lambda: len(discord.text.messages) == 2)
     assert discord.posted(discord.text)[1].startswith("✅")
+
+
+@pytest.mark.parametrize("answer", ["cookies", None])
+async def test_alert_that_is_seen_while_a_new_file_is_checked(discord, watched, answer):
+    await watched.ran_into("cookies")
+    held = watched.youtube.hold = asyncio.get_running_loop().create_future()
+    watched.youtube.answer = answer
+    watched.write(LINE.format("newer"))
+    await until(lambda: watched.checks == 2)
+    await discord.run("queue")
+    (alert,) = discord.posted(discord.text)
+    assert "çerezleri geçersiz" in alert
+    held.set_result(None)
+    await until(lambda: len(discord.text.messages) == 2)
+    text = "çalışmıyor" if answer else "çalışıyor"
+    assert text in discord.posted(discord.text)[1]
+    await watched.turns()
+    assert len(discord.text.messages) == 2
 
 
 async def test_problem_that_is_back_before_anybody_has_seen_its_end(discord, watched):

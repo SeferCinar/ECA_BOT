@@ -372,6 +372,7 @@ class YouTube:
             name=call.name,
             seconds=call.seconds,
             youtube=call.asks_youtube,
+            song=call.key if call.asks_youtube else None,  # several jobs can be for one
             kind=error.kind,
         )
         if not call.future.done():
