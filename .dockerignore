@@ -1,0 +1,7 @@
+# Only what the image needs, so that secrets and data can never get into it.
+*
+!pyproject.toml
+!uv.lock
+!eca_bot
+**/__pycache__
+**/.env

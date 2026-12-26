@@ -1,0 +1,23 @@
+services:
+  eca-bot:
+    image: ghcr.io/sefercinar/eca_bot:v2
+    pull_policy: always # the tag moves with every build
+    restart: unless-stopped
+    init: true # cleans up after the YouTube worker and FFmpeg
+    stop_grace_period: 15s
+    dns:
+      - 1.1.1.1
+      - 1.0.0.1
+    expose:
+      - "8080"
+    environment:
+      DISCORD_TOKEN: ${DISCORD_TOKEN:?DISCORD_TOKEN gerekli}
+      # Only if YouTube asks for PO tokens: the address of a bgutil-ytdlp-pot-provider service
+      # of the same major version as the plugin in uv.lock, e.g. http://pot-provider:4416
+      POT_PROVIDER_BASE_URL: ${POT_PROVIDER_BASE_URL:-}
+    volumes:
+      - eca-data:/app/data
+      - ./cookies:/app/cookies:ro
+
+volumes:
+  eca-data:
