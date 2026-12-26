@@ -20,7 +20,6 @@ from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
 from eca_bot.core.keeper import Keeper
 from eca_bot.core.playlists import Playlists
-from eca_bot.core.redact import redact
 from eca_bot.core.settings import Settings
 from eca_bot.core.sources import Sources
 from eca_bot.discord_ui.channels import bot_channel, stop_look_ups
@@ -44,14 +43,13 @@ from eca_bot.storage.queues import QueueStore
 from eca_bot.storage.recorder import Recorder
 from eca_bot.storage.settings import SettingsStore
 from eca_bot.storage.stats import Stats
-from eca_bot.storage.v1_import import import_v1
+from eca_bot.storage.v1_import import SHOWN, import_v1
 from eca_bot.web.health import serve_health
 from eca_bot.youtube.client import YouTube
 from eca_bot.youtube.health import Health
 
 logger = logging.getLogger(__name__)
 
-MISSING_SHOWN = 20  # names of songs that could not be imported
 SHUTDOWN_SECONDS = 8.0  # Docker kills the bot some seconds later
 # Of the steps of the shutdown, in their order.
 LIMITS = {
@@ -202,32 +200,27 @@ class App:
         await self.health.run()
 
     async def _import_v1(self, library: Library) -> None:
-        """Only the first start that finds the data has something to do."""
+        """Has something to do only if there is data that no earlier start has imported."""
         await self._was_ready.wait()  # before that the servers are not known
         folder, guild_ids = self._config.data_dir / "v1", [guild.id for guild in self.bot.guilds]
-        try:
-            done = await import_v1(folder, self.database, library, guild_ids)
-        except Exception:
-            logger.warning("could not import v1, the next start tries again", exc_info=True)
-            return
+        done = await import_v1(folder, self.database, library, guild_ids)
         if done is None:
             return
         message = (
             f"📦 v1 verisi aktarıldı: {done.plays} çalma, "
             f"{done.playlists} liste, {done.songs} şarkı"
         )
-        names = done.missing[:MISSING_SHOWN]
-        if names:
-            message += f"; {len(done.missing)} şarkı alınamadı: {', '.join(names)}"
+        if done.missing:  # the log has their names already
+            message += f"; {len(done.missing)} şarkı alınamadı"
         self.bus.emit(
             "v1_imported",
-            redact(message),
-            level="warning" if names else "info",
+            message,
+            level="warning" if done.missing else "info",
             plays=done.plays,
             playlists=done.playlists,
             songs=done.songs,
             missing=len(done.missing),
-            names=names,
+            names=done.missing[:SHOWN],
         )
 
     async def _open_database(self) -> str | None:

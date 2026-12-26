@@ -14,10 +14,11 @@ from fakes import FakeLibrary
 from test_startup import FAKE, GUILD, OfflineBot, Program, client, until
 
 from eca_bot.model import Track
+from eca_bot.storage import library as library_module
 from eca_bot.storage import v1_import
 from eca_bot.storage.db import Database
 from eca_bot.storage.history import History
-from eca_bot.storage.meta import Meta
+from eca_bot.storage.library import Library
 from eca_bot.storage.playlists import PlaylistStore
 from eca_bot.storage.recorder import upsert_track
 from eca_bot.storage.stats import Stats
@@ -73,13 +74,19 @@ def file_play(name, ended_at=1000.0, **options):
     return play(name, ended_at, key=f"/app/music/{name}", url=None, **options)
 
 
+class Files(FakeLibrary):
+    def load(self, track):
+        there = {each.key: each for each in self.files.values()}
+        return (Path(track.key), there[track.key]) if track.key in there else None
+
+
 class V1:
     """The folder with the old data, and the new bot's side of the import."""
 
     def __init__(self, folder, db):
         self.folder = folder
         self.db = db
-        self.library = FakeLibrary()
+        self.library = Files()
         self.library.files = {"a.mp3": A, "b.mp3": B}
         self.lists = PlaylistStore(db)
         self.history = History(db)
@@ -107,6 +114,9 @@ class V1:
     async def songs(self, name, guild_id=GUILD):
         _, tracks = await self.lists.tracks(guild_id, name)
         return [track.key for track in tracks]
+
+    async def marks(self):
+        return [key for (key,) in await self.rows("SELECT key FROM meta ORDER BY key")]
 
     async def names(self, guild_id=GUILD):
         return [each.name for each in await self.lists.all(guild_id)]
@@ -168,6 +178,17 @@ async def test_links_in_playlists_arrive(v1):
         (f"yt:{ID}", "Video"),
         ("yt:abcdefghijk", "https://www.youtube.com/watch?v=abcdefghijk"),
     ]
+
+
+async def test_only_the_id_of_a_video_makes_a_key(v1):
+    """Songs of other sites have their title there."""
+    v1.plays(
+        play("abcdefghijk", key="abcdefghijk", url="https://soundcloud.com/x/abcdefghijk"),
+        play(key=ID, url=f"https://youtu.be/{ID}?si=x"),
+    )
+    await v1.run()
+    keys = await v1.rows("SELECT track_key FROM plays ORDER BY id")
+    assert keys == [("url:https://soundcloud.com/x/abcdefghijk",), (f"yt:{ID}",)]
 
 
 async def test_known_songs_keep_their_details(v1):
@@ -254,14 +275,49 @@ async def test_text_that_is_not_utf_8(v1):
 
 async def test_missing_files_are_skipped(v1, caplog):
     v1.list("Karma", "/app/music/yok.mp3", "C:\\bot\\music\\a.mp3", "b.mp3", "/app/music/yok2.mp3")
-    v1.list("Sade", "/app/music/yok.mp3")
-    done = await v1.run()
-    assert done == Imported(0, 2, 2, ["yok.mp3", "yok2.mp3", "yok.mp3"])
+    v1.list("Sade", "/app/music/yok.mp3", "a.mp3")
+    assert await v1.run() == Imported(0, 2, 3, ["yok.mp3", "yok2.mp3", "yok.mp3"])
     assert await v1.songs("Karma") == ["file:a.mp3", "file:b.mp3"]
-    assert await v1.songs("Sade") == []
-    logged = [record.getMessage() for record in caplog.records]
-    assert any("Karma" in line and "2" in line for line in logged)
-    assert any("Sade" in line and "1" in line for line in logged)
+    assert await v1.songs("Sade") == ["file:a.mp3"]
+    karma, sade = (record.getMessage() for record in caplog.records)
+    assert "Karma" in karma and "2" in karma and "yok.mp3, yok2.mp3" in karma
+    assert "Sade" in sade and "1" in sade
+
+
+async def test_lists_wait_for_the_music(v1, caplog):
+    files, v1.library.files = v1.library.files, {}
+    v1.plays(play())
+    v1.list("Yerel", "/app/music/a.mp3", "/app/music/yok.mp3")
+    v1.list("Karma", LINK, "/app/music/b.mp3")
+    v1.list("Web", LINK)
+    assert await v1.run() == Imported(1, 1, 1, [])
+    assert await v1.names() == ["Web"]
+    waiting = [record.getMessage() for record in caplog.records]
+    assert len(waiting) == 2 and all("DATA_DIR/music" in line for line in waiting)
+    assert await v1.run() is None
+
+    v1.library.files = files
+    assert await v1.run() == Imported(0, 2, 3, ["yok.mp3"])
+    assert await v1.names() == ["Karma", "Web", "Yerel"]
+    assert await v1.run() is None
+
+
+async def test_exact_file_name_comes_first(v1, tmp_path, monkeypatch):
+    def probe(file):
+        if file.read_text("utf-8") != "audio":
+            raise ValueError("no audio")
+        return library_module._About("", "", 100)
+
+    monkeypatch.setattr(library_module, "_probe", probe)
+    music = tmp_path / "music"
+    music.mkdir()
+    for name in ("Aşk.mp3", "ask.mp3", "Bozuk.mp3", "Şarkı.mp3"):
+        (music / name).write_text("audio", "utf-8")
+    (music / "bozük.mp3").write_text("text", "utf-8")
+    v1.library = Library(music)
+    v1.list("Liste", *(f"/app/music/{name}.mp3" for name in ("ask", "Aşk", "bozük", "SARKI")))
+    assert (await v1.run()).missing == ["bozük.mp3"]
+    assert await v1.songs("Liste") == ["file:ask.mp3", "file:Aşk.mp3", "file:Şarkı.mp3"]
 
 
 async def test_broken_playlist_does_not_stop_the_others(v1, caplog):
@@ -269,13 +325,20 @@ async def test_broken_playlist_does_not_stop_the_others(v1, caplog):
     v1.file("liste", "[]")
     v1.file("metin", '{"name": "metin", "songs": "a.mp3"}')
     v1.file("derin", "[" * 200_000)
+    (v1.folder / "playlists" / "klasör.json").mkdir()
     v1.list("Sağlam", "/app/music/a.mp3")
+    for expected in (Imported(0, 1, 1, []), None):  # each start tells it
+        caplog.clear()
+        assert await v1.run() == expected
+        assert await v1.names() == ["Sağlam"]
+        warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warned) == 5
+        for name in ("bozuk", "liste", "metin", "derin", "klasör"):
+            assert any(f"{name}.json" in line for line in warned)
+
+    v1.list("bozuk", "/app/music/b.mp3")  # was only half copied
     assert await v1.run() == Imported(0, 1, 1, [])
-    assert await v1.names() == ["Sağlam"]
-    warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-    assert len(warned) == 4
-    for name in ("bozuk", "liste", "metin", "derin"):
-        assert any(f"{name}.json" in line for line in warned)
+    assert await v1.songs("bozuk") == ["file:b.mp3"]
 
 
 async def test_existing_v2_list_wins(v1):
@@ -324,14 +387,32 @@ async def test_server_of_the_playlists(v1, known, expected):
     assert await v1.rows("SELECT guild_id FROM playlists") == [(expected,)]
 
 
-async def test_lists_wait_while_their_server_is_not_known(v1):
+async def test_lists_wait_while_their_server_is_not_known(v1, caplog):
     v1.list("Liste")
-    with pytest.raises(ValueError, match="server"):
-        await v1.run(5, 6)
+    assert await v1.run(5, 6) is None
+    assert "stats.db" in caplog.text
+    v1.plays(play(guild_id=6))
+    assert await v1.run(5, 6) == Imported(1, 1, 0, [])
+    assert await v1.names(6) == ["Liste"]
+
+
+async def test_server_is_still_known_later(v1):
+    """From the plays of v1, even if v2 has more of its own elsewhere."""
+    v1.plays(play(guild_id=6))
+    await v1.run(5, 6)
+    await v1.db.run(lambda con: con.execute("UPDATE plays SET guild_id = 5"))
+    (v1.folder / "stats.db").unlink()
+    v1.list("Liste")
+    assert (await v1.run(5, 6)).playlists == 1
+    assert await v1.names(6) == ["Liste"]
+
+
+async def test_lists_do_not_wait_if_there_is_one_server(v1):
+    v1.list("Liste")
     assert (await v1.run(5)).playlists == 1
 
 
-# --- Once, or not at all ---
+# --- Each part once, or not at all ---
 
 
 async def test_second_start_imports_nothing(v1):
@@ -343,6 +424,38 @@ async def test_second_start_imports_nothing(v1):
     assert await v1.run() is None
     assert await v1.rows(counts) == before == [(1, 1)]
     assert await v1.names() == ["Liste"]
+
+
+async def test_parts_can_arrive_one_by_one(v1):
+    v1.list("Bir", "/app/music/a.mp3")
+    assert await v1.run() == Imported(0, 1, 1, [])
+    v1.plays(play())
+    assert await v1.run() == Imported(1, 0, 0, [])
+    v1.list("İki", "/app/music/b.mp3")
+    assert await v1.run() == Imported(0, 1, 1, [])
+    assert await v1.run() is None
+    assert await v1.names() == ["Bir", "İki"]
+    assert await v1.rows("SELECT count(*) FROM plays") == [(1,)]
+
+
+async def test_stats_without_plays_are_not_done(v1):
+    v1.plays()
+    v1.list("Liste")
+    assert await v1.run(5, 6) is None and await v1.marks() == []
+    v1.plays(play())
+    assert await v1.run(5, 6) == Imported(1, 1, 0, [])
+
+
+async def test_lists_that_users_changed_do_not_come_twice(v1):
+    await v1.lists.create(GUILD, "Rock")
+    v1.list("Rock", "/app/music/a.mp3")
+    v1.list("Pop", "/app/music/a.mp3")
+    await v1.run()
+    assert await v1.names() == ["Pop", "Rock", "Rock (v1)"]
+    await v1.lists.delete(GUILD, "Rock")
+    await v1.lists.delete(GUILD, "Pop")
+    assert await v1.run() is None
+    assert await v1.names() == ["Rock (v1)"]
 
 
 async def test_nothing_there_leaves_no_mark(v1):
@@ -395,37 +508,55 @@ async def test_copy_of_a_running_bot(v1, tmp_path, monkeypatch, mode, title):
     assert not list(temporary.iterdir())
 
 
-async def test_failure_leaves_no_half_import(v1):
+@pytest.mark.parametrize(
+    ("table", "expected", "left"),
+    [
+        ("plays", None, Imported(1, 1, 1, [])),
+        ("playlist_items", Imported(1, 0, 0, []), Imported(0, 1, 1, [])),
+    ],
+)
+async def test_failure_leaves_no_half_import(v1, caplog, table, expected, left):
     v1.plays(play())
     v1.list("Liste", "/app/music/a.mp3")
     await v1.db.run(
         lambda con: con.execute(
-            """CREATE TRIGGER full BEFORE INSERT ON playlist_items
+            f"""CREATE TRIGGER full BEFORE INSERT ON {table}
             BEGIN SELECT RAISE(ABORT, 'disk full'); END"""
         )
     )
-    with pytest.raises(sqlite3.Error, match="disk full"):
-        await v1.run()
-    for table in ("plays", "tracks", "playlists", "playlist_items", "meta"):
-        assert await v1.rows(f"SELECT * FROM {table}") == [], table
+    assert await v1.run() == expected  # what came before the failure is told
+    assert "disk full" in caplog.text
+    for each in ("playlists", "playlist_items"):
+        assert await v1.rows(f"SELECT * FROM {each}") == [], each
+    assert len(await v1.marks()) == len(await v1.rows("SELECT * FROM plays")) == bool(expected)
     await v1.db.run(lambda con: con.execute("DROP TRIGGER full"))
-    assert await v1.run() == Imported(1, 1, 1, [])
+    assert await v1.run() == left
+    assert await v1.run() is None
 
 
-async def test_damaged_stats_leave_no_mark(v1):
+@pytest.mark.parametrize("cut", [100, 4096, 20_000, None])
+async def test_half_copied_stats_are_tried_again(v1, caplog, cut):
     v1.list("Liste")
-    (v1.folder / "stats.db").write_bytes(b"no database" * 100)
-    with pytest.raises(sqlite3.Error):
-        await v1.run()
-    assert await Meta(v1.db).get("v1_imported") is None
+    v1.plays(*(play(ended_at=1000.0 + n) for n in range(3000)))
+    file = v1.folder / "stats.db"
+    whole = file.read_bytes()
+    file.write_bytes(b"" if cut is None else whole[:-cut])
+    assert await v1.run() == Imported(0, 1, 0, [])  # lists do not need it
+    assert "stats.db" in caplog.text
+    assert await v1.rows("SELECT * FROM plays") == []
+    file.write_bytes(whole)
+    assert await v1.run() == Imported(3000, 0, 0, [])
 
 
-async def test_lists_that_cannot_be_read_are_not_forgotten(v1):
+async def test_lists_that_cannot_be_read_are_not_forgotten(v1, caplog):
     v1.plays(play())
-    (v1.folder / "playlists").touch()
-    with pytest.raises(OSError):
-        await v1.run()
-    assert await Meta(v1.db).get("v1_imported") is None
+    folder = v1.folder / "playlists"
+    folder.touch()
+    assert await v1.run() == Imported(1, 0, 0, [])
+    assert "playlists" in caplog.text
+    folder.unlink()
+    v1.list("Liste")
+    assert await v1.run() == Imported(0, 1, 0, [])
 
 
 # --- In the whole program ---
@@ -445,9 +576,12 @@ async def program(tmp_path, monkeypatch, caplog):
         await program.end()
 
 
-async def test_missing_files_are_logged_and_skipped(program, caplog):
+async def test_missing_files_are_logged_and_skipped(program, monkeypatch, caplog):
+    monkeypatch.setattr(library_module, "_probe", lambda file: library_module._About("", "", 9))
+    (program.config.data_dir / "music").mkdir()
+    (program.config.data_dir / "music" / "var.mp3").touch()
     program.old.plays(play())
-    program.old.list("Liste", *(f"/app/music/{n:02}.mp3" for n in range(25)))
+    program.old.list("Liste", "var.mp3", *(f"/app/music/{n:02}.mp3" for n in range(25)))
     program.start()
     await until(lambda: "v1_imported" in caplog.text)
     assert await program.end() == 0
@@ -455,10 +589,21 @@ async def test_missing_files_are_logged_and_skipped(program, caplog):
     names = [f"{n:02}.mp3" for n in range(20)]
     assert (level, json.loads(data)) == (
         "warning",
-        {"plays": 1, "playlists": 1, "songs": 0, "missing": 25, "names": names},
+        {"plays": 1, "playlists": 1, "songs": 1, "missing": 25, "names": names},
     )
-    assert "19.mp3" in caplog.text and "20.mp3" not in caplog.text
+    assert caplog.text.count("19.mp3") == 1 and "20.mp3" not in caplog.text
     assert "Ali" not in caplog.text
+
+
+async def test_names_are_logged_before_a_shutdown_can_lose_them(v1, monkeypatch, caplog):
+    def write(*args):
+        assert "yok.mp3" in caplog.text
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(v1_import, "_write_list", write)
+    v1.list("Liste", "a.mp3", "yok.mp3")
+    with pytest.raises(asyncio.CancelledError):
+        await v1.run()
 
 
 async def test_failed_import_does_not_stop_the_bot(program, tmp_path, monkeypatch, caplog):
@@ -468,7 +613,7 @@ async def test_failed_import_does_not_stop_the_bot(program, tmp_path, monkeypatc
         raise sqlite3.OperationalError("disk full")
 
     with monkeypatch.context() as patch:
-        patch.setattr(v1_import, "_write", fail)
+        patch.setattr(v1_import, "_write_plays", fail)
         program.start()
         await until(lambda: "disk full" in caplog.text)
         await program.ready()
