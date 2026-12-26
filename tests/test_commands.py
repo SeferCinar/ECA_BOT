@@ -709,6 +709,20 @@ async def test_find_waits_for_the_details_of_a_link(rig):
     assert await finding == (None, [full])
 
 
+async def test_list_that_begins_with_a_song_without_title_stays_whole(playing):
+    rig = playing
+    nameless = Track(
+        "yt:C", "https://www.youtube.com/watch?v=C", url="https://www.youtube.com/watch?v=C"
+    )
+    songs = [nameless, *tracks("D")]
+    rig.youtube.lists["PL1"] = ("Liste", songs)
+    assert await rig.commands.find("https://youtube.com/playlist?list=PL1") == ("Liste", songs)
+    await rig.commands.play(GUILD, "https://youtube.com/playlist?list=PL1", ALI)
+    assert [item.track for item in rig.player.queue.items[-2:]] == songs
+    await settle()
+    assert [key for key, *_ in rig.youtube.calls] == ["yt:A"]  # as for every list
+
+
 async def test_find_refuses_what_play_refuses(rig, caplog):
     find = rig.commands.find
     rig.youtube.lists |= {"PL1": ("Boş", []), "PL2": YouTubeError("network", "x")}

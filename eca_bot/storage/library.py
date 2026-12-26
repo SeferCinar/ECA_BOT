@@ -57,6 +57,14 @@ class Library:
             return None
         return self._file(name)
 
+    def load(self, track: Track) -> tuple[Path, Track] | None:
+        """path(), and the details as they are now: the track can be from a time when the file was
+        still being copied."""
+        file = self.path(track)
+        if file is None:
+            return None
+        return file, self._describe(track.key.removeprefix(KEY_PREFIX), file) or track
+
     def _find(self, name: str) -> Track | None:
         wanted = _comparable(name)
         if not wanted:

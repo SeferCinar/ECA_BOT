@@ -18,10 +18,12 @@ class Sources:
     async def resolve(self, track: Track, priority: Priority, op: str | None) -> Stream:
         if not track.key.startswith(KEY_PREFIX):
             return await self._youtube.resolve(track, priority, op)
-        path = await asyncio.to_thread(self._library.path, track)
-        if path is None:
+        found = await asyncio.to_thread(self._library.load, track)
+        if found is None:
             raise YouTubeError("file_missing", f"not in the music folder: {track.key}")
-        return Stream(str(path), {}, track, expires_at=None)
+        path, track = found
+        # Never kept for later: whoever owns the folder can change it at any time.
+        return Stream(str(path), {}, track, expires_at=0.0)
 
     async def related(self, video_id: str, limit: int) -> list[Track]:
         return await self._youtube.related(video_id, limit)

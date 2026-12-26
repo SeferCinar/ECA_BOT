@@ -14,8 +14,8 @@ from eca_bot.core.sources import Sources
 from eca_bot.discord_ui.card import build_embed
 from eca_bot.discord_ui.pages import queue_embed
 from eca_bot.model import Actor, Priority, Requester, Track
-from eca_bot.player.audio import DeckError
 from eca_bot.player.interfaces import State
+from eca_bot.player.records import usable
 from eca_bot.storage import library as library_module
 from eca_bot.storage.library import Library
 from eca_bot.youtube.errors import TEXTS, YouTubeError
@@ -303,7 +303,7 @@ async def test_sources_ask_the_right_one(music, library):
     track = await library.find("a")
     stream = await sources.resolve(track, Priority.NOW, "op")
     assert (stream.url, stream.headers, stream.track) == (str(file.resolve()), {}, track)
-    assert stream.expires_at is None and youtube.calls == []
+    assert not usable(stream) and youtube.calls == []  # each load has to ask again
 
     other = Track("yt:x", "X")
     assert await sources.resolve(other, Priority.PREFETCH, "op") == stream_of(other)
@@ -315,6 +315,30 @@ async def test_sources_ask_the_right_one(music, library):
     with pytest.raises(YouTubeError) as caught:
         await sources.resolve(track, Priority.NOW, "op")
     assert caught.value.kind == "file_missing"
+
+
+async def test_song_that_was_found_half_copied_is_played_whole(music, rig):
+    file = put(music, "a.mp3", UNKNOWN_LENGTH)
+    os.utime(file, (1, 1))
+    rig.player.add([song("first")])
+    await until(lambda: rig.player.state is State.PLAYING)
+    await rig.commands.play(GUILD, "a", ALI)
+    (item,) = rig.player.queue.items
+    assert item.track.duration is None
+    put(music, "a.mp3")
+    rig.player.skip(ALI.requester)
+    await until(lambda: rig.player.current is item and rig.player.state is State.PLAYING)
+    assert item.track.duration == 201 and item.track.title == "Gülpembe: canlı"
+    assert await rig.commands.do(GUILD, "seek", ALI, to="1:40") == 100
+
+
+async def test_song_plays_on_if_its_details_cannot_be_read(music, library):
+    file = put(music, "a.mp3")
+    track = await library.find("a")
+    put(music, "a.mp3", NO_AUDIO)
+    os.utime(file, (1, 1))
+    stream = await Sources(FakeYouTube(), library).resolve(track, Priority.NOW, "op")
+    assert (stream.url, stream.track) == (str(file.resolve()), track)
 
 
 async def test_local_song_can_be_seeked_and_faded(music, rig):
@@ -344,13 +368,13 @@ async def test_deleted_file_is_skipped_with_a_reason(music, rig, loaded_before):
     rig.player.add([song("B")])
     if loaded_before:  # as with a loop over the queue
         item.stream = await rig.player._loads._resolver.resolve(item.track, Priority.NOW, None)
-        rig.outcomes = [DeckError("No such file or directory")]
     file.unlink()
     rig.player.skip(ALI.requester)
     await until(lambda: rig.title == "B" and rig.player.state is State.PLAYING)
     (failure,) = rig.of_kind("track_failed")
     assert failure.message == TEXTS["file_missing"] == "📁 Dosya artık kütüphanede yok."
-    assert len(rig.of_kind("track_retry")) == int(loaded_before)
+    assert rig.of_kind("track_retry") == []
+    assert [deck.key for deck in rig.decks] == ["yt:first", "yt:B"]
     assert rig.player._failures.songs == []
     embed = build_embed(rig.player, failure.message)
     assert failure.message in [field.value for field in embed.fields]

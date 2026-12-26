@@ -131,7 +131,7 @@ class Commands:
             title, tracks = await self._find(text)
             added = await self._add(call, earlier, tracks, title)
             # At position 0 the player asks for it right now.
-            if _is_bare_link(tracks[0]) and added.position and not self._closed:
+            if _is_bare_link(title, tracks) and added.position and not self._closed:
                 self._start_look_up(self.player(guild_id), added.items[0])
             return added
 
@@ -145,7 +145,7 @@ class Commands:
             title, tracks = await self._find(text)
             if not tracks:
                 raise UserError(_EMPTY_LIST)
-            if _is_bare_link(tracks[0]):
+            if _is_bare_link(title, tracks):
                 stream = await self._youtube.resolve(tracks[0], Priority.USER, None)
                 tracks = [stream.track]
             return title, tracks
@@ -413,8 +413,9 @@ def _bare_link(key: str, link: str) -> Track:
     return Track(key, title=link, url=link)
 
 
-def _is_bare_link(track: Track) -> bool:
-    return track.title == track.url
+def _is_bare_link(title: str | None, tracks: list[Track]) -> bool:
+    """Is what _find() gave a single link? In a list too a song can be called like its address."""
+    return title is None and tracks[0].title == tracks[0].url
 
 
 def _require_playable_address(link: str) -> None:
