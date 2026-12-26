@@ -108,18 +108,26 @@ Dosyaları alt klasör açmadan doğrudan `music/` içine koy: `.mp3`, `.wav`, `
 büyük-küçük harf ve Türkçe harfler fark etmez. Yalnızca `kuzu kuzu` yazarsan YouTube'da aranır.
 
 `/play … download:aç` ile kaydedilenler de buraya gelir; bot bitince `/play`'e yazacağın adı söyler.
-2 saatten uzun şarkılar ve canlı yayınlar kaydedilmez, diskte en az 1 GB boş yer kalır.
+2 saatten uzun şarkılar ve canlı yayınlar kaydedilmez, diskte en az 1 GB boş yer kalır. Bot kayıt
+sürerken yeniden başlarsa o şarkı kaydedilmez ve haber de verilmez; `/play`'i yeniden yaz.
 
 ### Eski botun (v1) verisini almak
 
 Sıra önemlidir:
 
-1. v2'yi durdur. v1 de kapalı olsun ki dosyalar yarım kopyalanmasın.
-2. Önce v1'in `music/` klasöründeki dosyaları, adlarını değiştirmeden, `music/` içine kopyala.
-3. Sonra v1'in `data/stats.db` dosyasını `v1/stats.db` olarak, `playlists/` klasörünü de
+1. Yeni sürümü kur ve bir kez açılmasını bekle: `music/` klasörünü doğru sahiple kendisi açar.
+   (v1 aynı token'ı kullanıyorsa önce onu durdur.)
+2. v1'i durdur, artık verisine bir şey eklenmesin.
+3. v1'in `music/` klasöründeki MP3'leri, adlarını değiştirmeden, `music/` içine kopyala.
+4. Sonra v1'in `data/stats.db` dosyasını `v1/stats.db` olarak, `playlists/` klasörünü de
    `v1/playlists/` olarak kopyala. Başka dosya gerekmez.
-4. v2'yi başlat. Discord'a bağlanınca veriyi alır ve sonucu `/logs`'ta gösterir.
+5. Botu yeniden başlat. Discord'a bağlanınca veriyi alır ve sonucu `/logs`'ta gösterir.
 
+- Dosyaları sunucuda root olarak kopyaladıysan veri klasöründe `chown -R 1000:1000 music v1` çalıştır.
+  Bot 1000 numaralı kullanıcıdır: ikisini de okuyabilmeli, `music/` içine yazabilmeli. Yazamazsa
+  `download` çalışmaz.
+- Bekleyen listeler ve bulunamayan MP3'lerin adları yalnızca kapsayıcının günlüğünde (Coolify'da
+  **Logs**) yazar.
 - Sonradan kopyaladığın parça bir sonraki açılışta alınır, alınmış olan ikinci kez eklenmez.
 - Bir listenin MP3'lerinden bazıları o anda `music/` içinde yoksa liste onlarsız gelir ve bu kalıcıdır;
   sonra `/playlist add` ile ekleyebilirsin. Dosyalarının hiçbiri yoksa liste bekler, dosyalar gelince
@@ -130,16 +138,21 @@ Sıra önemlidir:
 
 ### Önceki sürüme dönmek
 
-Aşama 2'den önceki sürüm yeni `eca.db` ile açılmaz. Dönmek için:
+Yayınlanan her imaj, commit'inin tam kimliğiyle de saklanır. Dönmek için `docker-compose.yaml`'daki
+imajın sonunda `:v2` yerine o kimliği yaz ve deploy et.
+
+**Bir önceki sürüm** (müzik klasörü, listeler ve `/stats` gelmeden önce):
+`f83ab2d40a9ed1fd24fd218b79affc19b859ab8d`. Bu kadarı yeter, veritabanı aynıdır.
+
+**Aşama 2'den önceki sürüm:** `818a8b4c77b348bb4d29e884eff3d64ca68d56c5`. Bu sürüm yeni `eca.db` ile
+açılmaz, eski kopya da geri konur. O günden sonraki ayarlar, listeler ve geçmiş kaybolur:
 
 1. Botu durdur.
 2. `eca.db` dosyasını, varsa `eca.db-wal` ve `eca.db-shm` ile birlikte başka bir klasöre taşı. Geride
    kalırlarsa eski veritabanını bozabilirler.
 3. `eca.db.before-2` dosyasının adını `eca.db` yap. Kopyalama, taşı: bot, o adda bir dosya dururken
    sonraki yükseltmede yeni kopya almaz.
-4. `docker-compose.yaml`'daki imajın sonunda `:v2` yerine eski commit'in tam kimliğini yaz ve deploy et.
-
-Kopya alındıktan sonraki ayarlar, listeler ve geçmiş eski sürümde görünmez; taşıdığın dosyada durur.
+4. İmajın kimliğini yukarıdaki gibi değiştir ve deploy et.
 
 ## Ortam değişkenleri
 
