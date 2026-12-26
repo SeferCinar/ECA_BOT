@@ -80,8 +80,12 @@ Bot çalarken kanaldan atılır:
 | Çalarken bellek | 141 MB | Bot, FFmpeg ve YouTube işçisi birlikte (cgroup, 2026-12-26) |
 | Çalarken CPU | bir çekirdeğin %21'i | 30 sn ortalama; **hedef %10'un altı, tutmadı**; sunucu işlemcisi i7-8550U |
 | Bunun dağılımı | ses gönderme %18,3, FFmpeg %3, botun kalanı %1,1 | İkinci ölçüm, toplam %22,3 |
+| Güncelleme deploy'u | 34 sn | Yeni imaj, ac4b076; GitHub derlemesi ayrıca 1 dk 40 sn |
+| Boşta bellek | 54 MB | Yeni açılmış, YouTube işçisi kapalı; hedef 120 MB altı |
+| Durdurduktan hemen sonra bellek | 127 MB | YouTube işçisi açık, 10 dk boş kalınca kapanır (09ceb01) |
+| Boşta CPU | %0,2 | 30 sn, `/stop` sonrası (09ceb01) |
 | İkinci şarkıda `/play` ile ses arası | 3,9 sn | Arama 0,7 sn, adres bulma 2,6 sn |
 
 Yükün nedeni: disnake Opus'ta FEC'i açıyor, bu da müziği konuşma ağırlıklı karma kipte kodlatıyor.
 Kapatınca kodlama Windows'ta 3,2'den 0,74'e, sessizlikte 2,04'ten 0,22'ye indi (çekirdek yüzdesi).
-Sunucuda düzeltmeden sonra yeniden ölçülecek. Boşta ölçüm de eksik.
+Düzeltme ac4b076 ile sunucuda; çalarken yeniden ölçülecek.
