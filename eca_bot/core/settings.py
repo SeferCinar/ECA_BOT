@@ -154,7 +154,8 @@ class Settings:
         who = actor.requester if actor else None
         self._bus.emit(
             "setting_changed",
-            redact(f"⚙️ Ayar: {key} = {_shown(value)}{f' ({who.name})' if who else ''}"),
+            redact(f"⚙️ Ayar: {key} = {shown(value)}{f' ({who.name})' if who else ''}"),
+            level="debug",  # the event of the command says the same
             guild_id=guild_id,
             key=key,
             value=value,
@@ -164,7 +165,8 @@ class Settings:
         )
 
 
-def _shown(value: Any) -> str:
+def shown(value: Any) -> str:
+    """The value of a setting as the log tells it."""
     if value is None:
         return "boş"
     if isinstance(value, bool):

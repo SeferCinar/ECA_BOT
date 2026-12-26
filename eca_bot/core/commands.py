@@ -4,7 +4,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -12,7 +12,7 @@ from typing import Any
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
 from eca_bot.core.redact import redact
-from eca_bot.core.settings import Settings, check
+from eca_bot.core.settings import Settings, check, shown
 from eca_bot.core.texts import UNEXPECTED
 from eca_bot.model import Actor, Priority, QueueItem, Track
 from eca_bot.player.interfaces import State
@@ -59,7 +59,7 @@ class _Call:
     guild_id: int | None
     actor: Actor | None
     op: str | None = None  # the item it is about, if it is about one
-    setting: tuple[str, Any] | None = None  # what the player took, to be saved
+    setting: tuple[str, Any] | None = None  # the one it changes, once the value is accepted
 
 
 class Commands:
@@ -78,6 +78,7 @@ class Commands:
         self._settings = settings
         self._players: dict[int, Player] = {}
         self._lookups: set[asyncio.Task] = set()
+        self._changes: set[asyncio.Task] = set()  # of settings
         self._stopped = False
         self._closed = False
         # The ends of the play() and add_track() calls going on, by guild, oldest first.
@@ -231,11 +232,28 @@ class Commands:
         """
         if action not in ACTIONS:
             raise ValueError(f"unknown action: {action!r}")
-        with self._recorded(_Call(action, guild_id, actor)) as call:
-            result = await ACTIONS[action](self.player(guild_id), call, **args)
+        work = self._carry_out(_Call(action, guild_id, actor), args)
+        return await (self._to_the_end(work) if action in _PLAYBACK else work)
+
+    async def _carry_out(self, call: _Call, args: dict[str, Any]) -> Any:
+        with self._recorded(call):
+            result = await ACTIONS[call.action](self.player(call.guild_id), call, **args)
             if call.setting is not None:
                 await self._save(call)
             return result
+
+    async def _to_the_end(self, work: Coroutine[Any, Any, Any]) -> Any:
+        """Await the change of a setting. A cancelled caller does not cancel it, which could
+        leave the player with a value that is not saved."""
+        task = asyncio.create_task(work, eager_start=True)
+        self._changes.add(task)
+        task.add_done_callback(self._change_over)
+        return await asyncio.shield(task)
+
+    def _change_over(self, task: asyncio.Task) -> None:
+        self._changes.discard(task)
+        if not task.cancelled():
+            task.exception()  # its event told it, also if nobody waits for the task any more
 
     async def _save(self, call: _Call) -> None:
         try:
@@ -247,12 +265,19 @@ class Commands:
     async def set_setting(self, guild_id: int, key: str, value: Any, actor: Actor) -> None:
         """Change any of core.settings.SETTINGS."""
         if key not in _PLAYBACK:
-            with self._recorded(_Call("set_setting", guild_id, actor)):
-                await self._settings.set(guild_id, key, value, actor)
+            await self._to_the_end(self._set(_Call("set_setting", guild_id, actor), key, value))
             return
+        if key == "filter" and value == "off":  # that is what users call it
+            value = None
         with self._recorded(_Call(key, guild_id, actor), only_failure=True):
             check(key, value)  # None would switch autoplay over
         await self.do(guild_id, key, actor, **{_PLAYBACK[key]: value})
+
+    async def _set(self, call: _Call, key: str, value: Any) -> None:
+        with self._recorded(call):
+            check(key, value)
+            call.setting = (key, value)
+            await self._settings.set(call.guild_id, key, value, call.actor)
 
     @contextmanager
     def recorded(
@@ -295,7 +320,11 @@ class Commands:
     def _report(self, call: _Call, error: str | None, level: str, seconds: float) -> None:
         requester = call.actor.requester if call.actor else None
         who = f" ({requester.name})" if requester else ""
-        message = f"🎮 Komut: {call.action}{who}"
+        what = call.action
+        if call.setting is not None:
+            key, value = call.setting
+            what = f"{key} = {shown(value)}"
+        message = f"🎮 Komut: {what}{who}"
         if error:
             message += f": {error}"
         self._bus.emit(

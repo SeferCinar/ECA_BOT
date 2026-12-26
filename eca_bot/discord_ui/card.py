@@ -155,17 +155,19 @@ class CardView(disnake.ui.View):
 
     async def _pressed(self, action: str, inter: disnake.MessageInteraction) -> None:
         player, actor = self._commands.player(inter.guild_id), actor_of(inter, "card")
+        with self._commands.recorded(action, inter.guild_id, actor, only_failure=True):
+            if player.current is None:
+                raise UserError(NOTHING_PLAYING)
+            require_same_channel(inter)
+        # Not only afterwards: saving a setting can take longer than Discord waits. Nothing has to
+        # be added then, the card itself follows the player.
+        await inter.response.defer()
         args = {}
         if action == "pause" and player.state is State.PAUSED:
             action = "resume"
         elif action == "loop":
             args["mode"] = next_loop_mode(player.queue.loop)
-        with self._commands.recorded(action, inter.guild_id, actor, only_failure=True):
-            if player.current is None:
-                raise UserError(NOTHING_PLAYING)
-            require_same_channel(inter)
         await self._commands.do(inter.guild_id, action, actor, **args)
-        await inter.response.defer()  # the card itself follows the player
 
     async def on_error(
         self, error: Exception, item: disnake.ui.Item, interaction: disnake.MessageInteraction

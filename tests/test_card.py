@@ -176,6 +176,24 @@ async def test_card_buttons_work(rig):
     assert (event.data["via"], event.data["user_name"]) == ("card", "Ali")
 
 
+@pytest.mark.parametrize("button", [4, 5])
+async def test_setting_button_is_acknowledged_before_it_is_saved(rig, button):
+    view = CardView(rig.commands)
+    await rig.run("join")
+    rig.player.add([song("A")])
+    await settle()
+    held = rig.store.hold = asyncio.get_running_loop().create_future()
+    pressing = asyncio.create_task(rig.press(view, button))
+    await settle()
+    inter = rig.inters[-1]
+    assert inter.names == ["defer"] and not pressing.done()
+    rig.store.error = OSError("disk full")
+    held.set_result(None)
+    await pressing
+    assert inter.names == ["defer", "followup"]  # the card stays as it is
+    assert inter.last["ephemeral"] and "kaydedilemedi" in inter.text
+
+
 async def test_card_from_before_a_restart(rig):
     view = CardView(rig.commands)
     for button in range(6):

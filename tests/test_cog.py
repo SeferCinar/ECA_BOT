@@ -405,6 +405,20 @@ async def test_every_use_sends_one_event(playing):
         assert [e.data["action"] for e in rig.of_kind("command")] == [name]
 
 
+@pytest.mark.parametrize("name", ["loop", "filter", "crossfade", "volume", "autoplay"])
+async def test_settings_are_acknowledged_before_they_are_saved(playing, name):
+    """The database may wait longer for its turn than Discord does for an answer."""
+    rig = playing
+    held = rig.store.hold = asyncio.get_running_loop().create_future()
+    inter = rig.inter()
+    running = asyncio.create_task(rig.run(name, inter=inter, **CHANGES[name]))
+    await settle()
+    assert inter.names == ["defer"] and not running.done()
+    held.set_result(None)
+    await running
+    assert inter.names == ["defer", "edit"] and not inter.log[0][1]["ephemeral"]
+
+
 NEED_THE_BOT = ("skip", "previous", "pause", "resume", "seek")
 
 

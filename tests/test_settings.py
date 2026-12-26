@@ -1,4 +1,5 @@
 import asyncio
+import gc
 import logging
 
 import pytest
@@ -177,7 +178,7 @@ async def test_playback_actions_are_saved_once(bot, store):
 async def test_change_is_told_with_the_person(bot):
     await bot.do("volume", VELI, level=30)
     (event,) = bot.of_kind("setting_changed")
-    assert (event.guild_id, event.level) == (GUILD, "info")
+    assert (event.guild_id, event.level) == (GUILD, "debug")  # /logs shows the command only
     assert event.data == {
         "key": "volume",
         "value": 30,
@@ -185,6 +186,27 @@ async def test_change_is_told_with_the_person(bot):
         "user_id": 7,
         "user_name": "Veli",
     }
+
+
+async def test_command_tells_what_was_set(bot, store, caplog):
+    await bot.do("volume", level=30)
+    await bot.do("autoplay", VELI)
+    await bot.set("filter", "off")
+    await bot.set("leave_after", 0)
+    await bot.set("card_channel", 80)
+    store.error = OSError("disk full")
+    await refused(bot.do("loop", mode="song"))
+    texts = [event.message for event in bot.of_kind("command")]
+    assert texts[:5] == [
+        "🎮 Komut: volume = 30 (Ali)",
+        "🎮 Komut: autoplay = açık (Veli)",
+        "🎮 Komut: filter = boş (Ali)",
+        "🎮 Komut: leave_after = 0 (Ali)",
+        "🎮 Komut: card_channel = 80 (Ali)",
+    ]
+    assert texts[5].startswith("🎮 Komut: loop = song (Ali): ⚠️ Şimdi geçerli ama")
+    actions = [event.data["action"] for event in bot.of_kind("command")]
+    assert actions[2:5] == ["filter", "set_setting", "set_setting"]
 
 
 async def test_same_value_is_not_saved(bot, store):
@@ -239,6 +261,48 @@ async def test_cancelled_change_is_still_carried_out(bot, store):
     held.set_result(None)
     await settle()
     assert store.saved[GUILD]["volume"] == bot.get("volume") == 30
+
+
+async def test_cancelled_filter_is_still_saved(bot, store):
+    await bot.play(song("A"))
+    held = asyncio.get_running_loop().create_future()
+    bot.outcomes = [held]
+    work = asyncio.create_task(bot.do("filter", name="8d"))
+    await settle()
+    work.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await work
+    held.set_result(None)
+    await settle()
+    assert bot.player.filter == bot.get("filter") == store.saved[GUILD]["filter"] == "8d"
+    (event,) = bot.of_kind("command")  # it was carried out, so the log does not say otherwise
+    assert "error" not in event.data and "filter = 8d" in event.message
+    await bot.player.detach()
+
+
+async def test_cancelled_filter_that_fails_is_told_by_its_event(bot, caplog):
+    await bot.play(song("A"))
+    held = asyncio.get_running_loop().create_future()
+    bot.outcomes = [held]
+    work = asyncio.create_task(bot.do("filter", name="8d"))
+    await settle()
+    work.cancel()
+    held.set_exception(DeckError("no"))
+    await settle()
+    del work
+    gc.collect()  # asyncio complains about lost errors when the task goes away
+    (event,) = bot.of_kind("command")
+    assert "Filtre uygulanamadı" in event.data["error"]
+    assert bot.get("filter") is None
+    assert "asyncio" not in [record.name for record in caplog.records]
+    await bot.player.detach()
+
+
+async def test_filter_can_be_set_to_off(bot, store):
+    await bot.set("filter", "8d")
+    await bot.set("filter", "off")
+    assert bot.player.filter is None and bot.get("filter") is None
+    assert store.saved[GUILD]["filter"] is None
 
 
 async def test_guilds_have_their_own_settings(store):

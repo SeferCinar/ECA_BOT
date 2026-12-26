@@ -32,7 +32,8 @@ class DiscordRig(Rig):
     def __init__(self):
         super().__init__()
         self.youtube = self.player._loads._resolver = self.resolver = FakeYouTube()
-        self.settings = Settings(MemoryStore(), self.bus)
+        self.store = MemoryStore()
+        self.settings = Settings(self.store, self.bus)
         self.commands = Commands(
             self.youtube, self.bus, lambda guild_id: self.player, self.settings
         )
@@ -45,12 +46,14 @@ class DiscordRig(Rig):
         self.veli = FakeMember(self.guild, 7, "Veli")
         self.recorder = FakeRecorder()
         self.views = []
+        self.inters = []
         self.cog = MusicCog(
             SimpleNamespace(add_view=self.views.append), self.commands, self.recorder
         )
 
     def inter(self, author=None, channel=None, **options):
-        return FakeInteraction(author or self.ali, channel or self.text, **options)
+        self.inters.append(FakeInteraction(author or self.ali, channel or self.text, **options))
+        return self.inters[-1]
 
     async def run(self, name, author=None, channel=None, inter=None, **args):
         """Use a slash command the way disnake does."""

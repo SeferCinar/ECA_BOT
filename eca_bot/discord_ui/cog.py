@@ -251,6 +251,7 @@ class MusicCog(
         await answer(inter, "🔀 Kuyruk karıştırıldı!")
 
     # --- Settings ---
+    # They are answered after they were saved, which can take longer than Discord waits.
 
     @ext.slash_command(description="Döngü modu: şarkıyı ya da kuyruğu tekrarla")
     async def loop(
@@ -262,6 +263,7 @@ class MusicCog(
             description="Boş bırakırsan kapalı → şarkı → kuyruk arasında geçer",
         ),
     ):
+        await inter.response.defer()
         if mode is None:
             mode = next_loop_mode(self._commands.player(inter.guild_id).queue.loop)
         await self._do(inter, "loop", mode=mode)
@@ -292,6 +294,7 @@ class MusicCog(
             description="Geçiş süresi, saniye (0 = kapalı). Boş bırakırsan mevcut değeri gösterir",
         ),
     ):
+        await inter.response.defer()
         if seconds is not None:
             await self._do(inter, "crossfade", seconds=seconds)
         else:
@@ -312,6 +315,7 @@ class MusicCog(
             description=f"Ses seviyesi (0-{MAX_VOLUME}). Boş bırakırsan mevcut değeri gösterir",
         ),
     ):
+        await inter.response.defer()
         if vol is None:
             current = self._commands.player(inter.guild_id).volume
             await answer(inter, f"🔊 Mevcut ses seviyesi: %{current}")
@@ -329,6 +333,7 @@ class MusicCog(
             description="Aç ya da kapat (boş bırakırsan mevcut durumu tersine çevirir)",
         ),
     ):
+        await inter.response.defer()
         if await self._do(inter, "autoplay", on=None if state is None else state == "on"):
             text = "📻 Autoplay açık! Kuyruk bitince benzer şarkılarla devam edeceğim."
         else:
