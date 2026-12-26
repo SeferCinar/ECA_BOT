@@ -117,3 +117,15 @@ Sakat adreste bekleme, bu bilgisayarda, yedek yol sunucudaki gibi 11 sn sürecek
 
 26 Aralık 14.01'de (UTC) YouTube hem sunucuyu hem bu bilgisayarı engelledi (429, "bot olmadığını kanıtla").
 Büyük olasılıkla o gün buradan yapılan yoğun denemeler yüzünden; ikisi aynı internet bağlantısından çıkıyor olmalı.
+
+Engel sunucuda 18 dakikadan kısa sürdü. Çerezli sürüm (df3d33f) Discord'da denendi, komuttan sese kadar:
+
+| Durum | Süre |
+|---|---|
+| `/play`, aramayla | 7,7 sn (arama 3,9) |
+| `/skip`, sıradaki şarkı hazır | 0,5 sn |
+| `/skip`, hazır değil | 2,5 sn |
+| `/skip`, autoplay yeni şarkı arıyor, ilk adres sakat | 6,6 sn |
+
+Autoplay'in kendi seçtiği üç şarkı art arda çaldı. Beklerken iki ya da daha çok sakat adres hiç gelmedi,
+çerezin işe yaradığı da henüz görülmedi.
