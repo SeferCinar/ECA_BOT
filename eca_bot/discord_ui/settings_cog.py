@@ -16,7 +16,6 @@ from eca_bot.core.settings import (
     MAX_LEAVE_MESSAGE,
     SETTINGS,
     Settings,
-    check,
 )
 from eca_bot.core.texts import fold
 from eca_bot.discord_ui.channels import require_writable
@@ -65,13 +64,10 @@ class SettingsCog(
         embeds: bool = False,
     ) -> None:
         """Save `values`, or none of them if one is refused. `channel` is the one among them."""
-        with self._checking(inter):
-            if channel is not None:
+        if channel is not None:
+            with self._checking(inter):
                 require_writable(channel, embeds=embeds)
-            for key, value in values.items():
-                check(key, value)
-        for key, value in values.items():
-            await self._commands.set_setting(inter.guild_id, key, value, actor_of(inter))
+        await self._commands.set_settings(inter.guild_id, values, actor_of(inter))
 
     @ext.slash_command(description="Botun bu sunucudaki ayarları")
     @ext.default_member_permissions(manage_guild=True)
@@ -89,8 +85,9 @@ class SettingsCog(
         inter: disnake.ApplicationCommandInteraction,
         state: str = ext.Param(choices={"aç": "on", "kapat": "off"}, description="Aç ya da kapat"),
     ):
-        await self._change(inter, {"normalize": state == "on"})
-        if state == "on":
+        on = state == "on"
+        await self._commands.set_setting(inter.guild_id, "normalize", on, actor_of(inter))
+        if on:
             text = "🎚️ Ses eşitleme açık: sıradaki şarkıdan itibaren hepsi aynı yükseklikte çalar."
         else:
             text = "🎚️ Ses eşitleme kapalı: sıradaki şarkıdan itibaren hepsi kendi sesiyle çalar."

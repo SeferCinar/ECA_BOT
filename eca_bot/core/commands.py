@@ -6,7 +6,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from eca_bot.core.errors import UserError
@@ -59,7 +59,8 @@ class _Call:
     guild_id: int | None
     actor: Actor | None
     op: str | None = None  # the item it is about, if it is about one
-    setting: tuple[str, Any] | None = None  # the one it changes, once the value is accepted
+    # Those it changes, by key, once the values are accepted.
+    settings: dict[str, Any] = field(default_factory=dict)
 
 
 class Commands:
@@ -238,7 +239,7 @@ class Commands:
     async def _carry_out(self, call: _Call, args: dict[str, Any]) -> Any:
         with self._recorded(call):
             result = await ACTIONS[call.action](self.player(call.guild_id), call, **args)
-            if call.setting is not None:
+            if call.settings:
                 await self._save(call)
             return result
 
@@ -257,7 +258,7 @@ class Commands:
 
     async def _save(self, call: _Call) -> None:
         try:
-            await self._settings.set(call.guild_id, *call.setting, call.actor)
+            await self._settings.set_all(call.guild_id, call.settings, call.actor)
         except UserError as error:
             # The player keeps it: taking a filter back would interrupt the song once more.
             raise UserError(_NOT_SAVED) from error
@@ -265,7 +266,7 @@ class Commands:
     async def set_setting(self, guild_id: int, key: str, value: Any, actor: Actor) -> None:
         """Change any of core.settings.SETTINGS."""
         if key not in _PLAYBACK:
-            await self._to_the_end(self._set(_Call("set_setting", guild_id, actor), key, value))
+            await self.set_settings(guild_id, {key: value}, actor)
             return
         if key == "filter" and value == "off":  # that is what users call it
             value = None
@@ -273,11 +274,18 @@ class Commands:
             check(key, value)  # None would switch autoplay over
         await self.do(guild_id, key, actor, **{_PLAYBACK[key]: value})
 
-    async def _set(self, call: _Call, key: str, value: Any) -> None:
+    async def set_settings(self, guild_id: int, values: dict[str, Any], actor: Actor) -> None:
+        """Change several settings, or none if one is refused. Not for those of the player."""
+        if not values.keys().isdisjoint(_PLAYBACK):
+            raise ValueError("a setting of the player needs set_setting()")
+        await self._to_the_end(self._set(_Call("set_setting", guild_id, actor), values))
+
+    async def _set(self, call: _Call, values: dict[str, Any]) -> None:
         with self._recorded(call):
-            check(key, value)
-            call.setting = (key, value)
-            await self._settings.set(call.guild_id, key, value, call.actor)
+            for key, value in values.items():
+                check(key, value)
+            call.settings = values
+            await self._settings.set_all(call.guild_id, values, call.actor)
 
     @contextmanager
     def recorded(
@@ -321,9 +329,8 @@ class Commands:
         requester = call.actor.requester if call.actor else None
         who = f" ({requester.name})" if requester else ""
         what = call.action
-        if call.setting is not None:
-            key, value = call.setting
-            what = f"{key} = {shown(value)}"
+        if call.settings:
+            what = ", ".join(f"{key} = {shown(value)}" for key, value in call.settings.items())
         message = f"🎮 Komut: {what}{who}"
         if error:
             message += f": {error}"
@@ -412,38 +419,38 @@ async def _filter(player: Player, call: _Call, name: str | None) -> None:
     check("filter", name)
     await player.set_filter(name)
     if player.filter == name:  # else somebody chose another one while it was loading
-        call.setting = ("filter", name)
+        call.settings["filter"] = name
 
 
 async def _volume(player: Player, call: _Call, level: int) -> None:
     check("volume", level)
     player.set_volume(level)
-    call.setting = ("volume", level)
+    call.settings["volume"] = level
 
 
 async def _loop(player: Player, call: _Call, mode: str) -> None:
     check("loop", mode)
     player.set_loop(mode)
-    call.setting = ("loop", mode)
+    call.settings["loop"] = mode
 
 
 async def _crossfade(player: Player, call: _Call, seconds: int) -> None:
     check("crossfade", seconds)
     player.set_crossfade(seconds)
-    call.setting = ("crossfade", seconds)
+    call.settings["crossfade"] = seconds
 
 
 async def _normalize(player: Player, call: _Call, on: bool) -> None:
     check("normalize", on)
     player.set_normalize(on)
-    call.setting = ("normalize", on)
+    call.settings["normalize"] = on
 
 
 async def _autoplay(player: Player, call: _Call, on: bool | None = None) -> bool:
     on = not player.autoplay if on is None else on
     check("autoplay", on)
     player.set_autoplay(on)
-    call.setting = ("autoplay", on)
+    call.settings["autoplay"] = on
     return on
 
 

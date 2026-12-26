@@ -166,13 +166,13 @@ class MemoryStore:
             raise self.error
         return {guild_id: dict(values) for guild_id, values in self.saved.items()}
 
-    async def save(self, guild_id, key, value):
+    async def save(self, guild_id, values):
         if self.hold:
             await self.hold
         if self.error:
             raise self.error
-        self.saved.setdefault(guild_id, {})[key] = value
-        self.writes.append((guild_id, key, value))
+        self.saved.setdefault(guild_id, {}).update(values)
+        self.writes += [(guild_id, key, value) for key, value in values.items()]
 
 
 class Rig:

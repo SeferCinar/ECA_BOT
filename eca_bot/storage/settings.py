@@ -27,7 +27,8 @@ class SettingsStore:
             settings.setdefault(guild_id, {})[key] = value
         return settings
 
-    async def save(self, guild_id: int, key: str, value: Any) -> None:
+    async def save(self, guild_id: int, values: dict[str, Any]) -> None:
+        """All of `values`, by key, or none if that fails."""
         query = "INSERT OR REPLACE INTO settings (guild_id, key, value) VALUES (?, ?, ?)"
-        row = (guild_id, key, json.dumps(value))
-        await self._db.run(lambda con: con.execute(query, row))
+        rows = [(guild_id, key, json.dumps(value)) for key, value in values.items()]
+        await self._db.run(lambda con: con.executemany(query, rows))

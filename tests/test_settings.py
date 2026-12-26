@@ -412,6 +412,37 @@ async def test_failed_write_is_told(bot, store, caplog):
     assert bot.get("leave_after") == 9
 
 
+async def test_settings_of_one_command_are_saved_together(db):
+    """The database refuses the second of them."""
+    trigger = """CREATE TRIGGER full BEFORE INSERT ON settings WHEN NEW.key = 'alert_user'
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END"""
+    await db.run(lambda con: con.execute(trigger))
+    bot, values = Bot(SettingsStore(db)), {"alert_channel": 80, "alert_user": 7}
+    text = await refused(bot.commands.set_settings(GUILD, values, ALI))
+    assert "eskisi geçerli" in text and bot.changes == []
+    assert bot.get("alert_channel") is None and bot.get("alert_user") is None
+    assert await SettingsStore(db).load() == {}
+
+    await db.run(lambda con: con.execute("DROP TRIGGER full"))
+    await bot.commands.set_settings(GUILD, values, ALI)
+    assert bot.changes == list(values.items())
+    assert await SettingsStore(db).load() == {GUILD: values}
+    texts = [event.message for event in bot.of_kind("command")]
+    assert len(texts) == 2 and "alert_channel = 80, alert_user = 7 (Ali)" in texts[1]
+
+
+async def test_only_changed_settings_of_a_command_are_told(bot, store):
+    values = {"leave_after": 5, "leave_channel": 80}  # the first is the default
+    await bot.commands.set_settings(GUILD, values, ALI)
+    assert bot.changes == [("leave_channel", 80)] and store.writes == [(GUILD, "leave_channel", 80)]
+
+
+async def test_one_invalid_setting_refuses_all(bot, store):
+    values = {"leave_channel": 80, "leave_after": 121}
+    await refused(bot.commands.set_settings(GUILD, values, ALI))
+    assert store.writes == [] and bot.changes == [] and bot.get("leave_channel") is None
+
+
 async def test_player_keeps_a_value_that_could_not_be_saved(bot, store, caplog):
     store.error = OSError("disk full")
     text = await refused(bot.do("volume", level=30))

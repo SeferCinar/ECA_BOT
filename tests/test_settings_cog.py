@@ -182,6 +182,20 @@ async def test_refused_leave_changes_nothing(rig, args, needle):
     assert (event.data["action"], event.data["error"]) == ("set_setting", inter.text)
 
 
+@pytest.mark.parametrize("name", ["leave", "alerts"])
+async def test_command_with_several_settings_is_one_change(rig, name):
+    saves, save = [], rig.store.save
+
+    async def counted(*args):
+        saves.append(args)
+        await save(*args)
+
+    rig.store.save = counted
+    others = {"minutes": 9} if name == "leave" else {"user": rig.veli}
+    await rig.configure(name, channel=rig.chosen, **others)
+    assert len(saves) == 1 and len(saved(rig)) == 2 and len(rig.of_kind("command")) == 1
+
+
 async def test_card_channel(rig):
     inter = await rig.configure("card", channel=rig.chosen)
     assert is_private(inter) and "<#90>" in inter.text
@@ -264,12 +278,11 @@ async def test_failed_save_is_told(rig):
     assert is_refused(inter) and "kaydedilemedi" in inter.text
 
 
-async def test_every_changed_setting_is_one_line_in_the_log(rig):
+async def test_changed_settings_are_one_line_in_the_log(rig):
     await rig.configure("leave", minutes=3, channel=rig.chosen)
     events = [event for event in rig.events if event.level != "debug"]
     assert [event.message for event in events] == [
-        "🎮 Komut: leave_after = 3 (Ali)",
-        "🎮 Komut: leave_channel = 90 (Ali)",
+        "🎮 Komut: leave_after = 3, leave_channel = 90 (Ali)",
     ]
 
 

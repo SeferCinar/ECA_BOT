@@ -133,24 +133,39 @@ class Settings:
         return self._values.get(guild_id, {}).get(key, SETTINGS[key].default)
 
     async def set(self, guild_id: int, key: str, value: Any, actor: Actor | None = None) -> None:
-        """Raises a UserError if the value does not fit or cannot be saved; the old one stays.
+        await self.set_all(guild_id, {key: value}, actor)
 
-        For Commands, which also gives it to the player. `actor` is for the event.
+    async def set_all(
+        self, guild_id: int, values: dict[str, Any], actor: Actor | None = None
+    ) -> None:
+        """Raises a UserError if a value does not fit or they cannot be saved; all old ones stay.
+
+        For Commands, which also gives them to the player. `actor` is for the events.
         """
-        check(key, value)
-        # Shielded: a cancelled caller must not leave the new value only in the database.
-        await asyncio.shield(self._change(guild_id, key, value, actor))
+        for key, value in values.items():
+            check(key, value)
+        # Shielded: a cancelled caller must not leave the new values only in the database.
+        await asyncio.shield(self._change(guild_id, values, actor))
 
-    async def _change(self, guild_id: int, key: str, value: Any, actor: Actor | None) -> None:
+    async def _change(self, guild_id: int, values: dict[str, Any], actor: Actor | None) -> None:
         async with self._changing:  # in the order of the calls, so the last one stays
-            if value == self.get(guild_id, key) and not self._unread:
+            changed = {
+                key: value
+                for key, value in values.items()
+                if self._unread or value != self.get(guild_id, key)
+            }
+            if not changed:
                 return
             try:
-                await self._store.save(guild_id, key, value)
+                await self._store.save(guild_id, changed)
             except Exception as error:
-                logger.exception("could not save the setting %s", key)
+                logger.exception("could not save the settings %s", ", ".join(changed))
                 raise UserError("❌ Ayar kaydedilemedi, eskisi geçerli. Tekrar dene.") from error
-            self._values.setdefault(guild_id, {})[key] = value
+            self._values.setdefault(guild_id, {}).update(changed)
+        for key, value in changed.items():
+            self._tell_changed(guild_id, key, value, actor)
+
+    def _tell_changed(self, guild_id: int, key: str, value: Any, actor: Actor | None) -> None:
         who = actor.requester if actor else None
         self._bus.emit(
             "setting_changed",
