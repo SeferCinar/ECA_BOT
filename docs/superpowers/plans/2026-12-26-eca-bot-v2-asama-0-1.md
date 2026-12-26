@@ -17,7 +17,7 @@
 - `eca_bot/player/` ve `eca_bot/core/` altında `import disnake` yasak (Görev 3'teki test bunu denetler).
 - Kullanıcıya görünen metinler Türkçe ve v1 tonunda (emoji ile başlar). Kod ve olay adları İngilizce.
 - Token, cookie ve imzalı ses adresleri loga yazılmaz.
-- Zorunlu ortam değişkeni yalnızca `DISCORD_TOKEN`. Varsayılanlar: `DATA_DIR=data`, `POT_PROVIDER_BASE_URL=http://pot-provider:4416`.
+- Zorunlu ortam değişkeni yalnızca `DISCORD_TOKEN`. Varsayılanlar: `DATA_DIR=data`, `POT_PROVIDER_BASE_URL` boş (boşsa PO token servisi kullanılmaz).
 - Hiçbir port dışarı açılmaz; süreç 8080'i dinler.
 - Süreler: ilk ses 15 sn, işçi yanıtı 45 sn, işçi boşta 600 sn, ses yeniden bağlanma 60 sn, erken bitiş eşiği 10 sn, art arda hata sınırı 3, takılı ses 15 sn.
 - Kaynak hedefleri: boşta 120 MB altı, çalarken bir çekirdeğin %10'undan az, imaj 500 MB altı.
@@ -157,7 +157,7 @@ def test_emit_reaches_all_subscribers_even_if_one_fails():
 
 def test_config_requires_only_token():
     c = Config.from_env({"DISCORD_TOKEN": "t"})
-    assert (str(c.data_dir), c.pot_url, c.port) == ("data", "http://pot-provider:4416", 8080)
+    assert (str(c.data_dir), c.pot_url, c.port) == ("data", None, 8080)
     with pytest.raises(SystemExit):
         Config.from_env({})
 
@@ -580,7 +580,7 @@ def parse_seek(text: str, current: float) -> float    # v1 kuralları: 1:30, 90,
 - [ ] **Step 1: `/health` için iki durumu deneyen testi yaz, FAIL gör, uygula, PASS gör.**
 - [ ] **Step 2: `main.py`.** Sıra: yapılandırma → veritabanı → olaylar → YouTube → komutlar → bot. `InteractionBot`, intents yalnızca `guilds` ve `voice_states`. Oynatıcı başına 0,5 sn'lik `tick` döngüsü yalnızca `IDLE` değilken çalışır. SIGTERM'de: çalma durur, ses kapanır, kayıtlar yazılır, 8 sn içinde çıkar. stdout'a tek satırlık loglar.
 - [ ] **Step 3: `Dockerfile`.** Çok aşamalı: `uv sync --frozen --no-dev`; son aşama `python:3.14-slim` + `libopus0` + `ffmpeg` (`mwader/static-ffmpeg`'ten yalnızca `ffmpeg`) + `deno` (`denoland/deno:bin`). Root olmayan kullanıcı; `/app/data` volume. `HEALTHCHECK` 60 sn aralıklı.
-- [ ] **Step 4: `docker-compose.yaml`.** `image: ghcr.io/sefercinar/eca_bot:v2`; `dns: [1.1.1.1, 1.0.0.1]`; `expose: ["8080"]`, `ports` yok; `./data:/app/data`, `./cookies:/app/cookies:ro`; `stop_grace_period: 15s`. `pot-provider` yalnızca Görev 1 gerekli gösterdiyse.
+- [ ] **Step 4: `docker-compose.yaml`.** `image: ghcr.io/sefercinar/eca_bot:v2`; `dns: [1.1.1.1, 1.0.0.1]`; `expose: ["8080"]`, `ports` yok; `eca-data:/app/data` (adlandırılmış volume; bot root olmadan çalışır, Coolify'ın açtığı klasör root'a ait olurdu), `./cookies:/app/cookies:ro`; `stop_grace_period: 15s`. `pot-provider` yalnızca Görev 1 gerekli gösterdiyse.
 - [ ] **Step 5: İmajı dene.**
   Run: `docker build -t eca-bot:v2 . && docker run --rm eca-bot:v2 python -m eca_bot.selfcheck && docker image inspect eca-bot:v2 --format '{{.Size}}'`
   Expected: `ffmpeg deno opus dave yt-dlp-ejs` satırları OK, boyut 500000000'dan küçük. Büyükse nedeni sonuç dosyasına yazılır.

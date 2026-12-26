@@ -222,7 +222,7 @@ SQLite'ta tutulur, değişince yeniden başlatmadan uygulanır. Panelde hepsi, `
 | Uyarılar | kanal, etiketlenecek kişi |
 | Bakım | log saklama süresi, proxy adresi (boş) |
 
-Ortam değişkeni olarak yalnızca `DISCORD_TOKEN` zorunludur. `DATA_DIR` ve `POT_PROVIDER_BASE_URL` varsayılanlıdır.
+Ortam değişkeni olarak yalnızca `DISCORD_TOKEN` zorunludur. `DATA_DIR` varsayılanlıdır. `POT_PROVIDER_BASE_URL` boştur; boşken PO token servisi kullanılmaz.
 
 ## 9. Panel
 
