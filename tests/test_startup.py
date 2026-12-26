@@ -23,6 +23,7 @@ from eca_bot import main as main_module
 from eca_bot.config import Config
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
+from eca_bot.discord_ui import presence
 from eca_bot.logs import LineFormatter, log_events
 from eca_bot.main import App, stop_on_signals
 from eca_bot.model import Actor, Requester
@@ -393,6 +394,68 @@ async def test_bot_goes_back_after_a_restart_of_the_program(
     ((channel_id, active, now_saved_at),) = again.rows(state)
     assert (channel_id, active) == (70, 1)
     assert now_saved_at == saved_at if cut_short else now_saved_at > saved_at
+
+
+@pytest.mark.parametrize("news", ["voice_state_update", "guild_available", "ready", "resumed"])
+async def test_empty_channel_and_status_follow_discord(program, monkeypatch, news):
+    """Each of these events can be the first that tells that the bot is alone."""
+    monkeypatch.setattr(presence, "UPDATE_DELAY", 0.01)
+    guild, statuses = FakeGuild(), []
+    ali = FakeMember(guild, 1, "Ali").enter(FakeVoiceChannel(guild))
+
+    class Bot(OfflineBot):
+        guilds = [guild]
+
+        def get_guild(self, id):
+            return guild if id == GUILD else None
+
+        async def change_presence(self, *, activity=None, status=None):
+            statuses.append(activity and activity.name)
+
+    program.bot = Bot()
+    program.start()
+    await program.ready()
+    held = asyncio.get_running_loop().create_future()
+    program.app.youtube.resolve = lambda *args: asyncio.shield(held)
+    player, output = program.app.commands.player(GUILD), FakeOutput()
+    await player.attach(output)
+    player.add([song("A")])
+    await until(lambda: statuses == ["A"])
+    program.bot.dispatch("disconnect")
+    await until(lambda: not program.app.ready)
+
+    guild.me.enter(guild.channels[70])
+    ali.enter(None)
+    program.app.idle._minute = 0.01
+    if news in ("ready", "resumed"):
+        program.bot.dispatch(news)
+        await until(lambda: len(statuses) > 1)  # a new session has forgotten it
+    else:
+        program.app.idle.on_connected()
+        guild.me.enter(None)
+        await asyncio.sleep(0.02)
+        assert guild.moves == []
+        guild.me.enter(guild.channels[70])
+        program.bot.dispatch(news, *((ali, None, None) if news.startswith("voice") else (guild,)))
+    await until(lambda: output.closed and guild.me.voice is None)
+    assert await program.end() == 0
+    assert len(program.rows("SELECT message FROM events WHERE kind = 'left_idle'")) == 1
+
+
+async def test_shutdown_ends_the_wait_in_an_empty_channel(program):
+    guild = FakeGuild()
+    guild.me.enter(FakeVoiceChannel(guild))
+    program.bot = OfflineBot()
+    program.bot.get_guild = {GUILD: guild}.get
+    program.start()
+    await program.ready()
+    program.bot.dispatch("voice_state_update", guild.me, None, None)
+    await until(lambda: program.app.idle._watches)
+    program.app.commands.player(GUILD).set_volume(20)
+    ((watch, _),) = program.app.idle._watches.values()
+    status = program.app.presence._task
+    assert await program.end() == 0
+    assert watch.cancelled() and status.cancelled()
 
 
 async def test_unreadable_queue_does_not_stop_the_start(program, monkeypatch, caplog):

@@ -20,6 +20,7 @@ from eca_bot.discord_ui.channels import (
     channel_name,
     has_joined,
     has_listeners,
+    look_up_strangers,
     return_to,
     shown_channel,
 )
@@ -175,8 +176,11 @@ class Returner:
                 self._skip(player, reason)
                 return None
             if known:
+                channel = guild.get_channel(note.channel_id)
+                if await look_up_strangers(channel):
+                    continue  # it took time, and there may be only bots
                 try:
-                    if not await return_to(guild.get_channel(note.channel_id), self._commands):
+                    if not await return_to(channel, self._commands):
                         continue  # somebody was faster
                     self._tell_returned(player)
                     return note.channel_id
@@ -228,6 +232,6 @@ def _reason_to_stay(
     channel = guild.get_channel(note.channel_id) if guild is not None else None
     if channel is None:
         return _CHANNEL_GONE
-    if not has_listeners(channel):
+    if has_listeners(channel) is False:
         return _NOBODY_THERE.format(channel_name(channel))
     return None

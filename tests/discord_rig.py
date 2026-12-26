@@ -46,6 +46,7 @@ class DiscordRig(Rig):
         self.other_voice = FakeVoiceChannel(self.guild, "Oyun", 71)
         self.text = FakeTextChannel(80, self.guild)
         channels._unusable.clear()  # the ids are the same in every test
+        channels._are_bots.clear()
         self.ali = FakeMember(self.guild, 1, "Ali").enter(self.voice)
         self.veli = FakeMember(self.guild, 7, "Veli")
         self.recorder = FakeRecorder()

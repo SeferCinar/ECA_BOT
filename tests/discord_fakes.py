@@ -44,6 +44,7 @@ class FakeMember:
 
     def enter(self, channel, suppress=False):
         self.voice = SimpleNamespace(channel=channel, suppress=suppress) if channel else None
+        self.guild.on_voice(self.guild)
         return self
 
     async def edit(self, *, suppress):
@@ -54,7 +55,11 @@ class FakeGuild:
     def __init__(self):
         self.id = GUILD
         self.unavailable = False  # True: a stub, as disnake has it early in a new session
+        self.on_voice = lambda guild: None  # called when somebody enters or leaves a channel
         self.members = {}
+        self.strangers = set()  # ids that disnake does not know yet, though they are in voice
+        self.lookups = []  # ids that were asked for
+        self.lookup = None  # an exception, or a future to hold the answer
         self.channels = {}  # by id
         self.voice_client = None
         self.moves = []  # channels the bot asked Discord for; None is leaving
@@ -62,7 +67,16 @@ class FakeGuild:
         self.me = FakeMember(self, 99, "ECA", bot=True)
 
     def get_member(self, id):
-        return self.members.get(id)
+        return None if id in self.strangers else self.members.get(id)
+
+    async def fetch_member(self, id):
+        self.lookups.append(id)
+        await asyncio.sleep(0)
+        if isinstance(self.lookup, Exception):
+            raise self.lookup
+        if self.lookup is not None:
+            await self.lookup
+        return self.members[id]
 
     def get_channel(self, id):
         return self.channels.get(id)

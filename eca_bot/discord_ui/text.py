@@ -48,12 +48,17 @@ def public_address(address: str) -> tuple[str, bool]:
     return f"{scheme}://{rest}", True
 
 
-def plain_title(track: Track, limit: int) -> str:
-    """The title for places where an address does not become a link."""
+def raw_title(track: Track) -> str:
+    """The title for places without markdown. An address is shown without its secrets."""
     title = track.title.strip()
     if _ADDRESS.fullmatch(title):
         title, _ = public_address(title)
-    return safe(title, limit) or _NO_TITLE
+    return title or _NO_TITLE
+
+
+def plain_title(track: Track, limit: int) -> str:
+    """The title for places where an address does not become a link."""
+    return safe(raw_title(track), limit)
 
 
 def title_of(track: Track, limit: int = 200, address_limit: int = 400) -> str:

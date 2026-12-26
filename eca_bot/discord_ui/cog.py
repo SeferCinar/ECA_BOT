@@ -17,6 +17,7 @@ from eca_bot.discord_ui.channels import (
     ensure_voice,
     leave_voice,
     require_same_channel,
+    tell_leave_wanted,
 )
 from eca_bot.discord_ui.notices import Notices
 from eca_bot.discord_ui.pages import (
@@ -145,12 +146,7 @@ class MusicCog(
         with self._commands.recorded("leave", inter.guild_id, actor_of(inter)):
             require_same_channel(inter, also_without_bot=True)
             # Now, as what follows can fail or take long: the bot must not come back by itself.
-            self._commands.bus.emit(
-                "leave_wanted",
-                "👋 Botun ses kanalında olmaması istendi.",
-                level="debug",
-                guild_id=inter.guild_id,
-            )
+            tell_leave_wanted(inter.guild_id, self._commands)
             if bot_channel(inter.guild) is None:
                 raise UserError("❌ Zaten hiçbir ses kanalında değilim!")
             await leave_voice(inter, self._commands)

@@ -21,6 +21,8 @@ from eca_bot.core.keeper import Keeper
 from eca_bot.core.settings import Settings
 from eca_bot.discord_ui.channels import bot_channel
 from eca_bot.discord_ui.cog import MusicCog
+from eca_bot.discord_ui.idle import IdleWatcher
+from eca_bot.discord_ui.presence import Presence
 from eca_bot.discord_ui.replies import DISCORD_ERRORS
 from eca_bot.discord_ui.returning import Returner
 from eca_bot.discord_ui.settings_cog import SettingsCog
@@ -76,6 +78,8 @@ class App:
         self.bot: ext.InteractionBot | None = None
         self.cog: MusicCog | None = None
         self.returner: Returner | None = None
+        self.idle: IdleWatcher | None = None
+        self.presence: Presence | None = None
         self.web: web.AppRunner | None = None
         self.ready = False  # the gateway is
         self._ticking: asyncio.Task | None = None
@@ -143,11 +147,16 @@ class App:
         self.bot.add_listener(self._on_ready, "on_ready")
         self.bot.add_listener(self._on_resumed, "on_resumed")
         self.bot.add_listener(self._on_disconnect, "on_disconnect")
+        self.bot.add_listener(self._on_guild_available, "on_guild_available")
+        self.bot.add_listener(self._on_voice_state_update, "on_voice_state_update")
         self.cog = MusicCog(self.bot, self.commands, settings, self.recorder)
         self.bot.add_cog(self.cog)
         self.returner = Returner(
             self.bot, self.commands, self.cog.notices, saved, self.keeper.return_decided
         )
+        self.idle = IdleWatcher(self.bot, self.commands, settings, self.cog.notices)
+        self.presence = Presence(self.bot, self.commands)
+        self.presence.start()
         self.bot.add_cog(SettingsCog(self.commands, settings))
         self.web = await serve_health(lambda: self.ready, config.port)
         self._connecting = True
@@ -190,18 +199,32 @@ class App:
     async def _on_ready(self) -> None:
         self.ready = True
         logger.info("✅ Discord'a bağlanıldı: %s, %d sunucu", self.bot.user, len(self.bot.guilds))
+        self.idle.on_connected()
+        self.presence.on_ready()
         await self.returner.on_ready()
 
     async def _on_resumed(self) -> None:
         self.ready = True
         logger.info("✅ Discord bağlantısı geri geldi.")
         self.returner.on_resumed()
+        self.idle.on_connected()
+        self.presence.on_resumed()
 
     async def _on_disconnect(self) -> None:
         if self.ready:
             logger.info("🔌 Discord bağlantısı koptu, yeniden bağlanılıyor.")
         self.ready = False
         self.returner.on_disconnect()
+        self.idle.on_disconnect()
+        self.presence.on_disconnect()
+
+    async def _on_guild_available(self, guild: disnake.Guild) -> None:
+        self.idle.update(guild)
+
+    async def _on_voice_state_update(
+        self, member: disnake.Member, before: disnake.VoiceState, after: disnake.VoiceState
+    ) -> None:
+        self.idle.update(member.guild)
 
     # --- Shutdown ---
 
@@ -209,8 +232,9 @@ class App:
         self.ready = False
         if self.commands is not None:
             self.commands.stop()
-        if self.returner is not None:
-            self.returner.stop()
+        for part in (self.returner, self.idle, self.presence):
+            if part is not None:
+                part.stop()
         if self._ticking is not None:
             self._ticking.cancel()
         for name, part, close in (

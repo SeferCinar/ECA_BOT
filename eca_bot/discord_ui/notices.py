@@ -17,6 +17,8 @@ from eca_bot.discord_ui.replies import DISCORD_ERRORS, NO_MENTIONS
 logger = logging.getLogger(__name__)
 
 KINDS = ("playback_halted", "voice_lost", "autoplay_failed")  # events that are posted
+# Settings that name the only channel for their notices: without it nobody wants them.
+ONLY_CHOSEN = ("leave_channel",)
 RETRY_SECONDS = 5.0
 RETRY_LIMIT = 300.0  # an older notice helps nobody
 _NETWORK_ERRORS = (OSError, aiohttp.ClientError)
@@ -74,13 +76,15 @@ class Notices:
     def has_place(self, guild_id: int, setting: str) -> bool:
         """Is there any channel for a notice with this `setting`? After a restart none is known
         until somebody uses a command."""
-        chosen = self._settings.get(guild_id, setting)
-        return chosen is not None or guild_id in self._channels
+        if self._settings.get(guild_id, setting) is not None:
+            return True
+        return setting not in ONLY_CHOSEN and guild_id in self._channels
 
     def post(
         self, guild_id: int, text: str, *, setting: str | None = None, mention: int | None = None
     ) -> None:
-        """Send `text` to the channel that `setting` names, or to that of the last command.
+        """Send `text` to the channel that `setting` names, or to that of the last command unless
+        the setting is one of ONLY_CHOSEN.
 
         `mention` is the id of the only user who is pinged. Nobody has to wait for this: what
         cannot be sent anywhere becomes the event "notice_not_sent".
@@ -159,10 +163,12 @@ class Notices:
 
     def _places(self, notice: _Notice) -> list[disnake.abc.Messageable]:
         """The channels to try, as they are now."""
-        places = [self._channels.get(notice.guild_id)]
+        places = []
         if notice.setting is not None:
             chosen = chosen_channel(self._bot, self._settings, notice.guild_id, notice.setting)
-            places.insert(0, chosen)
+            places.append(chosen)
+        if notice.setting not in ONLY_CHOSEN:
+            places.append(self._channels.get(notice.guild_id))
         return list({place.id: place for place in places if place is not None}.values())
 
     def _give_up(self, notice: _Notice) -> None:

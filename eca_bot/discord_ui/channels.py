@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from collections.abc import Callable
 from weakref import WeakKeyDictionary
 
 import disnake
@@ -23,6 +24,7 @@ HANDSHAKE_TIMEOUT = 60.0
 MOVE_TIMEOUT = 5.0
 LEAVE_TIMEOUT = 5.0
 SPEAK_TIMEOUT = 10.0
+LOOKUP_TIMEOUT = 10.0
 POLL_SECONDS = 0.1
 
 _JOIN_FIRST = "❌ Önce bir ses kanalına katılman gerekiyor!"
@@ -42,6 +44,10 @@ _unusable: dict[tuple[int, int, bool], str] = {}
 
 # One join, move or leave at a time in each guild.
 _locks: WeakKeyDictionary[Player, asyncio.Lock] = WeakKeyDictionary()
+
+# What was found out about users whom disnake did not know, by id, and the requests going on.
+_are_bots: dict[int, bool] = {}
+_asking: dict[int, asyncio.Task[None]] = {}
 
 
 def channel_name(channel: disnake.abc.GuildChannel) -> str:
@@ -109,11 +115,30 @@ async def leave_voice(inter: disnake.Interaction, commands: Commands) -> None:
     """Leave the voice channel, or raise a UserError. The queue is kept."""
     player = commands.player(inter.guild_id)
     async with _lock_of(player):
-        channel = bot_channel(inter.guild)
-        await player.detach()
-        if (left := inter.guild.voice_client) is not None and channel is not None:
-            await release(left, channel)
-        await _leave_for_sure(inter.guild)
+        await _leave(inter.guild, player)
+
+
+async def leave_if(guild: disnake.Guild, commands: Commands, is_wanted: Callable[[], bool]) -> bool:
+    """leave_voice() without a user, if `is_wanted` still says so when nobody else is moving the
+    bot. Returns whether the bot left."""
+    player = commands.player(guild.id)
+    async with _lock_of(player):
+        if not is_wanted():
+            return False
+        tell_leave_wanted(guild.id, commands)
+        await _leave(guild, player)
+        return True
+
+
+def tell_leave_wanted(guild_id: int, commands: Commands) -> None:
+    """Keep the bot from coming back by itself. To be called before it leaves, as that can fail
+    or take long."""
+    commands.bus.emit(
+        "leave_wanted",
+        "👋 Botun ses kanalında olmaması istendi.",
+        level="debug",
+        guild_id=guild_id,
+    )
 
 
 def _lock_of(player: Player) -> asyncio.Lock:
@@ -143,6 +168,14 @@ async def _has_live_output(player: Player, guild: disnake.Guild) -> bool:
         await asyncio.sleep(POLL_SECONDS)
     await player.detach()
     return False
+
+
+async def _leave(guild: disnake.Guild, player: Player) -> None:
+    channel = bot_channel(guild)
+    await player.detach()
+    if (left := guild.voice_client) is not None and channel is not None:
+        await release(left, channel)
+    await _leave_for_sure(guild)
 
 
 async def _leave_for_sure(guild: disnake.Guild) -> None:
@@ -252,7 +285,7 @@ async def _connect(channel, player: Player) -> None:
 async def _move(channel) -> None:
     guild = channel.guild
     here = guild.me.voice.channel
-    if has_listeners(here):
+    if has_listeners(here) is not False:  # somebody unknown may be a human
         raise UserError(f"❌ Şu anda **{channel_name(here)}** kanalında çalıyorum, oraya gel!")
     _require_access(channel)
     try:
@@ -265,10 +298,46 @@ async def _move(channel) -> None:
     await _become_speaker(channel)
 
 
-def has_listeners(channel) -> bool:
-    members = (channel.guild.get_member(user_id) for user_id in channel.voice_states)
-    # Somebody unknown may be a human.
-    return any(member is None or not member.bot for member in members)
+def has_listeners(channel) -> bool | None:
+    """Is anybody in the voice channel who is not a bot? None: only somebody unknown may be, see
+    look_up_strangers()."""
+    are_bots = [_is_bot(channel.guild, user_id) for user_id in channel.voice_states]
+    if False in are_bots:
+        return True
+    return None if None in are_bots else False
+
+
+async def look_up_strangers(channel) -> bool:
+    """Make sure that has_listeners() has an answer. Returns whether that took a request.
+
+    Without the members intent disnake knows nobody who was in the channel before the bot
+    started. They are asked for one after another, and each only once.
+    """
+    asked = False
+    while has_listeners(channel) is None:
+        asked, guild = True, channel.guild
+        user_id = next(id for id in channel.voice_states if _is_bot(guild, id) is None)
+        if user_id not in _asking:
+            _asking[user_id] = asyncio.create_task(_look_up(guild, user_id))
+        await asyncio.wait({_asking[user_id]})
+    return asked
+
+
+async def _look_up(guild: disnake.Guild, user_id: int) -> None:
+    try:
+        async with asyncio.timeout(LOOKUP_TIMEOUT):
+            _are_bots[user_id] = (await guild.fetch_member(user_id)).bot
+    except Exception as error:
+        logger.warning("could not look up somebody in a voice channel: %r", error)
+        _are_bots[user_id] = False  # better to play for nobody than to leave somebody
+    finally:
+        del _asking[user_id]
+
+
+def _is_bot(guild: disnake.Guild, user_id: int) -> bool | None:
+    """None: nobody knows yet."""
+    member = guild.get_member(user_id)
+    return member.bot if member is not None else _are_bots.get(user_id)
 
 
 def _is_stage(channel) -> bool:
