@@ -21,7 +21,7 @@ from pathlib import Path
 from eca_bot.core.events import EventBus
 from eca_bot.core.redact import redact
 from eca_bot.model import Job, Priority, Stream, Track
-from eca_bot.youtube.errors import YouTubeError, classify
+from eca_bot.youtube.errors import ACCESS_PROBLEMS, YouTubeError, classify
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +55,11 @@ class _Call:
         return (self.priority, self.id) < (other.priority, other.id)
 
     @property
+    def asks_youtube(self) -> bool:
+        """Songs can also be from other sites."""
+        return self.key is None or self.key.startswith("yt:")
+
+    @property
     def seconds(self) -> float:
         return 0.0 if self.started is None else round(max(0.0, time.time() - self.started), 2)
 
@@ -62,6 +67,7 @@ class _Call:
 @dataclass(eq=False, slots=True)
 class _Worker:
     process: asyncio.subprocess.Process
+    generation: int  # older than that of the client: it only finishes its jobs
     ended: bool = False  # closed its output, takes no more jobs
     error_lines: deque[str] = field(default_factory=lambda: deque(maxlen=20))
     killed: bool = False
@@ -141,6 +147,7 @@ class YouTube:
         self._queue: list[_Call] = []  # heap
         self._running: dict[int, _Call] = {}
         self._worker: _Worker | None = None
+        self._generation = 0
         self._starting = False
         self._closed = False
         self._idle_timer: asyncio.TimerHandle | None = None
@@ -182,6 +189,26 @@ class YouTube:
     async def related(self, video_id: str, limit: int = 25) -> list[Track]:
         args = {"video_id": video_id, "limit": limit}
         return await self._run("related", args, _tracks, Priority.BACKGROUND)
+
+    async def check(self) -> str | None:
+        """What is wrong with our access to YouTube: one of ACCESS_PROBLEMS, or None. Raises a
+        YouTubeError if that could not be found out."""
+
+        def convert(answer: dict) -> str | None:
+            problem = answer["problem"]
+            if problem is not None and problem not in ACCESS_PROBLEMS:
+                raise TypeError("no known problem")
+            return problem
+
+        return await self._run("check", {}, convert, Priority.BACKGROUND)
+
+    def renew(self) -> None:
+        """Have a new process, which reads the cookie file again, do all jobs from now on.
+
+        Those that are running finish in the old one, and the others wait for that.
+        """
+        self._generation += 1
+        self._pump()
 
     async def close(self) -> None:
         """End the process; callers still waiting get a YouTubeError."""
@@ -251,11 +278,14 @@ class YouTube:
         """Send waiting jobs as far as there is room, starting the worker if needed."""
         if self._closed:
             return
+        outdated = self._worker is not None and self._worker.generation != self._generation
+        if outdated and not self._running:
+            self._stop_worker()
         if self._worker is None:
             if self._queue and not self._starting:
                 self._starting = True
                 self._spawn(self._start_worker())
-        elif not self._worker.ended:
+        elif not self._worker.ended and not outdated:
             while self._queue and len(self._running) < self._slots:
                 self._send(heapq.heappop(self._queue))
         self._update_idle_timer()
@@ -298,7 +328,7 @@ class YouTube:
         for warning in warnings:
             logger.info("yt-dlp warning: %s", warning)
         bad_cookies = any(classify(warning) == "cookies" for warning in warnings)
-        if bad_cookies:
+        if bad_cookies and call.name != "check":  # whose answer has it
             self._report_auth_problem("cookies", call.op)
 
         if "error" in answer:
@@ -317,6 +347,7 @@ class YouTube:
                 op=call.op,
                 name=call.name,
                 seconds=call.seconds,
+                youtube=call.asks_youtube,
             )
             if not call.future.done():
                 call.future.set_result(answer["ok"])
@@ -332,6 +363,7 @@ class YouTube:
             op=call.op,
             name=call.name,
             seconds=call.seconds,
+            youtube=call.asks_youtube,
             kind=error.kind,
         )
         if not call.future.done():
@@ -359,6 +391,7 @@ class YouTube:
     # --- Process ---
 
     async def _start_worker(self) -> None:
+        generation = self._generation
         env = {name: value for name, value in os.environ.items() if name != "DISCORD_TOKEN"}
         try:
             process = await asyncio.create_subprocess_exec(
@@ -380,7 +413,7 @@ class YouTube:
                 self._fail(call, YouTubeError("other", reason))
             return
         self._starting = False
-        worker = _Worker(process)
+        worker = _Worker(process, generation)
         if self._closed:
             worker.kill()
         else:

@@ -28,7 +28,10 @@ def start_child(path):
 
 
 def answer(number, op, args):
-    text = args["track"]["title"] if op == "resolve" else args.get("query", "")
+    if op == "check":  # its behaviour comes from the environment, it has no text
+        text = os.environ.get("ECA_TEST_CHECK", "")
+    else:
+        text = args["track"]["title"] if op == "resolve" else args.get("query", "")
     command, _, value = text.partition(":")
     extra = {}
     match command:
@@ -93,6 +96,8 @@ def answer(number, op, args):
     tracks = [track(text)] * (500 if command == "big" else 1)
     if op == "resolve":
         ok = {"url": "https://a/v", "headers": {"A": "b"}, "track": track(text), "expires_at": 9.0}
+    elif op == "check":
+        ok = {"problem": os.environ.get("ECA_TEST_PROBLEM") or None}
     else:
         ok = {"title": "List", "tracks": tracks}
     send(json.dumps({"id": number, "ok": ok, **extra}))

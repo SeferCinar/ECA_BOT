@@ -637,6 +637,62 @@ def test_lookup_gives_every_address(monkeypatch):
     assert sorted(worker.addresses_of("example.com")) == ["10.0.0.1", "::1"]
 
 
+# --- Checking our access ---
+
+
+def checking(outcome, *warnings):
+    """check() with a YouTube that answers like this."""
+    service = worker.Service(worker.Settings(pot_url="http://pot"))
+    service.asked = []
+    service.probe = lambda *_: pytest.fail("probed")
+
+    def extract(url, log, **options):
+        service.asked.append((url, options))
+        for text in warnings:
+            log.warning(text)
+        if outcome is not None:
+            raise RuntimeError(outcome)
+        return info(audio("a"))
+
+    service.extract = extract
+    return service
+
+
+BAD_COOKIES = "[youtube] The provided YouTube account cookies are no longer valid. They have"
+BOT_CHECK = "[youtube] x: Sign in to confirm you’re not a bot."
+
+
+@pytest.mark.parametrize(
+    ("outcome", "warnings", "problem"),
+    [
+        (None, [], None),
+        (None, ["something else"], None),
+        (None, [BAD_COOKIES], "cookies"),  # YouTube opens the video all the same
+        (BOT_CHECK, [], "bot_check"),
+        (BOT_CHECK, ["something else", BAD_COOKIES], "cookies"),
+        ("HTTP Error 429: Too Many Requests", [], "blocked"),
+        ("<urlopen error x>", [BAD_COOKIES], "cookies"),
+    ],
+)
+def test_check_finds_the_problem(outcome, warnings, problem):
+    service = checking(outcome, *warnings)
+    assert service.check(worker.Log()) == {"problem": problem}
+    ((url, options),) = service.asked  # a single request
+    assert url == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    assert options["cookies"] is True
+    assert options["extractor_args"] == {"youtubepot-bgutilhttp": {"base_url": ["http://pot"]}}
+
+
+@pytest.mark.parametrize("outcome", ["<urlopen error x>", "Read timed out.", "Video unavailable"])
+def test_check_without_a_result_is_an_error(outcome):
+    with pytest.raises(RuntimeError, match=outcome):
+        checking(outcome).check(worker.Log())
+
+
+def test_check_is_part_of_the_protocol():
+    assert "check" in worker.OPERATIONS
+
+
 # --- Cookies, error text, protocol ---
 
 

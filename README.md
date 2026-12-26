@@ -21,8 +21,8 @@ her push'ta derler, dener ve `ghcr.io/sefercinar/eca_bot:v2` olarak yayınlar.
   503 döner.
 - Veritabanı `eca-data` adlı volume'dadır ve deploy'lar arasında kalır.
 - YouTube çerezi (isteğe bağlı): Coolify'da uygulamanın **Files** sayfasını aç, `data` klasörüne
-  gir ve dosyayı `cookies.txt` adıyla yükle, sonra botu yeniden başlat. Dosya deploy'lar arasında
-  kalır, bot onu değiştirmez.
+  gir ve dosyayı `cookies.txt` adıyla yükle. Bot dosyayı iki dakika içinde kendisi kullanır, çalışıp
+  çalışmadığını uyarı kanalına yazar. Dosya deploy'lar arasında kalır, bot onu değiştirmez.
 
 ## Ortam değişkenleri
 

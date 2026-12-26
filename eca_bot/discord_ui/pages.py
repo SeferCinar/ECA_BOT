@@ -129,13 +129,26 @@ _SETTING_LINES: dict[str, tuple[str, Callable[[Any], str]]] = {
 }
 
 
-def settings_embed(values: dict[str, Any]) -> disnake.Embed:
-    """`values` has all of SETTINGS."""
+_YOUTUBE_PROBLEMS = {
+    "cookies": "🍪 çerezler geçersiz",
+    "bot_check": "🤖 bot doğrulaması istiyor",
+    "blocked": "🚫 istekleri engelliyor",
+}
+
+
+def settings_embed(
+    values: dict[str, Any], problem: str | None, since: float | None
+) -> disnake.Embed:
+    """`values` has all of SETTINGS. `problem` is that with YouTube."""
     lines = []
     for key, setting in SETTINGS.items():
         label, show = _SETTING_LINES[key]
         default = " (varsayılan)" if values[key] == setting.default else ""
         lines.append(f"**{label}:** {show(values[key])}{default}")
+    youtube = "bilinen bir sorun yok"
+    if problem is not None:
+        youtube = f"{_YOUTUBE_PROBLEMS[problem]} (<t:{int(since)}:R>)"
+    lines.append(f"**YouTube:** {youtube}")
     return disnake.Embed(
         title="⚙️ Ayarlar", description="\n".join(lines), color=disnake.Color.blurple()
     )

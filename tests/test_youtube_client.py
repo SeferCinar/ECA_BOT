@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 import pytest
+from fakes import settle
 
 from eca_bot.core.events import EventBus
 from eca_bot.model import Priority, Track
@@ -227,6 +228,95 @@ async def test_close_while_starting(start):
     await youtube.close()
     with pytest.raises(YouTubeError):
         await waiting
+
+
+# --- A new process for a new cookie file ---
+
+
+async def test_renew_lets_running_jobs_finish(start, tmp_path):
+    youtube = start()
+    old = await pid(youtube)
+    process = youtube._worker.process
+    running = asyncio.create_task(youtube.resolve(song(f"wait-for:{tmp_path / 'go'}")))
+    await wait_until(lambda: youtube.jobs)
+    youtube.renew()
+    later = asyncio.create_task(youtube.resolve(song("later")))
+    await asyncio.sleep(0.1)
+    assert len(youtube.jobs) == 1 and not later.done()  # though there is a free slot
+    (tmp_path / "go").touch()
+    assert (await running).track.artist == old
+    new = (await later).track.artist
+    assert new != old and await pid(youtube) == new
+    await wait_until(lambda: process.returncode is not None)
+    assert "worker_restarted" not in kinds(youtube)
+
+
+async def test_renew_without_a_job_ends_the_worker(start):
+    youtube = start(idle=0.2)
+    youtube.renew()
+    await asyncio.sleep(0)
+    assert youtube._worker is None and not youtube._starting  # there was none, and there is none
+
+    old = await pid(youtube)
+    process = youtube._worker.process
+    youtube.renew()
+    assert youtube._worker is None and youtube._idle_timer is None
+    await wait_until(lambda: process.returncode is not None)
+    assert not youtube._starting  # the next one starts when it is needed
+
+    new = await pid(youtube)
+    assert new != old
+    await wait_until(lambda: youtube._worker is None)  # the idle timer still works
+    assert "worker_restarted" not in kinds(youtube)
+
+
+async def test_renew_while_the_worker_starts(start):
+    """It may have read the old file already."""
+    youtube = start()
+    task = asyncio.create_task(youtube.search("ok"))
+    await settle(2)  # now the process is being created
+    assert youtube._starting and youtube._worker is None
+    workers = []
+
+    async def listen(worker, listen=youtube._listen):
+        workers.append(worker)
+        await listen(worker)
+
+    youtube._listen = listen
+    youtube.renew()
+    assert (await task)[0].title == "ok"
+    assert len(workers) == 2 and youtube._worker is workers[1]
+    assert "worker_restarted" not in kinds(youtube)
+
+
+@pytest.mark.parametrize("trouble", ["hang", "crash"])
+async def test_renew_with_a_worker_in_trouble(start, trouble):
+    youtube = start(timeout=0.5 if trouble == "hang" else 10.0)
+    old = await pid(youtube)
+    lost = asyncio.create_task(youtube.search(trouble))
+    await wait_until(lambda: youtube.jobs)
+    youtube.renew()
+    later = asyncio.create_task(youtube.search("ok"))
+    with pytest.raises(YouTubeError):
+        await lost
+    youtube._timeout = 10
+    assert (await later)[0].artist != old
+    reasons = {event.data["reason"] for event in of_kind(youtube, "worker_restarted")}
+    assert reasons == {"timeout" if trouble == "hang" else "crash"}
+
+
+async def test_close_while_renewing(start, tmp_path):
+    youtube = start()
+    running = asyncio.create_task(youtube.search(f"wait-for:{tmp_path / 'go'}"))
+    await wait_until(lambda: youtube.jobs)
+    youtube.renew()
+    waiting = asyncio.create_task(youtube.search("ok"))
+    await asyncio.sleep(0)
+    await youtube.close()
+    for result in await asyncio.gather(running, waiting, return_exceptions=True):
+        assert isinstance(result, YouTubeError)
+    youtube.renew()
+    assert youtube._worker is None and not youtube._starting
 
 
 # --- Order and cancelling ---
@@ -623,6 +713,55 @@ async def test_bot_check_with_cookie_warning_is_cookies(start):
         await youtube.search(f"error+warning:Sign in to confirm you're not a bot|{COOKIE_WARNING}")
     assert caught.value.kind == "cookies"
     assert [e.data["reason"] for e in of_kind(youtube, "youtube_auth_problem")] == ["cookies"]
+
+
+@pytest.mark.parametrize("problem", ["", "cookies", "bot_check", "blocked"])
+async def test_check_gives_the_problem(start, monkeypatch, problem):
+    monkeypatch.setenv("ECA_TEST_PROBLEM", problem)
+    # The answer has it, so nobody has to be told to check because of it.
+    monkeypatch.setenv("ECA_TEST_CHECK", f"warning:{COOKIE_WARNING}")
+    youtube = start()
+    assert await youtube.check() == (problem or None)
+    assert kinds(youtube) == ["youtube_job_started", "youtube_job_finished"]
+
+
+async def test_check_without_a_result(start, monkeypatch):
+    youtube = start()
+    for name, value, kind in (
+        ("ECA_TEST_CHECK", "error:<urlopen error x>", "network"),
+        ("ECA_TEST_PROBLEM", "nonsense", "other"),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setenv(name, value)
+            with pytest.raises(YouTubeError) as caught:
+                await youtube.check()
+        youtube.renew()  # the environment is that of the start
+        assert caught.value.kind == kind
+
+
+async def test_check_comes_after_everything_else(start, tmp_path):
+    youtube = start(slots=1)
+    blocker = await hold(youtube, tmp_path / "go")
+    tasks = [asyncio.create_task(youtube.check())]
+    await asyncio.sleep(0)
+    tasks.append(await ask(youtube, "a", Priority.PREFETCH))
+    (tmp_path / "go").touch()
+    await asyncio.gather(blocker, *tasks)
+    started = of_kind(youtube, "youtube_job_started")
+    assert [event.data["name"] for event in started] == ["search", "resolve", "check"]
+
+
+async def test_events_tell_whether_a_job_was_about_youtube(start):
+    """A song of another site says nothing about our access to YouTube."""
+    youtube = start()
+    for key, title in (("yt:a", "a"), ("url:https://b/x?sig=SECRET", "error:x")):
+        try:
+            await youtube.resolve(Track(key, title))
+        except YouTubeError:
+            pass
+    ended = [event for event in youtube.seen if event.kind != "youtube_job_started"]
+    assert [event.data["youtube"] for event in ended] == [True, False]
+    assert not any("SECRET" in str(event) for event in youtube.seen)
 
 
 async def test_failure_nobody_waits_for_is_silent(start, caplog):

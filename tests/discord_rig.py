@@ -53,12 +53,14 @@ class DiscordRig(Rig):
         self.views = []
         self.inters = []
         self.bot = SimpleNamespace(
+            guilds=[self.guild],
             add_view=self.views.append,
             get_guild={GUILD: self.guild}.get,
             all_slash_commands={},
         )
         self.cog = MusicCog(self.bot, self.commands, self.settings, self.recorder)
-        self.settings_cog = SettingsCog(self.commands, self.settings)
+        self.health = SimpleNamespace(problem=None, since=None)
+        self.settings_cog = SettingsCog(self.commands, self.settings, self.health)
         for cog in (self.cog, self.settings_cog):
             self.bot.all_slash_commands |= {c.name: c for c in cog.get_slash_commands()}
 

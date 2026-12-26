@@ -11,6 +11,9 @@ class YouTubeError(Exception):
         return self.message
 
 
+# The kinds that are about our access to YouTube, and not about one video.
+ACCESS_PROBLEMS = ("cookies", "bot_check", "blocked")
+
 # All but the first two are also used for other sites.
 TEXTS = {
     "cookies": "🍪 YouTube çerezleri geçersiz olduğu için YouTube oturumu yenilenmeli.",

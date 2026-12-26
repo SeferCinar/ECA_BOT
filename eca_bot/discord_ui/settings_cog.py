@@ -22,6 +22,7 @@ from eca_bot.discord_ui.channels import require_writable
 from eca_bot.discord_ui.pages import settings_embed
 from eca_bot.discord_ui.replies import actor_of, answer, report_error
 from eca_bot.discord_ui.text import safe
+from eca_bot.youtube.health import Health
 
 SUGGESTIONS = 25  # Discord takes no more
 
@@ -40,9 +41,10 @@ class SettingsCog(
     often one that only the admins see.
     """
 
-    def __init__(self, commands: Commands, settings: Settings) -> None:
+    def __init__(self, commands: Commands, settings: Settings, health: Health) -> None:
         self._commands = commands
         self._settings = settings
+        self._health = health
 
     async def cog_slash_command_error(
         self, inter: disnake.ApplicationCommandInteraction, error: Exception
@@ -77,7 +79,8 @@ class SettingsCog(
     @settings.sub_command(description="Bütün ayarları göster")
     async def show(self, inter: disnake.ApplicationCommandInteraction):
         values = {key: self._settings.get(inter.guild_id, key) for key in SETTINGS}
-        await answer(inter, embed=settings_embed(values))
+        embed = settings_embed(values, self._health.problem, self._health.since)
+        await answer(inter, embed=embed)
 
     @settings.sub_command(description="Ses eşitleme: bütün şarkılar aynı yükseklikte çalsın")
     async def normalize(

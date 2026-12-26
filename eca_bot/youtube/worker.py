@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from eca_bot.core.redact import redact
 from eca_bot.youtube import links
-from eca_bot.youtube.errors import classify
+from eca_bot.youtube.errors import ACCESS_PROBLEMS, classify
 
 SOCKET_TIMEOUT = 15
 TEXT_LIMIT = 500
@@ -33,6 +33,7 @@ MIX_LIMIT = 50  # mixes never end
 ADDRESS_TRIES = 4  # how often YouTube is asked for an address that works
 OPENING_LIMIT = 8  # seconds to wait for an address that opens later
 COOKIE_HEADER = "# Netscape HTTP Cookie File"
+CHECKED_VIDEO = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"  # one that will stay
 
 # yt-dlp loads its plugins in the first YoutubeDL. Two at once would load them twice, and the
 # PO token plugin does not survive that.
@@ -385,9 +386,6 @@ class Service:
         """With `hurry` somebody waits for the song: more requests at once are fine."""
         if video_id := _video_id(track["key"]):
             url = f"https://www.youtube.com/watch?v={video_id}"
-            args = {}
-            if self._settings.pot_url:
-                args["youtubepot-bgutilhttp"] = {"base_url": [self._settings.pot_url]}
             # Addresses of this client mostly work, and another answer mostly helps if not.
             # Those of the default clients open only after some seconds, but for more videos.
             simple = {"youtube": {"player_client": ["visionos"]}}
@@ -396,7 +394,7 @@ class Service:
                 return self._formats(url, log, extractor_args=simple)
 
             def ask_others() -> dict:
-                return self._formats(url, log, extractor_args=args, cookies=True)
+                return self._ask_default_clients(url, log)
 
             attempts = [ask] * ADDRESS_TRIES + [ask_others]
             found = first_playable(attempts, self.probe, hurry=hurry)
@@ -462,6 +460,23 @@ class Service:
             title, tracks = self._flat(_playlist_url(ref), log, limit, cookies=True)
         return {"title": title, "tracks": tracks}
 
+    def check(self, log: Log) -> dict:
+        """What is wrong with our access to YouTube, if anything. An error if that stays open.
+
+        Asks for one video, and does not try its addresses.
+        """
+        problem = failure = None
+        try:
+            self._ask_default_clients(CHECKED_VIDEO, log)
+        except Exception as error:
+            problem, failure = classify(error_text(error)), error
+        # Even if the video opens: YouTube answers then as if we had no account.
+        if any(classify(warning) == "cookies" for warning in log.warnings):
+            problem = "cookies"
+        if failure is not None and problem not in ACCESS_PROBLEMS:
+            raise failure
+        return {"problem": problem}
+
     def probe(self, url: str, headers: dict) -> int:
         """HTTP status of the address; URLError if there is no answer.
 
@@ -517,6 +532,13 @@ class Service:
                 )
             return self._music
 
+    def _ask_default_clients(self, url: str, log: Log) -> dict:
+        """With all we have: cookies and PO token."""
+        args = {}
+        if self._settings.pot_url:
+            args["youtubepot-bgutilhttp"] = {"base_url": [self._settings.pot_url]}
+        return self._formats(url, log, extractor_args=args, cookies=True)
+
     def _formats(self, url: str, log: Log, **options) -> dict:
         # The choice is ours, so yt-dlp only has to pick something. Its own selection could
         # download a piece of a format first.
@@ -544,7 +566,7 @@ class Service:
 
 # --- Protocol ---
 
-OPERATIONS = ("resolve", "search", "collection", "related")
+OPERATIONS = ("resolve", "search", "collection", "related", "check")
 
 
 def _take_protocol() -> tuple[TextIO, TextIO]:

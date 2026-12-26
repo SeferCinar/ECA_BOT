@@ -17,11 +17,16 @@ from eca_bot.discord_ui.replies import DISCORD_ERRORS, NO_MENTIONS
 logger = logging.getLogger(__name__)
 
 KINDS = ("playback_halted", "voice_lost", "autoplay_failed")  # events that are posted
+# These are for every guild. The newest replaces the others, and one that nobody could get is kept:
+# an alert comes only once a day.
+YOUTUBE_KINDS = ("youtube_alert", "youtube_recovered", "cookies_changed")
 # Settings that name the only channel for their notices: without it nobody wants them.
 ONLY_CHOSEN = ("leave_channel",)
 RETRY_SECONDS = 5.0
 RETRY_LIMIT = 300.0  # an older notice helps nobody
 _NETWORK_ERRORS = (OSError, aiohttp.ClientError)
+
+_Topic = tuple[int, str | None, bool]  # guild, setting, "about YouTube"
 
 
 @dataclass(eq=False, slots=True)
@@ -34,9 +39,9 @@ class _Notice:
     kind: str | None = None  # of the event it tells about, if there is one
 
     @property
-    def topic(self) -> tuple[int, str | None]:
+    def topic(self) -> _Topic:
         """A newer notice takes the place of one with the same topic."""
-        return self.guild_id, self.setting
+        return self.guild_id, self.setting, self.kind in YOUTUBE_KINDS
 
 
 class Notices:
@@ -54,8 +59,10 @@ class Notices:
         self._running = False
         self._subscribed = False
         self._posts: set[asyncio.Task] = set()
-        self._unsent: dict[tuple[int, str | None], _Notice] = {}  # by topic
+        self._unsent: dict[_Topic, _Notice] = {}
         self._retrying: asyncio.Task | None = None
+        self._kept: dict[int, _Notice] = {}  # about YouTube, until there is a place, by guild
+        self._youtube_news = 0.0  # when the last were
         self._returned: dict[int, float] = {}  # when playback did last, by guild
 
     def start(self) -> None:
@@ -67,11 +74,13 @@ class Notices:
     def stop(self) -> None:
         self._running = False
         self._unsent.clear()
+        self._kept.clear()
         if self._retrying is not None:
             self._retrying.cancel()
 
     def use(self, guild_id: int, channel: disnake.abc.Messageable) -> None:
         self._channels[guild_id] = channel
+        self._post_kept(guild_id)
 
     def has_place(self, guild_id: int, setting: str) -> bool:
         """Is there any channel for a notice with this `setting`? After a restart none is known
@@ -105,6 +114,26 @@ class Notices:
             self._start_post(_Notice(event.guild_id, event.message, None, None, now, event.kind))
         elif event.kind == "playback_returned":
             self._returned[event.guild_id] = now
+        elif event.kind in YOUTUBE_KINDS:
+            self._youtube_news = now
+            for guild in self._bot.guilds:
+                self._tell_about_youtube(guild.id, event, now)
+        elif event.kind == "setting_changed" and event.data["key"] == "alert_channel":
+            self._post_kept(event.guild_id)
+
+    def _tell_about_youtube(self, guild_id: int, event: Event, now: float) -> None:
+        setting, mention = "alert_channel", None
+        if event.kind == "youtube_alert":
+            mention = self._settings.get(guild_id, "alert_user")
+        notice = _Notice(guild_id, event.message, setting, mention, now, event.kind)
+        waiting = [self._unsent.pop(notice.topic, None), self._kept.pop(guild_id, None)]
+        if event.kind == "youtube_recovered" and (any(waiting) or not event.data["told"]):
+            return  # nobody there knows of the problem
+        self._start_post(notice)
+
+    def _post_kept(self, guild_id: int) -> None:
+        if (notice := self._kept.pop(guild_id, None)) is not None:
+            self._start_post(notice)
 
     async def _post(self, notice: _Notice) -> None:
         try:
@@ -124,7 +153,7 @@ class Notices:
             await asyncio.sleep(RETRY_SECONDS)
             for topic, notice in list(self._unsent.items()):
                 if self._is_outdated(notice):
-                    logger.debug("dropped a notice: the music plays again")
+                    logger.debug("dropped a notice that is no longer true")
                 elif time.monotonic() - notice.created < RETRY_LIMIT:
                     try:
                         await self._send(notice)
@@ -136,7 +165,10 @@ class Notices:
                     del self._unsent[topic]
 
     def _is_outdated(self, notice: _Notice) -> bool:
-        """It says that the music has stopped, but the bot has come back by itself since."""
+        """It says that the music has stopped, but the bot has come back by itself since. Or there
+        is something newer about YouTube."""
+        if notice.kind in YOUTUBE_KINDS:
+            return notice.created < self._youtube_news
         returned = self._returned.get(notice.guild_id)
         return notice.kind == "voice_lost" and returned is not None and notice.created <= returned
 
@@ -172,6 +204,11 @@ class Notices:
         return list({place.id: place for place in places if place is not None}.values())
 
     def _give_up(self, notice: _Notice) -> None:
+        if notice.kind in YOUTUBE_KINDS:
+            if self._running and not self._is_outdated(notice):
+                logger.info("a notice about YouTube waits for the next command")
+                self._kept[notice.guild_id] = notice
+            return
         self._commands.bus.emit(
             "notice_not_sent",
             f"🔕 Bildirim gönderilemedi: {notice.text}",

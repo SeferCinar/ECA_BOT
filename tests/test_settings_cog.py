@@ -81,8 +81,8 @@ def test_sub_commands_and_their_options():
 async def test_show_lists_every_setting(rig):
     inter = await rig.configure("show")
     assert is_private(inter)
-    lines = inter.last["embed"].description.splitlines()
-    assert len(lines) == len(SETTINGS)
+    *lines, youtube = inter.last["embed"].description.splitlines()
+    assert len(lines) == len(SETTINGS) and youtube.startswith("**YouTube:**")
     assert all(line.startswith("**") and line.endswith("(varsayılan)") for line in lines)
     assert "**Ses seviyesi:** %50 (varsayılan)" in lines
     assert rig.events == []  # nothing was changed
@@ -120,7 +120,7 @@ async def test_show_tells_the_values(rig):
         "hiç",
         "<#90>",
     ]
-    assert list(shown.values())[-4:] == ["<#80>", "<#90>", "<@7>", "`America/New_York`"]
+    assert list(shown.values())[-5:-1] == ["<#80>", "<#90>", "<@7>", "`America/New_York`"]
 
 
 # --- Changes ---

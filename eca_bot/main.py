@@ -31,11 +31,13 @@ from eca_bot.player.player import Player
 from eca_bot.player.ticker import Ticker
 from eca_bot.storage.db import BrokenDatabase, CopyFailed, Database, NewerDatabase
 from eca_bot.storage.files import DATABASE, require_writable, set_aside
+from eca_bot.storage.meta import Meta
 from eca_bot.storage.queues import QueueStore
 from eca_bot.storage.recorder import Recorder
 from eca_bot.storage.settings import SettingsStore
 from eca_bot.web.health import serve_health
 from eca_bot.youtube.client import YouTube
+from eca_bot.youtube.health import Health
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +75,7 @@ class App:
         self.database: Database | None = None
         self.recorder: Recorder | None = None
         self.youtube: YouTube | None = None
+        self.health: Health | None = None
         self.commands: Commands | None = None
         self.keeper: Keeper | None = None
         self.bot: ext.InteractionBot | None = None
@@ -82,7 +85,9 @@ class App:
         self.presence: Presence | None = None
         self.web: web.AppRunner | None = None
         self.ready = False  # the gateway is
+        self._was_ready = asyncio.Event()  # at least once
         self._ticking: asyncio.Task | None = None
+        self._watching: asyncio.Task | None = None  # over YouTube
         self._connecting = False
 
     async def run(
@@ -127,6 +132,8 @@ class App:
 
         _check_cookies(config)
         self.youtube = YouTube(self.bus, cookies=config.cookies, pot_url=config.pot_url)
+        self.health = Health(self.youtube, self.bus, Meta(self.database), config.cookies)
+        self._watching = asyncio.create_task(self._watch_youtube())
         settings = Settings(SettingsStore(self.database), self.bus)
         await settings.load()
         self.commands = Commands(
@@ -157,10 +164,14 @@ class App:
         self.idle = IdleWatcher(self.bot, self.commands, settings, self.cog.notices)
         self.presence = Presence(self.bot, self.commands)
         self.presence.start()
-        self.bot.add_cog(SettingsCog(self.commands, settings))
+        self.bot.add_cog(SettingsCog(self.commands, settings, self.health))
         self.web = await serve_health(lambda: self.ready, config.port)
         self._connecting = True
         await self.bot.start(config.token)
+
+    async def _watch_youtube(self) -> None:
+        await self._was_ready.wait()  # before that nobody could be told anything
+        await self.health.run()
 
     async def _open_database(self) -> str | None:
         """Returns the new name of the old file if that was broken."""
@@ -198,6 +209,7 @@ class App:
 
     async def _on_ready(self) -> None:
         self.ready = True
+        self._was_ready.set()
         logger.info("✅ Discord'a bağlanıldı: %s, %d sunucu", self.bot.user, len(self.bot.guilds))
         self.idle.on_connected()
         self.presence.on_ready()
@@ -236,8 +248,9 @@ class App:
             if part is not None:
                 part.stop()
         stop_look_ups()
-        if self._ticking is not None:
-            self._ticking.cancel()
+        for task in (self._ticking, self._watching):
+            if task is not None:
+                task.cancel()
         for name, part, close in (
             ("cards", self.cog, lambda: self.cog.close()),
             # What the players do from now on is no longer kept.

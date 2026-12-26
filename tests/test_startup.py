@@ -33,7 +33,7 @@ from eca_bot.storage.db import BrokenDatabase, Database
 from eca_bot.storage.files import DATABASE, require_writable, set_aside
 from eca_bot.storage.queues import QueueStore
 from eca_bot.storage.schema import MIGRATIONS
-from eca_bot.youtube import client
+from eca_bot.youtube import client, health
 
 TOKEN = "s3cret-token"
 GUILD = 5
@@ -473,6 +473,40 @@ async def test_shutdown_ends_the_lookup_of_somebody_unknown(program, caplog):
     await until(lambda: guild.lookups)
     assert await program.end() == 0
     assert guild.lookup.cancelled() and "could not look up" not in caplog.text
+
+
+async def test_new_cookie_file_is_used_without_a_restart(program, tmp_path, monkeypatch):
+    monkeypatch.setattr(health, "LOOK_SECONDS", 0.01)
+    monkeypatch.setenv("ECA_TEST_PROBLEM", "cookies")
+    program.start()
+    await program.ready()
+    watch = program.app.health
+    await until(lambda: watch._seen is None)  # there is no file yet
+    program.config.cookies.write_text("nothing useful", "utf-8")
+    await until(lambda: watch.problem == "cookies")
+    assert await program.end() == 0
+    told = "SELECT level FROM events WHERE kind = 'cookies_changed'"
+    checks = "SELECT data FROM events WHERE kind = 'youtube_job_started'"
+    assert program.rows(told) == [("warning",)] and len(program.rows(checks)) == 1
+
+    again = Program(tmp_path)
+    again.start()
+    await again.ready()
+    await until(lambda: again.app.health.problem == "cookies")
+    await asyncio.sleep(0.1)
+    assert await again.end() == 0
+    assert len(again.rows(told)) == len(again.rows(checks)) == 1
+
+
+async def test_shutdown_during_a_check(program, monkeypatch, caplog):
+    monkeypatch.setattr(health, "FIRST_CHECK", 0)
+    monkeypatch.setenv("ECA_TEST_CHECK", "hang")
+    program.start()
+    await until(lambda: program.app.youtube is not None and program.app.youtube.jobs)
+    watching = program.app._watching
+    assert await program.end() == 0
+    assert watching.cancelled()
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR], caplog.text
 
 
 async def test_unreadable_queue_does_not_stop_the_start(program, monkeypatch, caplog):
