@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable
 from weakref import WeakKeyDictionary
 
+import aiohttp
 import disnake
 
 from eca_bot.player.mixer import Mixer
@@ -20,6 +21,10 @@ logger = logging.getLogger(__name__)
 AWAY_SECONDS = 5.0
 REVIVE_SECONDS = 1.0
 RELEASE_TIMEOUT = 5.0
+RETRY_SECONDS = 1.0
+
+# What asking the gateway for something raises while its connection is broken.
+_GATEWAY_ERRORS = (OSError, aiohttp.ClientError, disnake.ConnectionClosed)
 
 
 class GuildVoiceClient(disnake.VoiceClient):
@@ -28,24 +33,56 @@ class GuildVoiceClient(disnake.VoiceClient):
     disnake can still be busy with an old client then: closing it takes long, or it keeps
     trying to reconnect. Its last steps would throw the bot out of the channel, make disnake
     forget the new client, or join again after /leave.
+
+    When the network is gone, the voice connection and the gateway break together. disnake
+    would end its reconnect at the first request that the gateway cannot take; this client
+    goes on until the gateway is back or somebody lets go of it.
     """
 
     def __init__(self, client: disnake.Client, channel: disnake.abc.Connectable) -> None:
         super().__init__(client, channel)
         self._home = channel.guild
+        self._retrying = False  # it could not even ask to join yet
+        self._left = False  # it asked to leave, and Discord has not confirmed that
+        self._removed = False
 
     @property
     def _in_use(self) -> bool:
         return self._home.voice_client is self
 
     async def voice_connect(self) -> None:
-        if not self._in_use:
-            raise disnake.ClientException("this voice client is no longer in use")
-        await super().voice_connect()
+        self._removed = False
+        try:
+            while self._in_use and not self._removed:
+                try:
+                    return await super().voice_connect()
+                except _GATEWAY_ERRORS as error:
+                    if not self._retrying:
+                        logger.warning("cannot ask to join a voice channel, retrying: %r", error)
+                    self._retrying = True
+                await asyncio.sleep(RETRY_SECONDS)
+        finally:
+            self._retrying = False
+        reason = "was removed from its channel" if self._removed else "is no longer in use"
+        raise disnake.ClientException(f"this voice client {reason}")
 
     async def voice_disconnect(self) -> None:
-        if self._in_use:
+        self._left = False
+        if not self._in_use:
+            return
+        try:
             await super().voice_disconnect()
+            self._left = True
+        except _GATEWAY_ERRORS as error:
+            logger.warning("cannot ask to leave a voice channel: %r", error)
+
+    async def on_voice_state_update(self, data: dict) -> None:
+        if data["channel_id"] is None:
+            # Out of the channel without having asked for it: a kick. Do not join again.
+            if self._retrying and not self._left:
+                self._removed = True
+            self._left = False
+        await super().on_voice_state_update(data)
 
     def cleanup(self) -> None:
         if self._in_use:
@@ -198,6 +235,8 @@ async def _release(vc: disnake.VoiceProtocol, channel: disnake.abc.Connectable) 
     runner = getattr(vc, "_runner", None)
     if isinstance(runner, asyncio.Task):
         runner.cancel()
+        if runner.done() and not runner.cancelled() and (error := runner.exception()):
+            logger.warning("disnake had given up a voice connection: %r", error)
     if vc.channel is None:
         vc.channel = channel
     try:
@@ -214,9 +253,11 @@ async def _release(vc: disnake.VoiceProtocol, channel: disnake.abc.Connectable) 
     finally:
         if guild.voice_client is vc:
             vc.cleanup()
-        # An audio thread that waits for the connection would wait for ever.
-        if (waiting := getattr(vc, "_connected", None)) is not None:
-            waiting.set()
+        # An audio thread that waits for the connection would wait for ever, and so would the
+        # tasks of a handshake that was cancelled.
+        for name in ("_connected", "_voice_state_complete", "_voice_server_complete"):
+            if (waiting := getattr(vc, name, None)) is not None:
+                waiting.set()
 
 
 async def _attempt(work) -> None:

@@ -23,7 +23,7 @@ class Output(Protocol):
     """
 
     connected: bool  # sound can flow right now
-    alive: bool  # False: the bot was removed from the channel
+    alive: bool  # False: it will not come back, for example after a kick
 
     def start(self, mixer: Mixer) -> None: ...
     def stop(self) -> None: ...

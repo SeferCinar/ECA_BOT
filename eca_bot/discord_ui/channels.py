@@ -15,12 +15,15 @@ from eca_bot.player.player import Player
 logger = logging.getLogger(__name__)
 
 CONNECT_TIMEOUT = 20.0
+# Of each handshake, also when disnake connects again later; it gives up after the first that
+# takes longer. No shorter than the time the player waits for the connection.
+HANDSHAKE_TIMEOUT = 60.0
 MOVE_TIMEOUT = 5.0
 LEAVE_TIMEOUT = 5.0
 SPEAK_TIMEOUT = 10.0
 POLL_SECONDS = 0.1
 
-_JOIN_FIRST = "❌ Önce bir ses kanalına katılmanız gerekiyor!"
+_JOIN_FIRST = "❌ Önce bir ses kanalına katılman gerekiyor!"
 _NOT_CONNECTED = "❌ Hiçbir ses kanalında değilim! Önce `/join` ya da `/play` yaz."
 _CONNECT_FAILED = "🔌 Ses kanalına bağlanamadım, birazdan tekrar dene."
 _LEAVE_FAILED = "🔌 Ses kanalından ayrılamadım, birazdan tekrar dene."
@@ -132,7 +135,7 @@ async def _connect(channel, player: Player) -> None:
     connected = False
     try:
         async with asyncio.timeout(CONNECT_TIMEOUT):
-            vc = await channel.connect(timeout=CONNECT_TIMEOUT, cls=GuildVoiceClient)
+            vc = await channel.connect(timeout=HANDSHAKE_TIMEOUT, cls=GuildVoiceClient)
         if not vc.is_connected():  # disnake returns like this after its last attempt
             raise UserError(_CONNECT_FAILED)
         await _become_speaker(channel)

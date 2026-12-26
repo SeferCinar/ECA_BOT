@@ -400,7 +400,7 @@ class Player:
     def _check_connection(self) -> bool:
         """Can sound flow? Lets go of an output that is gone for good."""
         if not self._output.alive:
-            self._lose_output("the bot was removed from the channel")
+            self._lose_output("the voice connection has ended")
             return False
         if self._output.connected:
             if self._watch.outage_over():

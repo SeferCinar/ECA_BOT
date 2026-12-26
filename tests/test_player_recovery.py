@@ -515,7 +515,8 @@ async def test_kick_detaches_immediately(rig):
     rig.output.alive = False
     await rig.tick()
     assert rig.player.state is State.IDLE and rig.player.queue.items == [a, b]
-    assert len(rig.of_kind("voice_lost")) == 1
+    (lost,) = rig.of_kind("voice_lost")
+    assert "removed" not in lost.data["error"]  # it can also be disnake that gave up
 
 
 async def test_pause_during_an_outage_is_still_there_afterwards(rig):

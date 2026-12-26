@@ -1,5 +1,6 @@
 import asyncio
 
+import aiohttp
 import disnake
 import pytest
 from discord_fakes import ALL, FakeTextChannel, forbidden, not_found
@@ -9,7 +10,7 @@ from fakes import settle, song
 
 from eca_bot.core.commands import Commands
 from eca_bot.core.events import Event, EventBus
-from eca_bot.discord_ui import card_manager, channels, cog, pickers
+from eca_bot.discord_ui import card_manager, channels, cog, notices, pickers
 from eca_bot.discord_ui.cog import MusicCog
 from eca_bot.discord_ui.pages import queue_embed
 from eca_bot.discord_ui.pickers import QueueView
@@ -164,7 +165,7 @@ async def test_user_error_is_ephemeral(rig):
     rig.ali.enter(None)
     inter = await rig.run("play", query="x")
     assert inter.names == ["defer", "delete", "followup"]
-    assert is_private(inter) and "Önce bir ses kanalına" in inter.text
+    assert is_private(inter) and "Önce bir ses kanalına katılman gerek" in inter.text
     assert rig.voice.connects == 0 and rig.text.requests == []
 
     inter = await rig.run("queue")
@@ -642,6 +643,57 @@ async def test_notices_go_to_the_channel_of_the_last_command(playing, caplog):
     rig.bus.emit("voice_lost", "x", guild_id=GUILD)
     await settle()
     assert "could not post a notice" in caplog.text
+
+
+@pytest.fixture
+def short_retries(monkeypatch):
+    monkeypatch.setattr(notices, "RETRY_SECONDS", 0.01)
+    monkeypatch.setattr(notices, "RETRY_LIMIT", 5.0)
+
+
+def posted(channel):
+    return [text for message in channel.messages if (text := message.shown["content"])]
+
+
+async def test_notice_waits_for_the_network(rig, short_retries, caplog):
+    texts = {guild_id: FakeTextChannel(guild_id) for guild_id in (1, 2)}
+    for guild_id, channel in texts.items():
+        channel.errors["send"] = aiohttp.ClientConnectionError("no network")
+        rig.cog._notices.use(guild_id, channel)
+        rig.bus.emit("voice_lost", "eski", guild_id=guild_id)
+    await settle()
+    rig.bus.emit("voice_lost", "yeni", guild_id=2)
+    await asyncio.sleep(0.05)
+    assert len([t for t in asyncio.all_tasks() if t.get_coro().__name__ == "_retry"]) == 1
+    assert caplog.text.count("no network") == 3  # told once for each notice
+    for channel in texts.values():
+        channel.errors.clear()
+    await until(lambda: all(map(posted, texts.values())))
+    await asyncio.sleep(0.05)
+    assert [posted(channel) for channel in texts.values()] == [["eski"], ["yeni"]]
+    count = len(texts[1].requests)
+    await asyncio.sleep(0.03)
+    assert len(texts[1].requests) == count
+
+
+@pytest.mark.parametrize("end", ["limit", "stop", "refused"])
+async def test_notice_is_given_up(rig, short_retries, monkeypatch, end):
+    if end == "limit":
+        monkeypatch.setattr(notices, "RETRY_LIMIT", 0.03)
+    rig.text.errors["send"] = OSError("no network")
+    rig.cog._notices.use(GUILD, rig.text)
+    rig.bus.emit("voice_lost", "x", guild_id=GUILD)
+    await asyncio.sleep(0.02)
+    if end == "stop":
+        rig.cog._notices.stop()
+    elif end == "refused":
+        rig.text.errors["send"] = forbidden()
+    await asyncio.sleep(0.05)
+    count = len(rig.text.requests)
+    assert count > 1
+    rig.text.errors.clear()
+    await asyncio.sleep(0.03)
+    assert len(rig.text.requests) == count and posted(rig.text) == []
 
 
 async def test_lost_voice_from_the_player_is_posted(playing):
