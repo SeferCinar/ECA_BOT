@@ -184,8 +184,9 @@ class Player:
 
     def _start_output(self) -> None:
         """Let the output play if it can. Raises UserError like _operate()."""
-        paused = self._state is State.PAUSED
-        self._operate(lambda: self._connection.start(paused=paused))
+        if self._connection.can_start:  # not in _operate(): an error here is a mistake of ours
+            paused = self._state is State.PAUSED
+            self._operate(lambda: self._connection.start(paused=paused))
 
     def _operate(self, action: Callable[[], None]) -> None:
         """Start, pause or resume the output. If that fails the connection is unusable: the
@@ -621,6 +622,7 @@ class Player:
             self._announce.changed()
 
     # --- Loading audio ---
+    # The public methods from here on are LoadEvents: nobody but Loads calls them from outside.
 
     def sound(self) -> tuple[str | None, bool]:
         return self.filter, self.normalize

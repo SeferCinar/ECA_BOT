@@ -850,6 +850,17 @@ async def test_attach_to_an_output_that_fails_keeps_the_song(rig, paused):
     assert rig.of_kind("play_ended")[0].data["listened"] == 3.0
 
 
+async def test_programming_error_is_not_taken_for_a_lost_connection(rig):
+    class Mistaken(FakeOutput):
+        connected = property(lambda self: self.no_such_name, lambda self, value: None)
+
+    await rig.play(song("A"))
+    new = Mistaken()
+    with pytest.raises(AttributeError):
+        await rig.player.attach(new)
+    assert rig.player.output is new and rig.of_kind("voice_lost") == []
+
+
 @pytest.mark.parametrize("action", ["pause", "resume"])
 async def test_pause_and_resume_on_a_broken_output(rig, action):
     a, b = song("A"), song("B")

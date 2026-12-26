@@ -38,10 +38,13 @@ class Connection:
         output, self.output = self.output, None
         return output
 
+    @property
+    def can_start(self) -> bool:
+        """There is something to hear and a connection, and start() was not called yet."""
+        return not self.started and self._mixer.current is not None and self.output.connected
+
     def start(self, *, paused: bool) -> None:
-        """Let the output read the mixer, once there is something to hear and a connection."""
-        if self.started or self._mixer.current is None or not self.output.connected:
-            return
+        """Let the output read the mixer. Only if can_start."""
         self.output.start(self._mixer)
         self.started = True
         if paused:
