@@ -12,7 +12,7 @@ from fakes import settle
 from eca_bot.core.events import EventBus
 from eca_bot.model import Priority, Track
 from eca_bot.youtube import client
-from eca_bot.youtube.client import YouTube
+from eca_bot.youtube.client import Access, YouTube
 from eca_bot.youtube.errors import YouTubeError
 
 FAKE = [sys.executable, "-I", "-S", str(Path(__file__).with_name("fake_worker.py"))]
@@ -680,6 +680,13 @@ async def test_error_is_classified(start):
     assert problem.data["reason"] == "bot_check"
 
 
+async def test_other_sites_are_no_problem_with_youtube(start):
+    youtube = start()
+    with pytest.raises(YouTubeError):
+        await youtube.resolve(Track("url:https://b/x", "error:Please sign in"))
+    assert "youtube_auth_problem" not in kinds(youtube)
+
+
 async def test_event_text_is_redacted_and_short(start):
     youtube = start()
     with pytest.raises(YouTubeError):
@@ -721,7 +728,7 @@ async def test_check_gives_the_problem(start, monkeypatch, problem):
     # The answer has it, so nobody has to be told to check because of it.
     monkeypatch.setenv("ECA_TEST_CHECK", f"warning:{COOKIE_WARNING}")
     youtube = start()
-    assert await youtube.check() == (problem or None)
+    assert await youtube.check() == Access(problem or None, login=True)
     assert kinds(youtube) == ["youtube_job_started", "youtube_job_finished"]
 
 

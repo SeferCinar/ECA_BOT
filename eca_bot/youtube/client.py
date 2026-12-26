@@ -17,6 +17,7 @@ from collections.abc import Callable, Coroutine
 from dataclasses import asdict, dataclass, field
 from itertools import count
 from pathlib import Path
+from typing import NamedTuple
 
 from eca_bot.core.events import EventBus
 from eca_bot.core.redact import redact
@@ -35,6 +36,13 @@ _AUTH_TEXTS = {
     "cookies": "YouTube çerezleri geçersiz, yenilenmeleri gerekiyor.",
     "bot_check": "YouTube bot doğrulaması istiyor, oturumun yenilenmesi gerekiyor.",
 }
+
+
+class Access(NamedTuple):
+    """What a check found out."""
+
+    problem: str | None  # one of ACCESS_PROBLEMS
+    login: bool  # the cookies are those of a YouTube account
 
 
 @dataclass(eq=False, slots=True)
@@ -190,15 +198,15 @@ class YouTube:
         args = {"video_id": video_id, "limit": limit}
         return await self._run("related", args, _tracks, Priority.BACKGROUND)
 
-    async def check(self) -> str | None:
-        """What is wrong with our access to YouTube: one of ACCESS_PROBLEMS, or None. Raises a
-        YouTubeError if that could not be found out."""
+    async def check(self) -> Access:
+        """Is anything wrong with our access to YouTube? Raises a YouTubeError if that could not be
+        found out."""
 
-        def convert(answer: dict) -> str | None:
-            problem = answer["problem"]
-            if problem is not None and problem not in ACCESS_PROBLEMS:
+        def convert(answer: dict) -> Access:
+            access = Access(answer["problem"], bool(answer["login"]))
+            if access.problem is not None and access.problem not in ACCESS_PROBLEMS:
                 raise TypeError("no known problem")
-            return problem
+            return access
 
         return await self._run("check", {}, convert, Priority.BACKGROUND)
 
@@ -336,7 +344,7 @@ class YouTube:
             kind = classify(message)
             if kind == "bot_check" and bad_cookies:
                 kind = "cookies"  # the reason behind it
-            if kind in _AUTH_TEXTS:
+            if kind in _AUTH_TEXTS and call.asks_youtube:
                 self._report_auth_problem(kind, call.op)
             self._fail(call, YouTubeError(kind, message))
         else:

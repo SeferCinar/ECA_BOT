@@ -37,6 +37,7 @@ class _Notice:
     mention: int | None
     created: float
     kind: str | None = None  # of the event it tells about, if there is one
+    was_kept: bool = False  # it failed before, which the log has
 
     @property
     def topic(self) -> _Topic:
@@ -127,7 +128,7 @@ class Notices:
             mention = self._settings.get(guild_id, "alert_user")
         notice = _Notice(guild_id, event.message, setting, mention, now, event.kind)
         waiting = [self._unsent.pop(notice.topic, None), self._kept.pop(guild_id, None)]
-        if event.kind == "youtube_recovered" and (any(waiting) or not event.data["told"]):
+        if event.kind == "youtube_recovered" and any(waiting):
             return  # nobody there knows of the problem
         self._start_post(notice)
 
@@ -139,7 +140,8 @@ class Notices:
         try:
             await self._send(notice)
         except (*_NETWORK_ERRORS, NotKnownYet) as error:
-            level = logging.DEBUG if isinstance(error, NotKnownYet) else logging.WARNING
+            quiet = isinstance(error, NotKnownYet) or notice.was_kept
+            level = logging.DEBUG if quiet else logging.WARNING
             logger.log(level, "could not post a notice yet: %r", error)
             waiting = self._unsent.get(notice.topic)
             if not self._running or (waiting and waiting.created > notice.created):
@@ -190,7 +192,8 @@ class Notices:
             except _NETWORK_ERRORS:
                 raise
             except DISCORD_ERRORS as error:
-                logger.warning("could not post a notice: %s", error)
+                level = logging.DEBUG if notice.was_kept else logging.WARNING
+                logger.log(level, "could not post a notice: %s", error)
         self._give_up(notice)
 
     def _places(self, notice: _Notice) -> list[disnake.abc.Messageable]:
@@ -206,7 +209,9 @@ class Notices:
     def _give_up(self, notice: _Notice) -> None:
         if notice.kind in YOUTUBE_KINDS:
             if self._running and not self._is_outdated(notice):
-                logger.info("a notice about YouTube waits for the next command")
+                if not notice.was_kept:
+                    logger.info("a notice about YouTube waits for the next command")
+                notice.was_kept = True
                 self._kept[notice.guild_id] = notice
             return
         self._commands.bus.emit(

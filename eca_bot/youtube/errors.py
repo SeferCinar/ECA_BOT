@@ -11,7 +11,8 @@ class YouTubeError(Exception):
         return self.message
 
 
-# The kinds that are about our access to YouTube, and not about one video.
+# The kinds that are about our access to YouTube, and not about one video. The first ones tell more
+# about the reason.
 ACCESS_PROBLEMS = ("cookies", "bot_check", "blocked")
 
 # All but the first two are also used for other sites.

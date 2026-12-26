@@ -14,6 +14,7 @@ from fakes import settle
 from eca_bot.core.events import EventBus
 from eca_bot.discord_ui import notices
 from eca_bot.youtube import health
+from eca_bot.youtube.client import Access
 from eca_bot.youtube.errors import YouTubeError
 from eca_bot.youtube.health import Health
 
@@ -23,10 +24,12 @@ OFFLINE = YouTubeError("network", "<urlopen error x>")
 
 
 class FakeYouTube:
-    """`answer` is what check() gives, or a YouTubeError; `hold` is a Future it waits for."""
+    """`answer` is the problem that check() finds, or a YouTubeError; `hold` is a Future it waits
+    for."""
 
     def __init__(self):
         self.answer = None
+        self.login = True
         self.hold = None
         self.calls = []
 
@@ -35,7 +38,7 @@ class FakeYouTube:
         await (self.hold or asyncio.sleep(0))
         if isinstance(self.answer, Exception):
             raise self.answer
-        return self.answer
+        return Access(self.answer, self.login)
 
     def renew(self):
         self.calls.append("renew")
@@ -107,6 +110,20 @@ class HealthRig:
         self.youtube.answer = problem
         await self.later(25 * HOUR)
         assert self.health.problem == problem
+
+    async def fails_with(self, problem):
+        """Songs run into it, and a check finds it."""
+        self.youtube.answer = problem
+        if problem == "blocked":
+            self.blocked_songs()
+        else:
+            self.suspect(problem)
+        await self.later(11 * MINUTE)
+        assert self.health.problem == problem
+
+    def blocked_songs(self):
+        for _ in range(3):
+            self.job("blocked")
 
     def job(self, kind=None, youtube=True):
         """A resolve job ends."""
@@ -229,12 +246,13 @@ async def test_suspicion_is_checked_every_ten_minutes_at_most(rig):
     [
         ("bot_check", "bot_check", 1),
         ("bot_check", "cookies", 2),
+        ("blocked", "bot_check", 2),
         ("cookies", "bot_check", 1),  # bad cookies are the reason behind it
     ],
 )
 async def test_known_problem_is_no_new_suspicion(rig, problem, reason, checks):
     await rig.start()
-    await rig.ran_into(problem)
+    await rig.fails_with(problem)
     rig.now += 11 * MINUTE
     rig.suspect(reason)
     await rig.turns()
@@ -301,7 +319,8 @@ async def test_restart_does_not_repeat_the_alert(rig):
 
 async def test_another_problem_has_its_own_alert(rig):
     await rig.start()
-    await rig.ran_into("blocked")
+    await rig.fails_with("blocked")
+    rig.job("unavailable")
     rig.youtube.answer = "bot_check"
     await rig.later(7 * HOUR)
     assert rig.told == ["youtube_alert"] * 2 and rig.health.since == rig.now
@@ -317,7 +336,7 @@ async def test_bot_check_asks_for_what_is_missing(rig, content):
     await rig.start()
     await rig.later(MINUTE)
     assert rig.told == []  # running without cookies is fine
-    await rig.ran_into("bot_check")
+    await rig.fails_with("bot_check")
     text = rig.events[-1].message
     assert "bot doğrulaması" in text and "`cookies.txt`" in text and "Files → data" in text
     assert "geçersiz" not in text
@@ -327,14 +346,14 @@ async def test_bot_check_asks_for_what_is_missing(rig, content):
 @pytest.mark.parametrize("problem", ["bot_check", "blocked"])
 async def test_recovery_is_told(rig, problem):
     await rig.start()
-    await rig.ran_into(problem)
+    await rig.fails_with(problem)
     rig.job("unavailable")
     rig.job(youtube=False)
     assert rig.health.problem == problem
     rig.job()
     rig.job()
     assert rig.told == ["youtube_alert", "youtube_recovered"]
-    assert rig.events[-2].data == {"reason": problem, "told": True}
+    assert rig.events[-2].data == {"reason": problem}
     assert rig.health.problem is None and rig.health.since is None
     await rig.turns()
     await rig.restart()
@@ -355,14 +374,137 @@ async def test_playing_does_not_clear_bad_cookies(rig):
 async def test_end_of_a_problem_that_nobody_was_told(rig):
     """It came back on the same day, which is not worth another alert."""
     await rig.start()
-    await rig.ran_into("bot_check")
+    await rig.fails_with("bot_check")
+    rig.job()
+    for _ in range(2):
+        rig.suspect()
+        await rig.later(HOUR)
+        assert rig.health.problem == "bot_check"
+        rig.job()
+        assert rig.health.problem is None
+    assert rig.told == ["youtube_alert", "youtube_recovered"]
+
+
+async def test_problem_that_came_back_is_told_on_the_next_day(rig):
+    await rig.start()
+    await rig.fails_with("bot_check")
     rig.job()
     rig.suspect()
     await rig.later(HOUR)
-    assert rig.health.problem == "bot_check" and rig.told[1:] == ["youtube_recovered"]
+    for _ in range(4):
+        await rig.later(7 * HOUR)
+    assert rig.told == ["youtube_alert", "youtube_recovered", "youtube_alert"]
+
+
+# --- Trouble that matters ---
+
+
+@pytest.mark.parametrize("problem", ["bot_check", "blocked"])
+async def test_what_no_song_ran_into_is_no_alert(rig, problem, caplog):
+    await rig.start()
+    for _ in range(2):
+        await rig.ran_into(problem)
+        await rig.later(7 * HOUR)
+        assert rig.health.since is not None and problem in caplog.text
+        rig.job()
+        assert rig.health.problem is None
+        rig.youtube.answer = None
+    assert rig.told == []
+
+
+@pytest.mark.parametrize("problem", ["bot_check", "blocked"])
+async def test_problem_is_an_alert_once_songs_run_into_it(rig, problem):
+    await rig.start()
+    await rig.ran_into(problem)
+    since = rig.health.since
+    await rig.fails_with(problem)
+    assert rig.checks == 2 and rig.told == ["youtube_alert"] and rig.health.since == since
     rig.job()
-    ends = [event.data["told"] for event in rig.events if event.kind == "youtube_recovered"]
-    assert ends == [True, False]
+    assert rig.told == ["youtube_alert", "youtube_recovered"]
+
+
+async def test_song_that_plays_ends_the_suspicion(rig):
+    await rig.start()
+    rig.suspect("bot_check")
+    rig.blocked_songs()
+    rig.job()
+    await rig.turns()
+    assert rig.checks == 0
+    rig.suspect("cookies")  # songs also play without them
+    rig.job()
+    await rig.turns()
+    assert rig.checks == 1
+
+
+async def test_song_that_plays_during_the_check_counts(rig):
+    await rig.start()
+    held = rig.youtube.hold = asyncio.get_running_loop().create_future()
+    rig.youtube.answer = "bot_check"
+    rig.suspect()
+    await until(lambda: rig.checks)
+    rig.job()
+    held.set_result(None)
+    await rig.turns()
+    assert rig.health.problem == "bot_check" and rig.told == []
+
+
+@pytest.mark.parametrize("answer", [None, OFFLINE, "blocked"])
+async def test_blocked_songs_are_a_problem_whatever_the_check_says(rig, answer):
+    await rig.start()
+    rig.youtube.answer = answer
+    rig.blocked_songs()
+    await rig.turns()
+    assert rig.checks == 1 and rig.told == ["youtube_alert"] and rig.health.problem == "blocked"
+    text = rig.events[-1].message
+    assert text.startswith("🚫") and "saat" in text and "kendiliğinden" in text
+    assert "geçersiz" not in text
+
+    rig.youtube.answer = None
+    await rig.later(7 * HOUR)
+    await rig.restart()
+    await rig.later(25 * HOUR)
+    assert rig.checks == 3 and rig.health.problem == "blocked"
+    assert rig.told == ["youtube_alert"]  # no song was blocked since
+    rig.job()
+    assert rig.health.problem is None and rig.told == ["youtube_alert", "youtube_recovered"]
+
+
+async def test_songs_that_are_still_blocked_on_the_next_day_are_told(rig):
+    await rig.start()
+    rig.blocked_songs()
+    await rig.turns()
+    rig.blocked_songs()
+    assert rig.told == ["youtube_alert"]
+    rig.now += 25 * HOUR
+    rig.blocked_songs()
+    assert rig.told == ["youtube_alert"] * 2
+
+
+@pytest.mark.parametrize("problem", ["cookies", "bot_check"])
+async def test_check_after_blocked_songs_knows_better(rig, problem):
+    await rig.start()
+    rig.youtube.answer = problem
+    rig.blocked_songs()
+    await rig.turns()
+    assert rig.health.problem == problem and rig.told == ["youtube_alert"]
+    assert rig.events[-1].data == {"reason": problem}
+    rig.youtube.answer = None
+    await rig.later(7 * HOUR)
+    assert rig.health.problem is None and rig.told == ["youtube_alert", "youtube_recovered"]
+
+
+async def test_new_file_does_not_unblock_the_songs(rig):
+    await rig.start()
+    rig.blocked_songs()
+    await rig.turns()
+    rig.write(LINE.format("newer"))
+    await rig.turns(4)
+    event = rig.events[-1]
+    assert (event.kind, event.level) == ("cookies_changed", "warning")
+    assert "çalışıyor" in event.message and "engell" in event.message
+    assert rig.health.problem == "blocked"
+    rig.job()
+    assert rig.told == ["youtube_alert", "cookies_changed", "youtube_recovered"]
 
 
 # --- The cookie file ---
@@ -425,6 +567,24 @@ async def test_empty_cookie_file_is_explained(rig, problem):
     assert (event.kind, event.level) == ("cookies_changed", "warning")
     assert "geçerli satır yok" in event.message and "çerezsiz" in event.message
     assert ("bot doğrulaması" in event.message) == (problem is not None)
+
+
+@pytest.mark.parametrize("problem", [None, "bot_check"])
+async def test_cookie_file_without_a_login_is_explained(rig, problem):
+    await rig.start()
+    await rig.ran_into("cookies")
+    rig.youtube.answer, rig.youtube.login = problem, False
+    rig.write(LINE.format("newer"))
+    await rig.turns(4)
+    event = rig.events[-1]
+    assert (event.kind, event.level) == ("cookies_changed", "warning")
+    assert "YouTube oturumu yok" in event.message and "oturum açıkken" in event.message
+    assert ("bot doğrulaması" in event.message) == (problem is not None)
+    assert rig.health.problem == problem
+    if problem is None:
+        for _ in range(2):
+            await rig.later(25 * HOUR)
+        assert rig.told == ["youtube_alert", "cookies_changed"]
 
 
 @pytest.mark.parametrize("problem", [None, "bot_check"])
@@ -541,7 +701,7 @@ class ToldRig(DiscordRig):
         self.chosen = FakeTextChannel(90, self.guild, "uyarılar")
 
     def news(self, kind="youtube_alert", text="🍪 uyarı", **data):
-        self.bus.emit(kind, text, **{"told": True} | data)
+        self.bus.emit(kind, text, **data)
 
     def posted(self, channel):
         return [message.shown["content"] for message in channel.messages]
@@ -561,7 +721,7 @@ async def test_alert_mentions_the_chosen_user(discord, make_rig):
     rig = make_rig(discord.bus)
     rig.write(LINE.format("x"))
     await rig.start()
-    await rig.ran_into("bot_check")
+    await rig.fails_with("bot_check")
     rig.job()
     await settle()
     rig.write(LINE.format("newer"))
@@ -643,11 +803,18 @@ async def test_problem_that_was_solved_before_anybody_saw_the_alert(discord, why
     assert discord.text.messages == []
 
 
-async def test_recovery_from_what_nobody_was_told_is_not_posted(discord):
-    discord.cog.notices.use(GUILD, discord.text)
-    discord.news("youtube_recovered", "✅ çözüldü", told=False)
-    await settle()
-    assert discord.text.messages == []
+async def test_alert_that_nobody_takes_is_one_warning(discord, caplog):
+    discord.text.errors["send"] = forbidden()
+    for _ in range(2):
+        discord.news()
+        for _ in range(3):
+            await discord.run("queue")
+    assert discord.text.requests == ["send"] * 6
+    assert [r.levelno for r in caplog.records] == [logging.WARNING] * 2
+    caplog.clear()
+    discord.text.errors["send"] = OSError("no network")
+    await discord.run("queue")
+    assert caplog.records == []
 
 
 async def test_alert_that_is_being_sent_does_not_come_back_after_its_end(discord):

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from eca_bot.core.events import Event, EventBus
 from eca_bot.storage.meta import Meta
-from eca_bot.youtube.client import YouTube
+from eca_bot.youtube.client import Access, YouTube
 from eca_bot.youtube.errors import ACCESS_PROBLEMS, YouTubeError
 from eca_bot.youtube.worker import clean_cookies
 
@@ -28,7 +28,7 @@ BLOCKED_JOBS = 3  # so many in a row are suspicious
 KEY = "youtube_health"
 
 # What is in the place of the cookie file.
-_USABLE, _USELESS, _MISSING = "usable", "useless", "missing"
+_USABLE, _NO_LOGIN, _USELESS, _MISSING = "usable", "no login", "useless", "missing"
 
 _UPLOAD = (
     "Yeni `cookies.txt` dosyasını Coolify'da Files → data klasörüne yükle, "
@@ -38,8 +38,9 @@ _ALERTS = {
     "cookies": f"🍪 YouTube çerezleri geçersiz. {_UPLOAD}",
     "bot_check": f"🤖 YouTube bot doğrulaması istiyor, şarkılar açılmayabilir. {_UPLOAD}",
     "blocked": (
-        "🚫 YouTube istekleri engelliyor, şarkılar açılmayabilir. Düzelince haber veririm. "
-        "Uzun sürerse Coolify'da Files → data klasörüne yeni bir `cookies.txt` yüklemeyi dene."
+        "🚫 YouTube şu an bu sunucunun isteklerini geri çeviriyor, şarkılar açılmayabilir. "
+        "Çoğu zaman bir saat içinde kendiliğinden geçer, düzelince haber veririm. Uzun sürerse "
+        "Coolify'da Files → data klasörüne yeni bir `cookies.txt` yüklemek işe yarayabilir."
     ),
 }
 _BOT_CHECK_WITHOUT_COOKIES = (
@@ -62,13 +63,16 @@ _NOT_CHECKED = (
     "🍪 Yeni çerez dosyasını kullanıyorum ama çalışıp çalışmadığını deneyemedim, "
     "6 saat içinde yine denerim."
 )
-_WITHOUT_COOKIES = {
+_STILL_BLOCKED = " Şarkılar en son engelleniyordu, yeniden açılınca haber veririm."
+_NOT_USABLE = {
+    _NO_LOGIN: "🍪 Yeni `cookies.txt` dosyasında YouTube oturumu yok. Çerezleri YouTube'da oturum "
+    "açıkken dışa aktarıp dosyayı Coolify'da Files → data klasörüne yeniden yükle.",
     _USELESS: "🍪 Yeni `cookies.txt` dosyasında geçerli satır yok, YouTube'u çerezsiz "
     "kullanıyorum. Çerezleri Netscape biçiminde dışa aktarıp dosyayı Coolify'da Files → data "
     "klasörüne yeniden yükle.",
     _MISSING: "🍪 `cookies.txt` dosyası silinmiş, YouTube'u çerezsiz kullanıyorum.",
 }
-_TROUBLE_WITHOUT_COOKIES = {
+_TROUBLE = {
     "bot_check": " YouTube bot doğrulaması istiyor, şarkılar açılmayabilir.",
     "blocked": " YouTube şu an istekleri engelliyor, şarkılar açılmayabilir.",
 }
@@ -85,6 +89,9 @@ class _State:
     untested: bool = False  # nobody knows yet whether that file works
     problem: str | None = None
     since: float | None = None
+    serious: bool = False  # songs ran into the problem, or it came with a new cookie file
+    by_songs: bool = False  # it is known from blocked songs, whatever a check says
+    told: bool = False  # in Discord
     alerts: dict[str, float] = field(default_factory=dict)  # when each problem was told last
 
 
@@ -93,6 +100,9 @@ class Health:
 
     Every check is a request to YouTube, so there are few. Emits "youtube_alert",
     "youtube_recovered" and "cookies_changed".
+
+    Songs mostly come in another way than the video of a check. So what only a check has run into
+    is no alert, except for bad cookies.
     """
 
     def __init__(
@@ -112,7 +122,7 @@ class Health:
         self._state: _State | None = None  # not loaded yet
         self._unsaved = False
         self._seen: _Stamp | str = "not looked at yet"  # the cookie file at the last look
-        self._suspicious = False
+        self._trouble: set[str] = set()  # problems that jobs seem to have, not checked yet
         self._blocked = 0  # resolve jobs in a row
         self._failing: set[str] = set()  # steps that failed the last time
         bus.subscribe(self._on_event)
@@ -184,7 +194,7 @@ class Health:
     def _tell_not_checked(self, condition: str) -> None:
         if condition != _USABLE:
             self._state.untested = False  # there is nothing to find out
-        text = _WITHOUT_COOKIES.get(condition, _NOT_CHECKED)
+        text = _NOT_USABLE.get(condition, _NOT_CHECKED)
         self._tell_changed(text, condition, "warning")
 
     def _tell_changed(self, text: str, condition: str, level: str) -> None:
@@ -204,6 +214,7 @@ class Health:
         elif event.kind == "youtube_job_finished":
             self._blocked = 0
             # Songs also play without cookies, so for those this proves nothing.
+            self._trouble &= {"cookies"}
             if self.problem in ("bot_check", "blocked"):
                 self._recover()
         elif event.data["kind"] != "blocked":
@@ -212,15 +223,25 @@ class Health:
             self._blocked += 1
             if self._blocked >= BLOCKED_JOBS:
                 self._blocked = 0
-                self._suspect("blocked")
+                self._songs_are_blocked()
+
+    def _songs_are_blocked(self) -> None:
+        if self.problem == "blocked" and self._state.serious:
+            self._state.by_songs = self._unsaved = True
+            self._alert()  # it may be another day
+        else:
+            self._suspect("blocked")
 
     def _suspect(self, reason: str) -> None:
-        """Have it checked, unless that is known. With bad cookies a check finds nothing else."""
-        if self.problem not in (reason, "cookies"):
-            self._suspicious = True
+        """Have it checked, unless it is known, or something that explains it."""
+        problem = self.problem
+        if problem == "cookies" or (problem is not None and self._state.serious):
+            if ACCESS_PROBLEMS.index(problem) <= ACCESS_PROBLEMS.index(reason):
+                return
+        self._trouble.add(reason)
 
     async def _check_if_due(self) -> None:
-        if self._suspicious:
+        if self._trouble:
             interval = SUSPICION_INTERVAL
         elif self._state.problem or self._state.untested:
             interval = PROBLEM_INTERVAL
@@ -238,58 +259,93 @@ class Health:
         self._state.checked, self._unsaved = self._clock(), True
         await self._try(self._save)  # before the request: a restart must not repeat it
         try:
-            problem = await self._youtube.check()
+            access = await self._youtube.check()
         except YouTubeError as error:
             logger.info("could not check the access to YouTube: %s", error)
-            return False
-        finally:
-            self._suspicious = False  # what came up in the meantime has the same reason
-        self._conclude(problem, await asyncio.to_thread(_condition, self._cookies))
-        return True
+            access = None
+        except Exception:
+            self._trouble.clear()
+            raise
+        condition = await asyncio.to_thread(_condition, self._cookies)
+        if access is not None and condition == _USABLE and not access.login:
+            condition = _NO_LOGIN
+        # Also what came up in the meantime: it has the same reason.
+        trouble, self._trouble = self._trouble, set()
+        self._conclude(access, trouble, condition)
+        return access is not None
 
-    def _conclude(self, problem: str | None, condition: str) -> None:
+    def _conclude(self, access: Access | None, trouble: set[str], condition: str) -> None:
+        """`access` is None if the check found out nothing, `trouble` is what jobs ran into."""
+        state = self._state
+        found = access.problem if access is not None else state.problem
+        # Only a song that plays tells that songs are no longer blocked, no check does.
+        songs_blocked = "blocked" in trouble or state.by_songs
+        problem = found or ("blocked" if songs_blocked else None)
+        if access is None:
+            has_news = problem is not None and bool(trouble)
+        else:
+            has_news = found == problem or bool(trouble) or state.untested
+        if not has_news:
+            return
+        by_songs = songs_blocked and problem == "blocked"
         self._unsaved = True
-        if self._state.untested:
-            self._state.untested = False
+        if state.untested and access is not None:
             self._note(problem)
-            if problem is not None:
-                self._state.alerts[problem] = self._clock()  # this message is as good as one
-            if condition == _USABLE:
-                text = _NEW_FILE[problem]
-            else:
-                text = _WITHOUT_COOKIES[condition] + _TROUBLE_WITHOUT_COOKIES.get(problem, "")
-            fine = problem is None and condition != _USELESS
-            self._tell_changed(text, condition, "info" if fine else "warning")
+            self._tell_new_file(access, condition, by_songs)
         elif problem is None:
             self._recover()
         else:
             self._note(problem)
-            self._alert(condition)
+            state.serious = state.serious or bool(trouble)
+            if problem == "cookies" or state.serious:
+                self._alert(condition)
+            else:
+                logger.warning("a check ran into a problem, but no song did: %s", problem)
+        state.by_songs = by_songs
+
+    def _tell_new_file(self, access: Access, condition: str, by_songs: bool) -> None:
+        state = self._state
+        state.untested = False
+        if state.problem is not None:  # this message is as good as an alert
+            state.serious = state.told = True
+            state.alerts[state.problem] = self._clock()
+        if condition != _USABLE:
+            text = _NOT_USABLE[condition] + _TROUBLE.get(state.problem, "")
+        else:
+            text = _NEW_FILE[access.problem]
+            if by_songs and access.problem is None:
+                text += _STILL_BLOCKED
+        fine = state.problem is None and condition in (_USABLE, _MISSING)
+        self._tell_changed(text, condition, "info" if fine else "warning")
 
     def _note(self, problem: str | None) -> None:
-        if problem != self._state.problem:
-            self._state.problem = problem
-            self._state.since = None if problem is None else self._clock()
+        state = self._state
+        if problem is None:
+            state.problem = state.since = None
+            state.serious = state.by_songs = state.told = False
+        elif problem != state.problem:
+            state.problem, state.since = problem, self._clock()
 
-    def _alert(self, condition: str) -> None:
+    def _alert(self, condition: str = _USABLE) -> None:
         problem, last = self._state.problem, self._state.alerts.get(self._state.problem)
         if last is not None and not self._is_over(last, ALERT_INTERVAL):
             return
-        self._state.alerts[problem] = self._clock()
+        self._state.alerts[problem], self._state.told = self._clock(), True
         text = _ALERTS[problem]
         if problem == "bot_check" and condition != _USABLE:
             text = _BOT_CHECK_WITHOUT_COOKIES
         self._bus.emit("youtube_alert", text, level="warning", reason=problem)
 
     def _recover(self) -> None:
-        problem, since = self._state.problem, self._state.since
+        problem, told = self._state.problem, self._state.told
         if problem is None:
             return
         self._note(None)
         self._unsaved = True
-        # Not if it came back within a day after the last alert.
-        told = self._state.alerts.get(problem, 0) >= since
-        self._bus.emit("youtube_recovered", _RECOVERED, reason=problem, told=told)
+        if told:
+            self._bus.emit("youtube_recovered", _RECOVERED, reason=problem)
+        else:
+            logger.info("a problem with YouTube that was no alert is over: %s", problem)
 
 
 def _parse(stored: str) -> _State | None:

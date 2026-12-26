@@ -676,7 +676,7 @@ BOT_CHECK = "[youtube] x: Sign in to confirm you’re not a bot."
 )
 def test_check_finds_the_problem(outcome, warnings, problem):
     service = checking(outcome, *warnings)
-    assert service.check(worker.Log()) == {"problem": problem}
+    assert service.check(worker.Log()) == {"problem": problem, "login": False}
     ((url, options),) = service.asked  # a single request
     assert url == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
     assert options["cookies"] is True
@@ -687,6 +687,32 @@ def test_check_finds_the_problem(outcome, warnings, problem):
 def test_check_without_a_result_is_an_error(outcome):
     with pytest.raises(RuntimeError, match=outcome):
         checking(outcome).check(worker.Log())
+
+
+def cookie(name, value="SECRET", domain=".youtube.com", expires=4000000000):
+    return f"{domain}\tTRUE\t/\tTRUE\t{expires}\t{name}\t{value}\n"
+
+
+@pytest.mark.parametrize(
+    ("lines", "login"),
+    [
+        ([cookie("LOGIN_INFO"), cookie("SAPISID")], True),
+        ([cookie("LOGIN_INFO"), cookie("__Secure-1PAPISID")], True),
+        (["#HttpOnly_" + cookie("LOGIN_INFO"), cookie("__Secure-3PAPISID")], True),
+        ([cookie("LOGIN_INFO"), cookie("PREF")], False),
+        ([cookie("SAPISID"), cookie("PREF")], False),
+        ([cookie("LOGIN_INFO"), cookie("SAPISID", domain=".google.com")], False),
+        ([cookie("LOGIN_INFO"), cookie("SAPISID", expires=1000000000)], False),
+        ([cookie("LOGIN_INFO"), cookie("SAPISID", "")], False),
+        ([], False),
+    ],
+)
+def test_check_sees_whether_there_is_a_login(tmp_path, lines, login):
+    path = tmp_path / "cookies.txt"
+    path.write_text(f"{worker.COOKIE_HEADER}\n{''.join(lines)}", "utf-8")
+    service = checking(None)
+    service._settings = worker.Settings.from_env({"ECA_YOUTUBE_COOKIES": str(path)})
+    assert service.check(worker.Log()) == {"problem": None, "login": login}
 
 
 def test_check_is_part_of_the_protocol():

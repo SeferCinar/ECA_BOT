@@ -97,7 +97,7 @@ def answer(number, op, args):
     if op == "resolve":
         ok = {"url": "https://a/v", "headers": {"A": "b"}, "track": track(text), "expires_at": 9.0}
     elif op == "check":
-        ok = {"problem": os.environ.get("ECA_TEST_PROBLEM") or None}
+        ok = {"problem": os.environ.get("ECA_TEST_PROBLEM") or None, "login": True}
     else:
         ok = {"title": "List", "tracks": tracks}
     send(json.dumps({"id": number, "ok": ok, **extra}))

@@ -33,6 +33,9 @@ MIX_LIMIT = 50  # mixes never end
 ADDRESS_TRIES = 4  # how often YouTube is asked for an address that works
 OPENING_LIMIT = 8  # seconds to wait for an address that opens later
 COOKIE_HEADER = "# Netscape HTTP Cookie File"
+YOUTUBE = "https://www.youtube.com"
+# With LOGIN_INFO and one of these yt-dlp takes cookies for those of an account.
+LOGIN_COOKIES = ("SAPISID", "__Secure-1PAPISID", "__Secure-3PAPISID")
 CHECKED_VIDEO = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"  # one that will stay
 
 # yt-dlp loads its plugins in the first YoutubeDL. Two at once would load them twice, and the
@@ -461,7 +464,8 @@ class Service:
         return {"title": title, "tracks": tracks}
 
     def check(self, log: Log) -> dict:
-        """What is wrong with our access to YouTube, if anything. An error if that stays open.
+        """What is wrong with our access to YouTube, if anything, and whether the cookies are those
+        of an account. An error if the first stays open.
 
         Asks for one video, and does not try its addresses.
         """
@@ -475,7 +479,7 @@ class Service:
             problem = "cookies"
         if failure is not None and problem not in ACCESS_PROBLEMS:
             raise failure
-        return {"problem": problem}
+        return {"problem": problem, "login": self._has_login()}
 
     def probe(self, url: str, headers: dict) -> int:
         """HTTP status of the address; URLError if there is no answer.
@@ -531,6 +535,16 @@ class Service:
                     location="TR",
                 )
             return self._music
+
+    def _has_login(self) -> bool:
+        if not self._settings.cookies:
+            return False
+        from yt_dlp.cookies import YoutubeDLCookieJar
+
+        jar = YoutubeDLCookieJar(io.StringIO(self._settings.cookies))
+        jar.load()
+        names = {cookie.name for cookie in jar.get_cookies_for_url(YOUTUBE) if cookie.value}
+        return "LOGIN_INFO" in names and not names.isdisjoint(LOGIN_COOKIES)
 
     def _ask_default_clients(self, url: str, log: Log) -> dict:
         """With all we have: cookies and PO token."""
