@@ -581,7 +581,8 @@ def test_youtube_is_asked_again_for_a_refused_address():
     assert clients == [{"player_client": ["visionos"]}] * 4 + [None]
 
 
-def test_in_a_hurry_youtube_is_asked_in_every_way_at_once():
+def test_in_a_hurry_youtube_is_asked_in_every_way_at_once(capsys):
+    others = set(threading.enumerate())
     service, _ = other_site()
     clients, all_asked = [], threading.Barrier(4, timeout=10)
 
@@ -597,6 +598,10 @@ def test_in_a_hurry_youtube_is_asked_in_every_way_at_once():
     track = {"key": "yt:dQw4w9WgXcQ", "title": "x", "url": ""}
     assert service.resolve(None, track=track, hurry=True)["url"] == "https://a/True"
     assert len(clients) == 5 and clients.count(None) == 1
+    # The refused ones may still be busy with telling about it.
+    for thread in set(threading.enumerate()) - others:
+        thread.join(10)
+    assert capsys.readouterr().err.count("attempt failed: HTTP Error 403") == 4
 
 
 @pytest.fixture
