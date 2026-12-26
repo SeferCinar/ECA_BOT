@@ -3,7 +3,7 @@ name: build
 on:
   push:
     branches: [v2]
-  workflow_dispatch:
+  # No workflow_dispatch: a run from another branch would overwrite the image :v2.
 
 permissions:
   contents: read

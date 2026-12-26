@@ -1,11 +1,14 @@
 import json
 import os
+import socket
 import subprocess
 import sys
+import urllib.error
 
 import pytest
 
 from eca_bot.youtube import worker
+from eca_bot.youtube.errors import classify
 from eca_bot.youtube.worker import (
     Unplayable,
     artist_of,
@@ -335,15 +338,100 @@ def test_related_leaves_out_the_song_itself():
     assert keys(service.related(None, video_id="a", limit=5)) == ["yt:b"]
 
 
-def test_other_sites_are_not_probed(monkeypatch):
-    service, _ = build()
-    page = {"title": "P", "url": "https://s/a.mp3", "http_headers": {"A": "b"}}
-    service.extract = lambda url, log, **options: {"entries": [page]}
-    monkeypatch.setattr(service, "probe", lambda *_: pytest.fail("probed"))
-    track = {"key": "url:https://s/p", "title": "https://s/p", "url": "https://s/p"}
+PUBLIC = "93.184.216.34"
+
+
+def other_site(found="https://cdn.example.com/a.mp3", pasted="https://example.com/p", **names):
+    """A service for a page with `found` on it, and the pasted track. `names` are the addresses
+    of hosts, all others are public. Notes what is looked up and opened in `service.steps`."""
+    service = worker.Service(worker.Settings(), lookup=lambda host: lookup(host))
+    service.steps = []
+    names = {name.replace("_", "."): addresses for name, addresses in names.items()}
+
+    def lookup(host):
+        service.steps.append(host)
+        result = names.get(host, [PUBLIC])
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    def extract(url, log, **options):
+        service.steps.append("extract")
+        return {"entries": [{"title": "P", "url": found, "http_headers": {"A": "b"}}]}
+
+    service.extract = extract
+    service.probe = lambda *_: pytest.fail("probed")
+    return service, {"key": f"url:{pasted}", "title": pasted, "url": pasted}
+
+
+def test_other_sites_are_not_probed():
+    service, track = other_site()
     answer = service.resolve(None, track=track)
-    assert (answer["url"], answer["headers"]) == ("https://s/a.mp3", {"A": "b"})
+    found = "https://cdn.example.com/a.mp3"
+    assert (answer["url"], answer["headers"]) == (found, {"A": "b"})
     assert answer["track"]["title"] == "P"
+    assert service.steps == ["example.com", "extract", "cdn.example.com"]
+
+
+@pytest.mark.parametrize(
+    "found",
+    [
+        "file:///app/cookies/cookies.txt",
+        "rtmp://127.0.0.1/x",
+        "rtmp://example.com/x",
+        "/app/cookies/cookies.txt",
+        "concat:https://example.com/a",
+        "http://127.0.0.1:8080/x",
+        "http://[::1]/x",
+        "http://2130706433/x",
+        "http://localhost/x",
+        "http://[broken",
+        "",
+        None,
+    ],
+)
+def test_addresses_found_on_a_page_must_be_public_web_addresses(found):
+    service, track = other_site(found)
+    with pytest.raises(Unplayable) as caught:
+        service.resolve(None, track=track)
+    assert classify(error_text(caught.value)) == "unavailable"
+    assert "cookies.txt" not in str(caught.value)
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "10.0.0.5", "169.254.169.254", "::1", "fd00::1"])
+def test_names_must_not_point_into_the_own_network(address):
+    service, track = other_site(example_com=[PUBLIC, address])
+    with pytest.raises(Unplayable) as caught:
+        service.resolve(None, track=track)
+    assert service.steps == ["example.com"]  # the page was not even opened
+    assert address not in str(caught.value)
+
+    service, track = other_site(cdn_example_com=[address, PUBLIC])
+    with pytest.raises(Unplayable):
+        service.resolve(None, track=track)
+    assert service.steps[-1] == "cdn.example.com"
+
+
+def test_name_that_cannot_be_looked_up_is_a_network_problem():
+    service, track = other_site(example_com=socket.gaierror(-2, "Name or service not known"))
+    with pytest.raises(urllib.error.URLError) as caught:
+        service.resolve(None, track=track)
+    assert classify(error_text(caught.value)) == "network"
+
+
+def test_youtube_is_not_looked_up():
+    service, _ = other_site()
+    service.probe = lambda *_: 200
+    service._formats = lambda *_, **__: {"formats": [{"url": "https://a/v", "protocol": "https"}]}
+    track = {"key": "yt:dQw4w9WgXcQ", "title": "x", "url": ""}
+    assert service.resolve(None, track=track)["url"] == "https://a/v"
+    assert service.steps == []
+
+
+def test_lookup_gives_every_address(monkeypatch):
+    found = [(2, 1, 6, "", ("10.0.0.1", 0)), (23, 1, 6, "", ("::1", 0, 0, 0))]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_, **__: found)
+    assert sorted(worker.addresses_of("example.com")) == ["10.0.0.1", "::1"]
 
 
 # --- Cookies, error text, protocol ---

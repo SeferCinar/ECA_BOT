@@ -40,6 +40,7 @@ HINT = "Use --cookies-from-browser or --cookies for the authentication"
         ("This live stream recording is not available.", "unavailable"),
         ("YouTube said: The playlist does not exist.", "unavailable"),
         ("Failed to resolve url (does the playlist exist?)", "unavailable"),
+        ("this is not a public address", "unavailable"),
         ("<urlopen error [Errno -3] Temporary failure in name resolution>", "network"),
         ("Failed to resolve 'www.youtube.com' ([Errno 11001] getaddrinfo failed)", "network"),
         ("[Errno 104] Connection reset by peer", "network"),

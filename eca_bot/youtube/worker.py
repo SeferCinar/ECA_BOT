@@ -10,6 +10,7 @@ import io
 import json
 import os
 import re
+import socket
 import sys
 import threading
 import urllib.error
@@ -21,6 +22,7 @@ from typing import TextIO
 from urllib.parse import parse_qs, urlsplit
 
 from eca_bot.core.redact import redact
+from eca_bot.youtube import links
 from eca_bot.youtube.errors import classify
 
 SOCKET_TIMEOUT = 15
@@ -229,6 +231,34 @@ def _short(text: str) -> str:
     return " ".join(redact(text).split())[:TEXT_LIMIT]
 
 
+# --- Links to other sites ---
+
+
+def addresses_of(host: str) -> set[str]:
+    """All IP addresses of `host`. This can take long; the client's timer is the limit."""
+    return {info[4][0] for info in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
+
+
+def require_public(url: str, lookup: Callable[[str], Iterable[str]]) -> None:
+    """Refuse what would open a file or something in the network of this machine.
+
+    This is no complete protection. Redirects are followed unchecked, by yt-dlp and by FFmpeg,
+    and so are the addresses inside a playlist; and a name can point elsewhere the next time.
+    """
+    try:
+        web, host = url.lower().startswith(("http://", "https://")), links.host_of(url)
+    except ValueError:
+        web, host = False, ""
+    if not web or not links.is_public(host):
+        raise Unplayable("this is not a public address")
+    try:
+        found = list(lookup(host))
+    except OSError as error:
+        raise urllib.error.URLError(error) from error
+    if not found or not all(map(links.is_public, found)):
+        raise Unplayable("the name of the host is not a public address")
+
+
 # --- Work ---
 
 
@@ -282,8 +312,11 @@ class Log:
 class Service:
     """The operations of the protocol; each runs on a thread of its own."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self, settings: Settings, lookup: Callable[[str], Iterable[str]] | None = None
+    ) -> None:
         self._settings = settings
+        self._lookup = lookup or addresses_of
         self._music = None
         self._music_lock = threading.Lock()
         proxy = settings.proxy
@@ -305,6 +338,7 @@ class Service:
             )
             return stream_answer(track, *first_playable(attempts, self.probe))
 
+        require_public(track["url"], self._lookup)
         info = self.extract(
             track["url"], log, noplaylist=True, playlist_items="1", format="bestaudio/best"
         )
@@ -312,6 +346,7 @@ class Service:
             info = next((entry for entry in info["entries"] if entry), None)
             if info is None:
                 raise Unplayable("no playable content at this address")
+        require_public(info.get("url") or "", self._lookup)
         return stream_answer(track, info, info)
 
     def search(self, log: Log, query: str, limit: int) -> dict:

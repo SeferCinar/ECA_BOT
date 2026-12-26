@@ -100,6 +100,23 @@ async def test_timeout_kills_worker_and_next_call_works(start):
     assert len(of_kind(youtube, "youtube_job_started")) == 2
 
 
+HANGING_LOOKUP = """
+import time
+from eca_bot.youtube import worker
+
+worker.addresses_of = lambda host: time.sleep(60)
+worker.Service.extract = lambda *_, **__: {"url": "https://example.com/not-looked-up"}
+worker.main()
+"""
+
+
+async def test_hanging_name_lookup_is_ended_by_the_timer(start):
+    youtube = start(command=[sys.executable, "-c", HANGING_LOOKUP], timeout=0.3)
+    with pytest.raises(YouTubeError) as caught:
+        await youtube.resolve(Track("url:https://example.com/a", "a", url="https://example.com/a"))
+    assert caught.value.kind == "timeout"
+
+
 def is_gone(pid):
     try:
         return Path(f"/proc/{pid}/stat").read_text("utf-8").split()[2] == "Z"

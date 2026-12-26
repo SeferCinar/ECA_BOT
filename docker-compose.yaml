@@ -11,7 +11,8 @@ services:
     expose:
       - "8080"
     environment:
-      DISCORD_TOKEN: ${DISCORD_TOKEN:?DISCORD_TOKEN gerekli}
+      # Without a text after the "?": older versions of Coolify take it for the value.
+      DISCORD_TOKEN: ${DISCORD_TOKEN:?}
       # Only if YouTube asks for PO tokens: the address of a bgutil-ytdlp-pot-provider service
       # of the same major version as the plugin in uv.lock, e.g. http://pot-provider:4416
       POT_PROVIDER_BASE_URL: ${POT_PROVIDER_BASE_URL:-}
