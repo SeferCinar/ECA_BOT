@@ -615,6 +615,35 @@ async def test_old_card_is_tried_again_after_the_music(carded, chosen):
     assert rig.text.messages == []
 
 
+@pytest.mark.parametrize("error", [forbidden, CHANNEL_GONE], ids=["forbidden", "gone"])
+@pytest.mark.parametrize("since", ["at once", "later"])
+async def test_old_card_that_discord_refuses_is_given_up(carded, chosen, error, since):
+    rig = carded
+    if since == "later":
+        await fail_to_remove(rig, chosen)
+    rig.text.errors = {"delete": error(), "edit": error()}
+    await choose(rig, chosen.id)
+    if since == "later":
+        rig.player.set_volume(6)
+        await quiet(rig)
+    assert len(chosen.messages) == 1
+    count = len(rig.text.requests)
+    for volume in range(2):
+        rig.player.set_volume(volume)
+        await quiet(rig)
+    assert len(rig.text.requests) == count
+
+
+async def test_old_card_is_not_tried_for_ever(carded, chosen, monkeypatch):
+    rig = carded
+    monkeypatch.setattr(card_manager, "REMOVE_TRIES", 2)
+    await fail_to_remove(rig, chosen)
+    for volume in range(4):
+        rig.player.set_volume(volume)
+        await quiet(rig)
+    assert rig.text.requests.count("delete") == 1 + 2 and len(chosen.messages) == 1
+
+
 async def test_stopping_finishes_an_old_card_too(carded, chosen):
     rig = carded
     old = await fail_to_remove(rig, chosen)

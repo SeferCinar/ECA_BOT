@@ -125,19 +125,9 @@ class Returner:
             await asyncio.wait(self._tasks)
 
     def _on_event(self, event: Event) -> None:
-        if event.kind != "command":
-            return
-        action, failed = event.data["action"], "error" in event.data
-        if (action == "stop" and not failed) or (
-            # "I am in no channel" is an error too, but the user has said what they want. The
-            # bot only refuses somebody who is not in its channel while it is in one.
-            action == "leave" and (not failed or not self._is_playing_in(event.guild_id))
-        ):
+        stopped = event.kind == "command" and event.data["action"] == "stop"
+        if event.kind == "leave_wanted" or (stopped and "error" not in event.data):
             self._drop(event.guild_id)
-
-    def _is_playing_in(self, guild_id: int) -> bool:
-        output = self._commands.player(guild_id).output
-        return output is not None and output.alive
 
     def _drop(self, guild_id: int) -> None:
         note = self._notes.pop(guild_id, None)
@@ -155,41 +145,45 @@ class Returner:
         # In none after a kick, even if disnake keeps its voice client for some more seconds.
         channel = shown_channel(guild) if guild is not None else None
         if channel is not None:
-            self._notes[guild_id] = _Note(channel.id, time.time(), restart=False)
+            self._notes[guild_id] = _new_note(channel.id)
 
     # --- Going back ---
 
     async def _return(self, guild_id: int, note: _Note) -> None:
-        player = self._commands.player(guild_id)
+        player, channel_id = self._commands.player(guild_id), None
         try:
-            await self._go_back(player, note)
+            channel_id = await self._go_back(player, note)
         except Exception:
             logger.exception("going back to a voice channel failed unexpectedly")
             self._skip(player, UNEXPECTED, "error")
         del self._returns[guild_id]
         self._decided(guild_id)
-        if self._offline:  # the connection that was just made will not outlive a new session
-            self._take_note(player)
+        # A connection that was just made does not outlive a new session. disnake may know that
+        # session's guild already, which does not show the bot, so the guild is not asked.
+        if self._offline and channel_id is not None and player.snapshot().active:
+            self._notes[guild_id] = _new_note(channel_id)
 
-    async def _go_back(self, player: Player, note: _Note) -> None:
-        """Returns once it is decided, one way or the other."""
+    async def _go_back(self, player: Player, note: _Note) -> int | None:
+        """Ends once it is decided. Returns the voice channel the bot is in then, if any."""
         while True:
             guild = self._bot.get_guild(player.guild_id)
             known = not self._offline and not (guild is not None and guild.unavailable)
             if known and guild is not None and await has_joined(guild, self._commands):
-                return  # somebody was faster
+                here = shown_channel(guild)  # somebody was faster
+                return here.id if here is not None else None
             if (reason := _reason_to_stay(player, note, guild, known)) is not None:
                 self._skip(player, reason)
-                return
+                return None
             if known:
                 try:
-                    if await return_to(guild.get_channel(note.channel_id), self._commands):
-                        self._tell_returned(player)
-                    return
+                    if not await return_to(guild.get_channel(note.channel_id), self._commands):
+                        continue  # somebody was faster
+                    self._tell_returned(player)
+                    return note.channel_id
                 except UserError as error:
                     if not self._offline:  # else it could not work
                         self._skip(player, str(error), "warning")
-                        return
+                        return None
             await asyncio.sleep(RECHECK_SECONDS)
 
     def _tell_returned(self, player: Player) -> None:
@@ -214,6 +208,10 @@ class Returner:
         """Where the card is. After a restart that is often nowhere, until the first command."""
         if self._notices.has_place(player.guild_id, "card_channel"):
             self._notices.post(player.guild_id, text, setting="card_channel")
+
+
+def _new_note(channel_id: int) -> _Note:
+    return _Note(channel_id, time.time(), restart=False)
 
 
 def _reason_to_stay(

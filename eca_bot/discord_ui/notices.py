@@ -29,6 +29,7 @@ class _Notice:
     setting: str | None
     mention: int | None
     created: float
+    kind: str | None = None  # of the event it tells about, if there is one
 
     @property
     def topic(self) -> tuple[int, str | None]:
@@ -53,6 +54,7 @@ class Notices:
         self._posts: set[asyncio.Task] = set()
         self._unsent: dict[tuple[int, str | None], _Notice] = {}  # by topic
         self._retrying: asyncio.Task | None = None
+        self._returned: dict[int, float] = {}  # when playback did last, by guild
 
     def start(self) -> None:
         self._running = True
@@ -83,17 +85,22 @@ class Notices:
         `mention` is the id of the only user who is pinged. Nobody has to wait for this: what
         cannot be sent anywhere becomes the event "notice_not_sent".
         """
+        self._start_post(_Notice(guild_id, text, setting, mention, time.monotonic()))
+
+    def _start_post(self, notice: _Notice) -> None:
         if not self._running:
             return
-        notice = _Notice(guild_id, text, setting, mention, time.monotonic())
         self._unsent.pop(notice.topic, None)
         task = asyncio.create_task(self._post(notice))
         self._posts.add(task)
         task.add_done_callback(self._posts.discard)
 
     def _on_event(self, event: Event) -> None:
+        now = time.monotonic()
         if event.kind in KINDS:
-            self.post(event.guild_id, event.message)
+            self._start_post(_Notice(event.guild_id, event.message, None, None, now, event.kind))
+        elif event.kind == "playback_returned":
+            self._returned[event.guild_id] = now
 
     async def _post(self, notice: _Notice) -> None:
         try:
@@ -112,7 +119,9 @@ class Notices:
         while self._unsent:
             await asyncio.sleep(RETRY_SECONDS)
             for topic, notice in list(self._unsent.items()):
-                if time.monotonic() - notice.created < RETRY_LIMIT:
+                if self._is_outdated(notice):
+                    logger.debug("dropped a notice: the music plays again")
+                elif time.monotonic() - notice.created < RETRY_LIMIT:
                     try:
                         await self._send(notice)
                     except (*_NETWORK_ERRORS, NotKnownYet):
@@ -121,6 +130,11 @@ class Notices:
                     self._give_up(notice)
                 if self._unsent.get(topic) is notice:  # else there is a newer one
                     del self._unsent[topic]
+
+    def _is_outdated(self, notice: _Notice) -> bool:
+        """It says that the music has stopped, but the bot has come back by itself since."""
+        returned = self._returned.get(notice.guild_id)
+        return notice.kind == "voice_lost" and returned is not None and notice.created <= returned
 
     async def _send(self, notice: _Notice) -> None:
         """Raises only what a later attempt may not run into."""

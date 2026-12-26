@@ -143,9 +143,16 @@ class MusicCog(
     async def leave(self, inter: disnake.ApplicationCommandInteraction):
         await inter.response.defer()
         with self._commands.recorded("leave", inter.guild_id, actor_of(inter)):
+            require_same_channel(inter, also_without_bot=True)
+            # Now, as what follows can fail or take long: the bot must not come back by itself.
+            self._commands.bus.emit(
+                "leave_wanted",
+                "👋 Botun ses kanalında olmaması istendi.",
+                level="debug",
+                guild_id=inter.guild_id,
+            )
             if bot_channel(inter.guild) is None:
                 raise UserError("❌ Zaten hiçbir ses kanalında değilim!")
-            require_same_channel(inter)
             await leave_voice(inter, self._commands)
         await answer(inter, "👋 Ses kanalından ayrıldım!")
 

@@ -24,7 +24,10 @@ MIN_INTERVAL = 1.0  # between two updates of a card
 REFRESH_INTERVAL = 15.0  # moves the progress bar
 RECHECK_INTERVAL = 2.0  # during an outage
 STOP_TIMEOUT = 3.0
+REMOVE_TRIES = 20  # for an old card during an outage, about five minutes of music
 IN_SIGHT = 5  # a card this many messages up is still seen
+
+_REFUSALS = (disnake.NotFound, disnake.Forbidden)  # trying again would not help
 
 
 class CardManager:
@@ -120,7 +123,8 @@ class _Card:
         self.failed_op: str | None = None  # of the play that failed, until its end is announced
         self._player = player
         self._message: disnake.Message | None = None
-        self._leftovers: list[disnake.Message] = []  # older ones that still have their buttons
+        # Older ones that still have their buttons, and how often to try yet.
+        self._leftovers: dict[disnake.Message, int] = {}
         self._shown: QueueItem | None = None  # None: the message says that playback is over
         self._waiting = 0  # songs in the queue, as the message was last sent
         self._state: State | None = None  # of the player, at the last attempt to show it
@@ -206,7 +210,7 @@ class _Card:
             old = self._message
             self._forget()
             if not await self._remove(old):
-                self._leftovers.append(old)
+                self._leftovers[old] = REMOVE_TRIES
         if self._message is not None:
             if not self._has_news():
                 return
@@ -225,7 +229,7 @@ class _Card:
             return None
         try:
             return await self._show(place.send)
-        except (disnake.NotFound, disnake.Forbidden) as error:
+        except _REFUSALS as error:
             if self.channel is None or place.id == self.channel.id:
                 raise
             if place.id != self.refused:
@@ -282,12 +286,13 @@ class _Card:
         return message.id in recent
 
     async def _remove_leftovers(self) -> None:
-        for message in self._leftovers.copy():
-            if await self._remove(message, again=True):
-                self._leftovers.remove(message)
+        for message in list(self._leftovers):
+            self._leftovers[message] -= 1
+            if await self._remove(message, again=True) or not self._leftovers[message]:
+                del self._leftovers[message]
 
     async def _remove(self, message: disnake.Message, *, again: bool = False) -> bool:
-        """Delete an old card, or at least its buttons. False: it still has them."""
+        """Delete an old card, or at least its buttons. False: a later try may do that."""
         try:
             await message.delete()
         except disnake.NotFound:
@@ -297,11 +302,9 @@ class _Card:
                 self._log(error)
             try:
                 await message.edit(components=[], allowed_mentions=NO_MENTIONS)
-            except disnake.NotFound:
-                pass
             except DISCORD_ERRORS as failure:
                 logger.debug("could not take the buttons off an old card: %s", failure)
-                return False
+                return isinstance(failure, _REFUSALS)
         return True
 
     def _forget(self) -> None:

@@ -81,7 +81,7 @@ class ReturnRig(DiscordRig):
     @property
     def said(self):
         """The messages in the text channel that are no cards."""
-        return [text for m in self.text.messages if (text := m.shown["content"])]
+        return [text for m in self.text.messages if (text := m.shown.get("content"))]
 
     @property
     def reason(self):
@@ -367,6 +367,30 @@ async def test_paused_in_an_outage_does_not_return(rig):
     assert rig.connects == 0 and rig.queued == ["A"]
 
 
+async def test_lost_voice_is_not_told_after_the_return(rig, monkeypatch):
+    monkeypatch.setattr("eca_bot.discord_ui.notices.RETRY_SECONDS", 0.05)
+    await rig.play_in_voice(song("A"))
+    other = FakeTextChannel(81)
+    rig.text.errors["send"] = other.errors["send"] = OSError("no network")
+    rig.cog.notices.use(6, other)
+    rig.bus.emit("voice_lost", "başka sunucu", guild_id=6)
+    await rig.outage()
+    await rig.returner.on_ready()
+    rig.text.errors.clear()
+    other.errors.clear()
+    await until(lambda: any("Geri geldim" in text for text in rig.said))
+    await asyncio.sleep(0.15)
+    assert [text for text in rig.said if "koptu" in text] == []
+    assert [message.shown["content"] for message in other.messages] == ["başka sunucu"]
+    assert rig.of_kind("notice_not_sent") == []
+
+    # A later loss is told again.
+    rig.text.request = lambda name: asyncio.sleep(0)  # card and notice at once are fine
+    rig.guild.voice_client = None
+    await rig.tick()
+    await until(lambda: "koptu" in rig.said[-1])
+
+
 # --- On purpose ---
 
 
@@ -405,17 +429,50 @@ async def test_command_ends_a_return_that_is_going_on(rig, name, moment):
     assert rig.decided == [GUILD] and rig.of_kind("playback_returned") == []
 
 
-async def test_leave_while_connecting_gets_its_turn(rig):
+async def test_leave_does_not_wait_for_the_connection(rig):
     rig.restart(resuming("A"))
-    rig.voice.outcome = asyncio.get_running_loop().create_future()
+    rig.cog.notices.use(GUILD, rig.text)
+    rig.voice.outcome = asyncio.get_running_loop().create_future()  # it would take long
     ready = asyncio.create_task(rig.returner.on_ready())
     await settle()
-    leaving = asyncio.create_task(rig.run("leave"))
-    await settle()
-    rig.voice.outcome.set_result(None)
-    await asyncio.gather(leaving, ready)
+    inter = await asyncio.wait_for(rig.run("leave"), 1)
+    await asyncio.wait_for(ready, 1)
+    assert "ayrıldım" in inter.text and rig.decided == [GUILD]
     assert rig.guild.voice_client is None and rig.guild.me.voice is None
     assert rig.queued == ["A"] and rig.player.queue.items[0].resume_at == 150
+    assert rig.said == [] and rig.of_kind("playback_returned") == []
+
+
+@pytest.mark.parametrize("veli_in", ["another channel", "no channel"])
+@pytest.mark.parametrize("moment", ["connecting", "leftover"])
+async def test_refused_leave_does_not_end_the_return(rig, moment, veli_in):
+    rig.restart(resuming("A"))
+    rig.veli.enter(rig.other_voice if veli_in == "another channel" else None)
+    if moment == "connecting":
+        rig.voice.outcome = asyncio.get_running_loop().create_future()
+        ready = asyncio.create_task(rig.returner.on_ready())
+        await settle()
+    else:
+        rig.guild.me.enter(rig.voice)  # from the last run, and on_ready is still to come
+    assert "**Genel** kanalında olmalısın" in (await rig.run("leave", rig.veli)).text
+    assert rig.decided == []
+    if moment == "connecting":
+        rig.voice.outcome.set_result(None)
+        await ready
+    else:
+        await rig.returner.on_ready()
+    assert rig.connects == 1 and rig.title == "A" and rig.decided == [GUILD]
+
+
+async def test_leave_that_failed_ends_the_return_too(rig, monkeypatch):
+    monkeypatch.setattr("eca_bot.discord_ui.channels.LEAVE_TIMEOUT", 0.02)
+    rig.restart(resuming("A"))
+    rig.guild.me.enter(rig.voice)
+    rig.guild.offline = "silent"
+    assert "ayrılamadım" in (await rig.run("leave")).text
+    rig.guild.offline = None
+    await rig.returner.on_ready()
+    assert rig.connects == 0 and rig.decided == [GUILD]
 
 
 async def test_leave_that_was_refused_changes_nothing(rig):
@@ -514,6 +571,30 @@ async def test_return_that_ends_during_the_next_outage(rig):
     await rig.tick()
     await rig.returner.on_ready()
     assert rig.voice.connects == 1 and rig.title == "A"
+
+
+@pytest.mark.parametrize("stub", [True, False])
+async def test_return_that_ends_after_the_next_session_began(rig, stub):
+    """disnake has new guilds then, and they do not show the bot where it just went."""
+    await rig.play_in_voice(song("A"))
+    await rig.outage()
+    held = rig.voice.outcome = asyncio.get_running_loop().create_future()
+    first = asyncio.create_task(rig.returner.on_ready())
+    await settle()
+    rig.returner.on_disconnect()
+    rig.new_session()
+    channels = dict(rig.guild.channels)
+    if stub:
+        rig.guild.unavailable = True
+        rig.guild.channels.clear()
+    held.set_result(None)
+    await first
+    rig.guild.unavailable = False
+    rig.guild.channels.update(channels)
+    await rig.tick()
+    assert rig.player.output is None
+    await rig.returner.on_ready()
+    assert rig.voice.connects == 1 and rig.title == "A" and rig.player.output.alive
 
 
 async def test_failure_during_the_next_outage_is_not_the_end(rig):
