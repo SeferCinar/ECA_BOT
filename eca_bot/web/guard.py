@@ -1,0 +1,136 @@
+"""What holds for every request and every answer, and reading a request safely."""
+
+import logging
+from typing import Any
+
+from aiohttp import web
+from yarl import URL
+
+from eca_bot.core.errors import UserError
+from eca_bot.core.texts import UNEXPECTED, without_unseen
+from eca_bot.model import Actor, Requester
+from eca_bot.web.interfaces import PARTS
+
+logger = logging.getLogger(__name__)
+
+MAX_NAME = 40  # characters
+
+_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; "
+        "frame-ancestors 'none'; base-uri 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
+_PLAIN_TEXT = "/api/cookies"  # the only address that takes something else than JSON
+
+_FOREIGN = "❌ Bu istek panelin kendi adresinden gelmedi!"
+_NOT_JSON = "❌ İstek JSON olmalı!"
+_BAD_BODY = "❌ Geçersiz istek!"
+_NO_GUILD = "❌ Böyle bir sunucu yok ya da bot orada değil!"
+# For the refusals of aiohttp itself.
+_TEXTS = {404: "❌ Böyle bir adres yok!", 413: "❌ İstek çok büyük!"}
+
+
+class Refused(UserError):
+    """A UserError with a status of its own. All others are answered with 400."""
+
+    def __init__(self, status: int, text: str) -> None:
+        super().__init__(text)
+        self.status = status
+
+
+@web.middleware
+async def guard(request: web.Request, handler: Any) -> web.StreamResponse:
+    """Refuse what other pages send, and answer every failure with JSON."""
+    try:
+        _check(request)
+        return await handler(request)
+    except UserError as error:
+        return _failure(error.status if isinstance(error, Refused) else 400, str(error))
+    except web.HTTPException as error:
+        answer = _failure(error.status, _TEXTS.get(error.status, _BAD_BODY))
+        if "Allow" in error.headers:
+            answer.headers["Allow"] = error.headers["Allow"]
+        return answer
+    except Exception:
+        logger.exception("%s %s failed", request.method, request.path)
+        return _failure(500, UNEXPECTED)
+
+
+async def add_headers(request: web.Request, response: web.StreamResponse) -> None:
+    """For on_response_prepare, which sees every answer: errors, files and WebSockets too."""
+    response.headers.update(_HEADERS)
+    if request.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+
+
+def actor_of(request: web.Request) -> Actor:
+    """Who sent the request, as Cloudflare tells it. Only a name: it gives no rights."""
+    email = request.headers.get("Cf-Access-Authenticated-User-Email", "")
+    # Bytes that are no UTF-8 arrive as characters that cannot be saved.
+    name = email.partition("@")[0].encode("utf-8", "ignore").decode("utf-8")
+    name = without_unseen(name).strip()[:MAX_NAME]
+    return Actor(Requester(0, name or "Panel"), via="web")
+
+
+def guild_of(request: web.Request, *, none: bool = False) -> int:
+    """The guild in the path or in `?guild=`. With `none`, 0 stands for no guild."""
+    text = request.match_info.get("guild_id") or request.query.get("guild", "")
+    if none and text == "0":
+        return 0
+    for guild in request.app[PARTS].discord.guilds():
+        if str(guild.id) == text:
+            return guild.id
+    raise Refused(404, _NO_GUILD)
+
+
+async def body_of(request: web.Request, **fields: type) -> dict[str, Any]:
+    """The fields of the JSON body. Raises a UserError if one is missing or of another type."""
+    try:
+        body = await request.json()
+    except (ValueError, LookupError, RecursionError) as error:  # LookupError: unknown charset
+        raise UserError(_BAD_BODY) from error
+    if not isinstance(body, dict):
+        raise UserError(_BAD_BODY)
+    for name, kind in fields.items():
+        if name not in body or not _is_a(body[name], kind):
+            raise UserError(f"{_BAD_BODY} ({name})")
+    return {name: body[name] for name in fields}
+
+
+def _is_a(value: Any, kind: type) -> bool:
+    if isinstance(value, bool):  # True is an int too
+        return kind is bool
+    return isinstance(value, kind)
+
+
+def _check(request: web.Request) -> None:
+    changes = request.method not in ("GET", "HEAD")
+    # Any page may open a WebSocket to any address, and read what it sends.
+    is_websocket = "websocket" in request.headers.get("Upgrade", "").lower()
+    if (changes or is_websocket) and not _is_from_the_panel(request):
+        raise Refused(403, _FOREIGN)
+    is_json = request.content_type == "application/json" or request.path == _PLAIN_TEXT
+    if changes and request.body_exists and not is_json:
+        raise Refused(415, _NOT_JSON)
+
+
+def _is_from_the_panel(request: web.Request) -> bool:
+    """Whether `Origin` and `Host` are the same address.
+
+    Without the scheme: Traefik takes the TLS off, so the bot does not know its own. `Host` gets
+    that of `Origin`, as the default port, which both can leave out, depends on it.
+    """
+    try:
+        origin = URL(request.headers.get("Origin", ""))
+        host = URL(f"{origin.scheme}://{request.headers.get('Host', '')}")
+        same = (origin.host, origin.port) == (host.host, host.port)
+    except ValueError:
+        return False
+    return same and origin.scheme in ("http", "https") and bool(origin.host)
+
+
+def _failure(status: int, text: str) -> web.Response:
+    return web.json_response({"error": text}, status=status)

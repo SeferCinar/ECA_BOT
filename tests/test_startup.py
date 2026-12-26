@@ -16,7 +16,7 @@ from aiohttp import web
 from discord_fakes import FakeGuild, FakeMember, FakeVoiceChannel
 from disnake.ext import commands as ext
 from fakes import FakeOutput, Rig, settle, song
-from test_health import get
+from test_web_server import get
 from test_youtube_client import FAKE, is_gone
 
 from eca_bot import main as main_module
@@ -243,6 +243,12 @@ class Program:
     async def health(self):
         return await get(self.config.port)
 
+    async def shown_connected(self):
+        """What the panel says about Discord."""
+        status, text = await get(self.config.port, "/api/bootstrap")
+        assert status == 200
+        return json.loads(text)["connected"]
+
     async def ready(self):
         await until(lambda: self.app.ready or self.task.done())
         assert not self.task.done(), self.task.result()
@@ -271,6 +277,7 @@ async def test_startup_and_shutdown(program, caplog):
     await program.ready()
     assert program.bot.token == TOKEN
     assert await program.health() == (200, "ok")
+    assert await program.shown_connected()
     assert "cookies.txt" in caplog.text  # missing, which is only a warning
 
     assert {"play", "history", "stats", "settings"} <= set(program.bot.all_slash_commands)
@@ -283,9 +290,12 @@ async def test_startup_and_shutdown(program, caplog):
 
     program.bot.dispatch("disconnect")
     await until(lambda: not program.app.ready)
-    assert await program.health() == (503, "starting")
+    # Traefik would hide the panel if the bot were not healthy.
+    assert await program.health() == (200, "ok")
+    assert not await program.shown_connected()
     program.bot.dispatch("resumed")
     await program.ready()
+    assert await program.shown_connected()
 
     assert await program.end() == 0
     assert program.closings == [0]
@@ -559,7 +569,7 @@ async def test_unreadable_queue_does_not_stop_the_start(program, monkeypatch, ca
     assert program.rows(query) == [("error", '{"error": "disk I/O error"}')]
 
 
-async def test_health_is_up_before_the_bot_is(program):
+async def test_web_server_is_up_before_the_bot_is(program):
     program.bot = OfflineBot()
     held = asyncio.Event()
     start = program.bot.start
@@ -571,10 +581,11 @@ async def test_health_is_up_before_the_bot_is(program):
     program.bot.start = slow_start
     program.start()
     await until(lambda: program.app.web is not None)
-    assert await program.health() == (503, "starting")
+    assert await program.health() == (200, "ok")
+    assert not await program.shown_connected()
     held.set()
     await program.ready()
-    assert await program.health() == (200, "ok")
+    assert await program.shown_connected()
 
 
 async def test_order_of_closing(program, monkeypatch):

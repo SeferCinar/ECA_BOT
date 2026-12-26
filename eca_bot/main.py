@@ -26,6 +26,7 @@ from eca_bot.discord_ui.channels import bot_channel, stop_look_ups
 from eca_bot.discord_ui.cog import MusicCog
 from eca_bot.discord_ui.idle import IdleWatcher
 from eca_bot.discord_ui.library_cog import LibraryCog
+from eca_bot.discord_ui.panel import PanelDiscord
 from eca_bot.discord_ui.presence import Presence
 from eca_bot.discord_ui.replies import DISCORD_ERRORS
 from eca_bot.discord_ui.returning import Returner
@@ -44,7 +45,8 @@ from eca_bot.storage.recorder import Recorder
 from eca_bot.storage.settings import SettingsStore
 from eca_bot.storage.stats import Stats
 from eca_bot.storage.v1_import import SHOWN, import_v1
-from eca_bot.web.health import serve_health
+from eca_bot.web.interfaces import Parts
+from eca_bot.web.server import serve
 from eca_bot.youtube.client import YouTube
 from eca_bot.youtube.health import Health
 
@@ -191,7 +193,8 @@ class App:
                 self.cog.notices,
             )
         )
-        self.web = await serve_health(lambda: self.ready, config.port)
+        discord = PanelDiscord(self.bot, lambda: self.ready)
+        self.web = await serve(Parts(self.commands, settings, discord), config.port)
         self._connecting = True
         await self.bot.start(config.token)
 

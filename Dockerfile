@@ -35,6 +35,8 @@ USER app
 # A new volume takes its owner from the folder in the image.
 VOLUME /app/data
 EXPOSE 8080
+# Tells that the process answers, not that Discord is connected: Traefik hides an unhealthy
+# container, and with it the panel that shows what is wrong.
 HEALTHCHECK --interval=60s --timeout=5s --start-period=60s --start-interval=5s --retries=3 \
     CMD ["python", "-c", "import http.client, os, sys; c = http.client.HTTPConnection('127.0.0.1', int(os.environ.get('PORT') or 8080), timeout=4); c.request('GET', '/health'); sys.exit(c.getresponse().status != 200)"]
 CMD ["python", "-m", "eca_bot"]

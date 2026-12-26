@@ -1,0 +1,95 @@
+"""The web server: `/health` for Docker and Coolify, the API, and the panel that uses it."""
+
+import hashlib
+from pathlib import Path
+
+from aiohttp import web
+
+from eca_bot.core.errors import UserError
+from eca_bot.player.audio import FILTERS
+from eca_bot.player.player import MAX_CROSSFADE, MAX_VOLUME
+from eca_bot.player.queue import LOOP_MODES
+from eca_bot.web.guard import add_headers, guard
+from eca_bot.web.interfaces import BUILD, PARTS, Parts
+
+STATIC = Path(__file__).with_name("static")  # the built panel
+
+
+async def serve(
+    parts: Parts, port: int, host: str = "0.0.0.0", *, static: Path = STATIC
+) -> web.AppRunner:
+    """Answer requests from now on. End it with cleanup()."""
+    runner = web.AppRunner(make_app(parts, static), access_log=None, shutdown_timeout=0.2)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, host, port).start()
+    except OSError as error:
+        await runner.cleanup()
+        raise UserError(f"❌ {port} numaralı port açılamadı: {error.strerror}") from error
+    return runner
+
+
+def make_app(parts: Parts, static: Path) -> web.Application:
+    app = web.Application(middlewares=[guard])
+    app.on_response_prepare.append(add_headers)
+    app[PARTS] = parts
+    app.router.add_get("/health", _health)
+    app.router.add_get("/api/bootstrap", _bootstrap)
+    _add_panel(app, static)
+    return app
+
+
+async def _health(request: web.Request) -> web.Response:
+    """Only tells that the process answers. Without Discord the bot must not count as unhealthy:
+    Traefik would take the panel away, which shows what is wrong."""
+    return web.Response(text="ok")
+
+
+async def _bootstrap(request: web.Request) -> web.Response:
+    """What the panel has to know first, and what never changes while the bot runs."""
+    discord = request.app[PARTS].discord
+    return web.json_response(
+        {
+            "build": request.app[BUILD],
+            "connected": discord.connected,
+            # As text: JavaScript rounds numbers of this size.
+            "guilds": [
+                {"id": str(guild.id), "name": guild.name, "icon": guild.icon}
+                for guild in discord.guilds()
+            ],
+            "filters": [{"name": name, "label": label} for name, (label, *_) in FILTERS.items()],
+            "loops": LOOP_MODES,
+            "max_volume": MAX_VOLUME,
+            "max_crossfade": MAX_CROSSFADE,
+        }
+    )
+
+
+def _add_panel(app: web.Application, static: Path) -> None:
+    """The page is read once, so that it always is the one that `build` tells of."""
+    try:
+        page = (static / "index.html").read_bytes()
+    except FileNotFoundError:
+        page = None
+    app[BUILD] = hashlib.sha256(page).hexdigest()[:12] if page is not None else ""
+
+    async def index(request: web.Request) -> web.Response:
+        if page is None:
+            return web.Response(status=503, text="Panel bu kurulumda yok.")
+        return web.Response(
+            body=page,
+            content_type="text/html",
+            charset="utf-8",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    app.router.add_get("/", index)
+    if (static / "assets").is_dir():
+        app.router.add_static("/assets", static / "assets")
+        app.on_response_prepare.append(_keep_assets)
+
+
+async def _keep_assets(request: web.Request, response: web.StreamResponse) -> None:
+    """Their names change with their content, so browsers never have to ask again."""
+    if request.path.startswith("/assets/") and response.status < 400:
+        response.headers["Cache-Control"] = "max-age=31536000, immutable"

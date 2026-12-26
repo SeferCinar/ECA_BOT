@@ -74,8 +74,8 @@ da yalnızca yazan görür.
 - GHCR paketi gizliyse sunucuda bir kez `docker login ghcr.io` gerekir ya da paket herkese açık
   yapılır.
 - Aynı token ile iki bot çalıştırma: v1 açıkken denemek için ayrı bir test botu kullan.
-- Dışarıya port açılmaz. Bot, Docker ağı içinde 8080'i dinler; `/health` bağlıyken 200, değilken
-  503 döner.
+- Dışarıya port açılmaz. Bot, Docker ağı içinde 8080'i dinler. `/health`, Discord bağlantısı kopukken
+  de 200 döner: Coolify'daki "Healthy" yalnızca botun yanıt verdiğini söyler.
 - Bütün veriler `eca-data` adlı volume'dadır ve deploy'lar arasında kalır.
 
 ## Veri klasörü
@@ -161,7 +161,7 @@ açılmaz, eski kopya da geri konur. O günden sonraki ayarlar, listeler ve geç
 | `DISCORD_TOKEN` | – | Zorunlu |
 | `POT_PROVIDER_BASE_URL` | boş | PO token servisinin adresi; boşsa kullanılmaz |
 | `DATA_DIR` | `data` | Veri klasörü; imajda `/app/data` |
-| `PORT` | `8080` | `/health` portu |
+| `PORT` | `8080` | Web sunucusunun portu (`/health`) |
 
 Compose dosyası yalnızca ilk ikisini bota iletir.
 
