@@ -133,6 +133,9 @@ class Notices:
             self._returned[event.guild_id] = now
         elif event.kind in YOUTUBE_KINDS:
             self._tell_about_youtube(event, now)
+        elif event.kind == "youtube_news_withdrawn":
+            self._latest = None  # what waits for its next attempt is outdated now
+            self._kept.clear()
         elif event.kind == "setting_changed" and event.data["key"] == "alert_channel":
             self._post_kept(event.guild_id)
 

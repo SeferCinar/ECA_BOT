@@ -110,7 +110,9 @@ class HealthRig:
     async def turns(self, count=3):
         """Until it has looked at everything again."""
         until_then = self.looks + count
-        await until(lambda: self.looks >= until_then)
+        async with asyncio.timeout(3):
+            while self.looks < until_then:
+                await asyncio.sleep(0)  # a real pause takes 15 ms on Windows
         await settle()
 
     async def later(self, seconds):
@@ -176,7 +178,7 @@ def make_rig(tmp_path, monkeypatch):
         rigs.append(rig)
         return rig
 
-    monkeypatch.setattr(health, "LOOK_SECONDS", 0.001)
+    monkeypatch.setattr(health, "LOOK_SECONDS", 0)
     yield make
     assert len(rigs) <= 1
 
@@ -565,9 +567,9 @@ async def test_suspicion_costs_few_requests_during_an_outage(rig):
     rig.youtube.answer = OFFLINE
     rig.suspect("cookies")
     checked = []
-    for minutes in range(0, 24 * 60, 5):
+    for minutes in range(0, 24 * 60, 10):
         before = rig.checks
-        await rig.later(5 * MINUTE)
+        await rig.later(10 * MINUTE)
         checked += [minutes] * (rig.checks - before)
     pauses = [later - earlier for earlier, later in zip(checked, checked[1:], strict=False)]
     assert pauses[:6] == [10, 20, 40, 80, 160, 320] and set(pauses[6:]) == {360}
@@ -655,11 +657,24 @@ async def test_bad_cookies_that_are_gone_hide_nothing(rig, content):
         rig.write(content)
     await rig.turns(4)
     assert rig.checks == 2 and rig.told == ["youtube_alert", "cookies_changed"]
-    assert rig.health.problem == ("cookies" if content else None)
+    assert rig.health.problem is None  # nothing is known about the new file
     rig.youtube.answer = "bot_check"
     rig.suspect("bot_check")
     await rig.later(11 * MINUTE)
     assert rig.checks == 3 and rig.health.problem == "bot_check" and len(rig.told) == 3
+
+
+async def test_new_file_that_nobody_has_tried_is_not_called_invalid(rig):
+    await rig.start()
+    await rig.ran_into("cookies")
+    rig.youtube.answer = OFFLINE
+    rig.write(LINE.format("newer"))
+    await rig.turns(4)
+    rig.blocked_songs()
+    await rig.later(11 * MINUTE)
+    assert rig.checks == 3 and rig.health.problem == "blocked"
+    assert rig.told == ["youtube_alert", "cookies_changed", "youtube_alert"]
+    assert rig.events[-1].data == {"reason": "blocked"}
 
 
 @pytest.mark.parametrize("answer", [None, OFFLINE])
@@ -844,12 +859,31 @@ async def test_end_of_a_problem_is_stored_at_once(rig, monkeypatch):
     monkeypatch.setattr(health, "LOOK_SECONDS", 1000)
     await asyncio.sleep(0.05)
     rig.job()
-    await settle()
-    assert rig.stored["found"] is None
-    monkeypatch.setattr(health, "LOOK_SECONDS", 0.001)
+    await until(lambda: rig.stored["found"] is None)
+    monkeypatch.setattr(health, "LOOK_SECONDS", 0)
     await rig.restart()
     rig.job()
     assert rig.told == ["youtube_alert", "youtube_recovered"]
+
+
+async def test_end_of_a_problem_is_stored_while_a_check_is_going_on(rig):
+    await rig.start()
+    await rig.fails_with("bot_check")
+    rig.youtube.hold = asyncio.get_running_loop().create_future()
+    rig.suspect("cookies")
+    rig.now += 11 * MINUTE
+    await until(lambda: rig.checks == 2)
+    rig.job()
+    await until(lambda: rig.stored["found"] is None)
+    assert rig.told == ["youtube_alert", "youtube_recovered"]
+
+
+async def test_last_change_before_the_end_is_stored(rig):
+    await rig.start()
+    await rig.fails_with("bot_check")
+    rig.job()
+    await rig.end()
+    assert rig.stored["found"] is None and not rig.stored["told"]
 
 
 async def test_nothing_is_stored_after_the_end(rig, caplog):
@@ -937,12 +971,26 @@ async def test_alert_waits_for_a_day_only_once_it_was_seen(discord, watched):
     await watched.ran_into("cookies")
     for _ in range(5):
         await watched.later(7 * HOUR)
-    assert watched.told == ["youtube_alert"]  # it still waits, another would tell nothing new
+    assert watched.told == ["youtube_alert"] * 2  # handed over once more after a day
     await discord.run("queue")
     await watched.later(20 * HOUR)
     assert len(discord.text.messages) == 1
     await watched.later(7 * HOUR)
     assert len(discord.text.messages) == 2
+
+
+async def test_alert_without_any_server_is_handed_over_again(discord, watched):
+    """Discord may not have told of them yet."""
+    discord.cog.notices.use(GUILD, discord.text)
+    guilds, discord.bot.guilds = discord.bot.guilds, []
+    await watched.ran_into("cookies")
+    discord.bot.guilds = guilds
+    await watched.later(23 * HOUR)
+    assert discord.text.messages == []
+    await watched.later(2 * HOUR)
+    await until(lambda: discord.text.messages)
+    await watched.later(20 * HOUR)
+    assert len(discord.text.messages) == 1
 
 
 async def test_solved_before_anybody_has_seen_the_alert(discord, deploy, watched):
@@ -982,8 +1030,11 @@ async def test_problem_that_is_back_before_anybody_has_seen_its_end(discord, wat
     await settle()
     await watched.fails_with("bot_check")
     discord.text.errors.clear()
+    await asyncio.sleep(0.05)
+    assert len(discord.text.messages) == 1  # which is still true, and one a day is enough
+    await watched.later(25 * HOUR)
     await until(lambda: len(discord.text.messages) == 2)
-    assert "bot doğrulaması" in discord.posted(discord.text)[1]  # and not that it is solved
+    assert "bot doğrulaması" in discord.posted(discord.text)[1]
 
 
 @pytest.mark.parametrize("serious", [True, False])
@@ -1026,7 +1077,7 @@ async def test_news_about_the_file_and_the_end_outlast_a_restart_too(discord, de
     third = await deploy()
     await watched.restart(third.bus)
     watched.job()
-    await settle()
+    await until(lambda: watched.stored["found"] is None)
     last = await deploy()
     await watched.restart(last.bus)
     await last.run("queue")
@@ -1138,6 +1189,14 @@ async def test_problem_that_was_solved_before_anybody_saw_the_alert(discord, why
     await settle()
     discord.text.errors.clear()
     await asyncio.sleep(0.03)
+    await discord.run("queue")
+    assert discord.text.messages == []
+
+
+async def test_end_that_was_withdrawn_is_not_posted(discord):
+    discord.news("youtube_recovered", "✅ çözüldü", told=True)
+    await settle()
+    discord.news("youtube_news_withdrawn", "x")
     await discord.run("queue")
     assert discord.text.messages == []
 

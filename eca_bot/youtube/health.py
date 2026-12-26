@@ -115,7 +115,8 @@ class Health:
 
     Every check is a request to YouTube, so there are few. Emits "youtube_alert",
     "youtube_recovered" and "cookies_changed", and again after a restart if no
-    "youtube_news_posted" came back: only then has somebody seen it.
+    "youtube_news_posted" came back: only then has somebody seen it. "youtube_news_withdrawn"
+    says that the last news are no longer true.
 
     Songs mostly come in another way than the video of a check. So what only a check has run into
     is no alert, except for bad cookies.
@@ -153,6 +154,7 @@ class Health:
 
     async def run(self) -> None:
         """Until it is cancelled. Nothing else ends it."""
+        storing = asyncio.create_task(self._store_changes())
         try:
             while True:
                 if self._state is None:
@@ -160,20 +162,21 @@ class Health:
                 if self._state is not None:
                     await self._try(self._look_at_the_file)
                     await self._try(self._check_if_due)
-                await self._pause()
+                    self._tell_again()
+                await asyncio.sleep(LOOK_SECONDS)
         finally:
+            storing.cancel()
+            await asyncio.wait([storing])
+            while self._unsaved.is_set() and await self._try(self._save):
+                pass
             self._state = None  # nothing could be stored any more
 
-    async def _pause(self) -> None:
-        """Until the next look. What happens meanwhile is stored at once, a restart may be near."""
-        end = time.monotonic() + LOOK_SECONDS
-        while (left := end - time.monotonic()) > 0:
-            try:
-                await asyncio.wait_for(self._unsaved.wait(), left)
-            except TimeoutError:
-                return
+    async def _store_changes(self) -> None:
+        """At once, also while a check is going on: a restart may be near."""
+        while True:
+            await self._unsaved.wait()
             if not await self._try(self._save):
-                await asyncio.sleep(end - time.monotonic())
+                await asyncio.sleep(LOOK_SECONDS)
 
     async def _try(self, step: Callable[[], Awaitable[None]]) -> bool:
         """Log what goes wrong, once per streak. Returns whether nothing did."""
@@ -205,7 +208,7 @@ class Health:
         self._unsaved.clear()
         try:
             await self._meta.set(KEY, json.dumps(asdict(self._state)))
-        except Exception:
+        except BaseException:  # also if it was cancelled
             self._unsaved.set()
             raise
 
@@ -217,21 +220,19 @@ class Health:
         if self._seen == self._state.file or self._seen != before:
             return
         self._state.file, self._state.untested = self._seen, True
+        if self._state.found == "cookies":
+            self._learn(None, self._state.songs_blocked)  # it was about the file before
         self._youtube.renew()
         if not await self._check():
             self._tell_not_checked(await asyncio.to_thread(_condition, self._cookies))
 
     def _tell_not_checked(self, condition: str) -> None:
-        state = self._state
         if condition != _USABLE:
-            state.untested = False  # there is nothing to find out
-            if state.found == "cookies":
-                self._learn(None, state.songs_blocked)  # it was about cookies that are gone
-        if condition == _USABLE:
-            self._tell_changed(_NOT_CHECKED, condition, "warning")
-        else:
+            self._state.untested = False  # there is nothing to find out
             text = _NOT_USABLE[condition] + _TROUBLE.get(self.problem, "")
             self._tell_changed(text, condition, "warning", self.problem)
+        else:
+            self._tell_changed(_NOT_CHECKED, condition, "warning")
 
     def _tell_changed(
         self, text: str, condition: str, level: str, reason: str | None = None
@@ -285,10 +286,7 @@ class Health:
     def _suspect(self, reason: str) -> None:
         """Have it checked, unless it is known, or something that explains it."""
         state, problem = self._state, self.problem
-        if problem == "cookies":
-            known = not state.untested  # else it is about the file before
-        else:
-            known = problem is not None and state.serious
+        known = problem == "cookies" or (problem is not None and state.serious)
         if known and ACCESS_PROBLEMS.index(problem) <= ACCESS_PROBLEMS.index(reason):
             return
         if reason not in state.trouble:
@@ -394,13 +392,21 @@ class Health:
         self._tell_changed(text, condition, "info" if fine else "warning", problem)
 
     def _alert(self, condition: str = _USABLE) -> None:
-        """Once a day for each problem. But people must not be left with older news that they are
-        yet to see."""
-        state, problem = self._state, self.problem
-        if state.waiting is not None:
-            if state.waiting["data"]["reason"] == problem and not state.waiting["end"]:
-                return
-        elif not self._is_over(state.alerts.get(problem, -math.inf), ALERT_INTERVAL):
+        """Once a day for each problem."""
+        state, problem, waiting = self._state, self.problem, self._state.waiting
+        if waiting and waiting["data"]["reason"] == problem and not waiting["end"]:
+            return
+        if not self._is_over(state.alerts.get(problem, -math.inf), ALERT_INTERVAL):
+            if waiting and waiting["kind"] == "youtube_recovered":
+                # Without it the last that people have read is true again.
+                state.waiting = None
+                self._unsaved.set()
+                self._bus.emit(
+                    "youtube_news_withdrawn",
+                    "↩️ YouTube sorunu geri geldi, çözüldü haberi verilmedi.",
+                    level="debug",
+                    reason=problem,
+                )
             return
         text = _ALERTS[problem]
         if problem == "bot_check" and condition != _USABLE:
@@ -424,12 +430,19 @@ class Health:
         # With no problem left the news are the end of the last one.
         news = {"kind": kind, "text": text, "level": level, "data": data}
         self._state.waiting = news | {"end": self.problem is None}
-        self._unsaved.set()
         self._emit_waiting()
 
     def _emit_waiting(self) -> None:
         news = self._state.waiting
+        news["handed_over"] = self._clock()
+        self._unsaved.set()
         self._bus.emit(news["kind"], news["text"], level=news["level"], **news["data"])
+
+    def _tell_again(self) -> None:
+        """What nobody took: there may have been no server just then."""
+        news = self._state.waiting
+        if news is not None and self._is_over(news["handed_over"], ALERT_INTERVAL):
+            self._emit_waiting()
 
     def _was_seen(self, kind: str, reason: str | None) -> None:
         """At least one server has these news."""
@@ -437,7 +450,9 @@ class Health:
         waiting = state.waiting
         if waiting and (waiting["kind"], waiting["data"]["reason"]) == (kind, reason):
             state.told, state.waiting = state.told and not waiting["end"], None
-        if kind != "youtube_recovered" and reason is not None:
+        if kind == "youtube_recovered":
+            state.told = False  # also if it was withdrawn while it was being sent
+        elif reason is not None:
             state.told = True
             if self.problem is not None:
                 state.alerts[reason] = self._clock()
