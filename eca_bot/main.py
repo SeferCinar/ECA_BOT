@@ -20,6 +20,7 @@ from eca_bot.core.events import EventBus
 from eca_bot.core.settings import Settings
 from eca_bot.discord_ui.cog import MusicCog
 from eca_bot.discord_ui.replies import DISCORD_ERRORS
+from eca_bot.discord_ui.settings_cog import SettingsCog
 from eca_bot.logs import log_events, set_up_logging
 from eca_bot.player.player import Player
 from eca_bot.player.ticker import Ticker
@@ -130,8 +131,9 @@ class App:
         self.bot.add_listener(self._on_ready, "on_ready")
         self.bot.add_listener(self._on_resumed, "on_resumed")
         self.bot.add_listener(self._on_disconnect, "on_disconnect")
-        self.cog = MusicCog(self.bot, self.commands, self.recorder)
+        self.cog = MusicCog(self.bot, self.commands, settings, self.recorder)
         self.bot.add_cog(self.cog)
+        self.bot.add_cog(SettingsCog(self.commands, settings, self.cog.notices))
         self.web = await serve_health(lambda: self.ready, config.port)
         self._connecting = True
         await self.bot.start(config.token)

@@ -12,12 +12,15 @@ from discord_fakes import (
     FakeVoiceChannel,
 )
 from disnake.ext import commands as ext
+from disnake.ext.commands.params import call_param_func
 from fakes import MemoryStore, Rig, settle
 from test_commands import FakeYouTube
 
 from eca_bot.core.commands import Commands
 from eca_bot.core.settings import Settings
+from eca_bot.discord_ui import channels
 from eca_bot.discord_ui.cog import MusicCog
+from eca_bot.discord_ui.settings_cog import SettingsCog
 
 
 class FakeRecorder:
@@ -41,15 +44,22 @@ class DiscordRig(Rig):
         self.guild = FakeGuild()
         self.voice = FakeVoiceChannel(self.guild)
         self.other_voice = FakeVoiceChannel(self.guild, "Oyun", 71)
-        self.text = FakeTextChannel()
+        self.text = FakeTextChannel(80, self.guild)
+        channels._unusable.clear()  # the ids are the same in every test
         self.ali = FakeMember(self.guild, 1, "Ali").enter(self.voice)
         self.veli = FakeMember(self.guild, 7, "Veli")
         self.recorder = FakeRecorder()
         self.views = []
         self.inters = []
-        self.cog = MusicCog(
-            SimpleNamespace(add_view=self.views.append), self.commands, self.recorder
+        self.bot = SimpleNamespace(
+            add_view=self.views.append,
+            get_guild={GUILD: self.guild}.get,
+            all_slash_commands={},
         )
+        self.cog = MusicCog(self.bot, self.commands, self.settings, self.recorder)
+        self.settings_cog = SettingsCog(self.commands, self.settings, self.cog.notices)
+        for cog in (self.cog, self.settings_cog):
+            self.bot.all_slash_commands |= {c.name: c for c in cog.get_slash_commands()}
 
     def inter(self, author=None, channel=None, **options):
         self.inters.append(FakeInteraction(author or self.ali, channel or self.text, **options))
@@ -63,6 +73,18 @@ class DiscordRig(Rig):
             await getattr(self.cog, name).callback(self.cog, inter, **args)
         except Exception as error:
             await self.cog.cog_slash_command_error(inter, ext.CommandInvokeError(error))
+        await settle()
+        return inter
+
+    async def configure(self, sub_command, /, inter=None, **options):
+        """Use a sub command of /settings the way disnake does, with the defaults of options."""
+        cog, inter = self.settings_cog, inter or self.inter()
+        await cog.cog_before_slash_command_invoke(inter)
+        try:
+            await cog.settings.callback(cog, inter)
+            await call_param_func(getattr(cog, sub_command).callback, inter, cog, **options)
+        except Exception as error:
+            await cog.cog_slash_command_error(inter, ext.CommandInvokeError(error))
         await settle()
         return inter
 

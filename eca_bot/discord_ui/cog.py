@@ -7,6 +7,7 @@ from disnake.ext import commands as ext
 
 from eca_bot.core.commands import Commands
 from eca_bot.core.errors import UserError
+from eca_bot.core.settings import Settings
 from eca_bot.core.texts import NOTHING_PLAYING, format_time
 from eca_bot.discord_ui.card import CardView, build_embed, next_loop_mode
 from eca_bot.discord_ui.card_manager import CardManager
@@ -55,24 +56,30 @@ _LOOP_REPLIES = {
 class MusicCog(
     ext.Cog, slash_command_attrs={"contexts": disnake.InteractionContextTypes(guild=True)}
 ):
-    def __init__(self, bot: ext.InteractionBot, commands: Commands, recorder: Recorder) -> None:
+    def __init__(
+        self,
+        bot: ext.InteractionBot,
+        commands: Commands,
+        settings: Settings,
+        recorder: Recorder,
+    ) -> None:
         self._bot = bot
         self._commands = commands
         self._recorder = recorder
-        self._cards = CardManager(commands)
+        self._cards = CardManager(bot, commands, settings)
         self._card_view: CardView | None = None
-        self._notices = Notices(commands)
+        self.notices = Notices(bot, commands, settings)
         self._closing: asyncio.Task | None = None
 
     async def cog_load(self) -> None:
         self._card_view = CardView(self._commands)
         self._bot.add_view(self._card_view)
         self._cards.start()
-        self._notices.start()
+        self.notices.start()
 
     async def close(self) -> None:
         """Finish the cards. To be awaited before the bot closes; disnake only unloads cogs."""
-        self._notices.stop()
+        self.notices.stop()
         await self._cards.stop()
 
     def cog_unload(self) -> None:
@@ -83,7 +90,7 @@ class MusicCog(
     async def cog_before_slash_command_invoke(
         self, inter: disnake.ApplicationCommandInteraction
     ) -> None:
-        self._notices.use(inter.guild_id, inter.channel)
+        self.notices.use(inter.guild_id, inter.channel)
 
     async def cog_slash_command_error(
         self, inter: disnake.ApplicationCommandInteraction, error: Exception
@@ -357,4 +364,4 @@ class MusicCog(
 
     @ext.slash_command(description="Tüm komutlar hakkında bilgi göster")
     async def help(self, inter: disnake.ApplicationCommandInteraction):
-        await answer(inter, embed=help_embed(self.get_slash_commands()))
+        await answer(inter, embed=help_embed(self._bot.all_slash_commands.values()))

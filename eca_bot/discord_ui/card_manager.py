@@ -2,12 +2,16 @@
 
 import asyncio
 import logging
+from collections.abc import Callable
+from functools import partial
 
 import disnake
 
 from eca_bot.core.commands import Commands
 from eca_bot.core.events import Event
+from eca_bot.core.settings import Settings
 from eca_bot.discord_ui.card import build_embed, card_buttons, stopped_embed
+from eca_bot.discord_ui.channels import chosen_channel
 from eca_bot.discord_ui.replies import DISCORD_ERRORS, NO_MENTIONS
 from eca_bot.discord_ui.text import title_of
 from eca_bot.model import QueueItem
@@ -24,10 +28,12 @@ IN_SIGHT = 5  # a card this many messages up is still seen
 
 
 class CardManager:
-    """One card per guild, where music was last asked for."""
+    """One card per guild, in the channel chosen for it or else where music was last asked for."""
 
-    def __init__(self, commands: Commands) -> None:
+    def __init__(self, bot: disnake.Client, commands: Commands, settings: Settings) -> None:
+        self._bot = bot
         self._commands = commands
+        self._settings = settings
         self._cards: dict[int, _Card] = {}
         self._running = False
         self._subscribed = False
@@ -53,12 +59,14 @@ class CardManager:
                 card.cancel()
 
     def use(self, guild_id: int, channel: disnake.abc.Messageable) -> None:
-        """Show the card in `channel` from now on."""
+        """Show the card in `channel` from now on, unless another one is chosen for it."""
         if not self._running:
             return
         card = self._cards.get(guild_id)
         if card is None:
-            card = self._cards[guild_id] = _Card(self._commands.player(guild_id), channel)
+            chosen = partial(chosen_channel, self._bot, self._settings, guild_id, "card_channel")
+            card = _Card(self._commands.player(guild_id), channel, chosen)
+            self._cards[guild_id] = card
         card.channel = channel
         card.refresh()
 
@@ -82,8 +90,15 @@ class CardManager:
 class _Card:
     """A single task sends and edits, so nothing overlaps. It ends when there is nothing to do."""
 
-    def __init__(self, player: Player, channel: disnake.abc.Messageable) -> None:
+    def __init__(
+        self,
+        player: Player,
+        channel: disnake.abc.Messageable,
+        chosen: Callable[[], disnake.abc.Messageable | None],
+    ) -> None:
+        """`chosen` gives the channel that goes before `channel`, if there is one right now."""
         self.channel = channel
+        self._chosen = chosen
         self.failure: str | None = None
         self.failed_op: str | None = None  # of the play that failed, until its end is announced
         self._player = player
@@ -174,7 +189,10 @@ class _Card:
                 self._log(error)
                 self._forget()
         if self._player.current is not None:
-            self._message = await self._show(self.channel.send)
+            self._message = await self._show(self._place().send)
+
+    def _place(self) -> disnake.abc.Messageable:
+        return self._chosen() or self.channel
 
     async def _show(self, send) -> disnake.Message:
         """Send or edit with the state as it is at this moment."""
@@ -193,12 +211,13 @@ class _Card:
         song, message = self._player.current, self._message
         if song is None:
             return True
-        if message.channel.id != self.channel.id:
+        place = self._place()
+        if message.channel.id != place.id:
             return False
         if song is self._shown:
             return True
         try:
-            recent = [seen.id async for seen in self.channel.history(limit=IN_SIGHT)]
+            recent = [seen.id async for seen in place.history(limit=IN_SIGHT)]
         except DISCORD_ERRORS as error:
             logger.debug("could not look for the card: %s", error)
             return False

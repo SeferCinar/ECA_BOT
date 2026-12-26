@@ -13,6 +13,7 @@ GUILD = 5
 ALL = disnake.Permissions(
     view_channel=True, connect=True, speak=True, move_members=False, mute_members=False
 )
+WRITE = disnake.Permissions(view_channel=True, send_messages=True, embed_links=True)
 
 
 def check(method, payload):
@@ -53,6 +54,7 @@ class FakeGuild:
     def __init__(self):
         self.id = GUILD
         self.members = {}
+        self.channels = {}  # text channels by id
         self.voice_client = None
         self.moves = []  # channels the bot asked Discord for; None is leaving
         self.offline = None  # an exception, or "silent": disnake can drop what it should send
@@ -60,6 +62,9 @@ class FakeGuild:
 
     def get_member(self, id):
         return self.members.get(id)
+
+    def get_channel(self, id):
+        return self.channels.get(id)
 
     async def change_voice_state(self, *, channel):
         if isinstance(self.offline, Exception):
@@ -179,14 +184,21 @@ class FakeMessage:
 
 
 class FakeTextChannel:
-    """`errors[request]` is raised by every such request."""
+    """`errors[request]` is raised by every such request. With a guild, the bot finds it by id."""
 
-    def __init__(self, id=80):
-        self.id = id
+    def __init__(self, id=80, guild=None, name="sohbet"):
+        self.id, self.guild, self.name = id, guild, name
+        self.permissions = WRITE
+        if guild is not None:
+            guild.channels[id] = self
         self.messages = []
         self.requests = []
         self.errors = {}
         self.busy = 0
+
+    def permissions_for(self, member):
+        assert member is self.guild.me
+        return self.permissions
 
     async def request(self, name):
         self.requests.append(name)

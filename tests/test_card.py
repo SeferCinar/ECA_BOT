@@ -1,7 +1,9 @@
 import asyncio
+import logging
 
+import disnake
 import pytest
-from discord_fakes import FakeTextChannel, forbidden, http_error
+from discord_fakes import WRITE, FakeTextChannel, forbidden, http_error
 from discord_rig import GUILD, DiscordRig, until
 from fakes import settle, song
 
@@ -26,7 +28,7 @@ async def rig():
 async def carded(rig, monkeypatch):
     """A plays, B and C wait, and the card is in rig.text."""
     monkeypatch.setattr(card_manager, "MIN_INTERVAL", INTERVAL)
-    rig.manager = CardManager(rig.commands)
+    rig.manager = CardManager(rig.bot, rig.commands, rig.settings)
     rig.manager.start()
     rig.manager.use(GUILD, rig.text)
     await rig.play(song("A"), song("B"), song("C"))
@@ -419,6 +421,72 @@ async def test_card_that_cannot_be_deleted_loses_its_buttons(carded):
     rig.manager.use(GUILD, newer)
     await quiet(rig)
     assert new.requests.count("edit") == 1 and len(newer.messages) == 1
+
+
+# --- A channel of its own ---
+
+
+@pytest.fixture
+def chosen(rig):
+    return FakeTextChannel(90, rig.guild)
+
+
+async def choose(rig, channel_id):
+    await rig.settings.set(GUILD, "card_channel", channel_id)
+    rig.player.set_volume(5)  # any news for the card
+    await quiet(rig)
+
+
+async def test_card_goes_to_its_channel(carded, chosen):
+    rig = carded
+    await choose(rig, chosen.id)
+    assert rig.text.messages == [] and len(chosen.messages) == 1  # moved, not doubled
+
+    other = FakeTextChannel(81, rig.guild)
+    rig.manager.use(GUILD, other)  # a command somewhere else does not move it
+    await quiet(rig)
+    rig.player.skip(Requester(1, "Ali"))
+    await quiet(rig)
+    assert other.messages == [] and rig.text.messages == []
+    assert chosen.messages[-1].shown["embed"].title == "B"
+
+    await choose(rig, None)
+    assert chosen.messages == [] and len(other.messages) == 1
+
+
+@pytest.mark.parametrize("trouble", ["deleted", "closed", "without embeds"])
+async def test_deleted_card_channel_falls_back(carded, chosen, caplog, trouble):
+    rig = carded
+    await choose(rig, chosen.id)
+    if trouble == "deleted":
+        del rig.guild.channels[chosen.id]
+        chosen.messages.clear()
+    else:
+        right = "send_messages" if trouble == "closed" else "embed_links"
+        chosen.permissions = disnake.Permissions(WRITE.value)
+        setattr(chosen.permissions, right, False)
+    caplog.clear()
+    for volume in range(3):
+        rig.player.set_volume(volume)
+        await quiet(rig)
+    rig.player.skip(Requester(1, "Ali"))
+    await quiet(rig)
+    assert shown(rig).title == "B" and chosen.messages == []
+    (record,) = caplog.records
+    assert record.levelno == logging.WARNING and str(chosen.id) in record.getMessage()
+
+    rig.guild.channels[chosen.id], chosen.permissions = chosen, WRITE
+    rig.player.set_volume(9)
+    await quiet(rig)
+    assert rig.text.messages == [] and len(chosen.messages) == 1
+
+
+async def test_old_card_in_a_closed_channel_loses_its_buttons(carded, chosen):
+    rig = carded
+    (old,) = rig.text.messages
+    rig.text.errors["delete"] = forbidden()
+    await choose(rig, chosen.id)
+    assert old.shown["components"] == [] and len(chosen.messages) == 1
 
 
 # --- Addresses ---

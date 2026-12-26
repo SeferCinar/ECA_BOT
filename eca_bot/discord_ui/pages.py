@@ -1,21 +1,26 @@
 """What replies show: embeds and texts, all within the limits of Discord."""
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from typing import Any
 
 import disnake
 from disnake.ext import commands as ext
 
 from eca_bot.core.commands import Added
 from eca_bot.core.events import Event
+from eca_bot.core.settings import SETTINGS
 from eca_bot.core.texts import format_time
 from eca_bot.discord_ui.text import plain_title, safe, title_of
 from eca_bot.model import QueueItem, Track
+from eca_bot.player.audio import FILTERS
 from eca_bot.player.player import Player
 
 RESULTS = 5
 PAGE = 10
 
 _LEVEL_SIGNS = {"debug": "⚪", "info": "🟢", "warning": "🟡", "error": "🔴"}
+_LOOP_NAMES = {"off": "kapalı", "song": "şarkı", "queue": "kuyruk"}
+_LAST_CHANNEL = "son komutun yazıldığı kanal"
 
 
 def added_text(added: Added) -> str:
@@ -92,17 +97,64 @@ def logs_embed(events: list[Event]) -> disnake.Embed:
     )
 
 
+def _switch(on: bool) -> str:
+    return "açık" if on else "kapalı"
+
+
+def _channel(empty: str) -> Callable[[int | None], str]:
+    return lambda channel_id: empty if channel_id is None else f"<#{channel_id}>"
+
+
+# What each setting is called and how its value reads.
+_SETTING_LINES: dict[str, tuple[str, Callable[[Any], str]]] = {
+    "volume": ("Ses seviyesi", lambda level: f"%{level}"),
+    "crossfade": ("Şarkı geçişi", lambda seconds: f"{seconds} sn" if seconds else "kapalı"),
+    "normalize": ("Ses eşitleme", _switch),
+    "autoplay": ("Autoplay", _switch),
+    "loop": ("Döngü", _LOOP_NAMES.get),
+    "filter": ("Filtre", lambda name: FILTERS[name][0] if name else "kapalı"),
+    "leave_after": (
+        "Boş kanaldan ayrılma",
+        lambda minutes: f"{minutes} dakika sonra" if minutes else "hiç",
+    ),
+    "leave_channel": ("Ayrılma mesajının kanalı", _channel("yok, mesaj yazılmaz")),
+    "leave_message": ("Ayrılma mesajı", lambda text: safe(text, 1000)),
+    "card_channel": ("Kartın kanalı", _channel(_LAST_CHANNEL)),
+    "alert_channel": ("Uyarı kanalı", _channel(_LAST_CHANNEL)),
+    "alert_user": (
+        "Uyarıda etiketlenen",
+        lambda user_id: "kimse" if user_id is None else f"<@{user_id}>",
+    ),
+    "timezone": ("Saat dilimi", lambda name: f"`{name}`"),
+}
+
+
+def settings_embed(values: dict[str, Any]) -> disnake.Embed:
+    """`values` has all of SETTINGS."""
+    lines = []
+    for key, setting in SETTINGS.items():
+        label, show = _SETTING_LINES[key]
+        default = " (varsayılan)" if values[key] == setting.default else ""
+        lines.append(f"**{label}:** {show(values[key])}{default}")
+    return disnake.Embed(
+        title="⚙️ Ayarlar", description="\n".join(lines), color=disnake.Color.blurple()
+    )
+
+
 def help_embed(slash_commands: Iterable[ext.InvokableSlashCommand]) -> disnake.Embed:
+    usable = []
+    for command in slash_commands:  # one with sub commands cannot be used itself
+        usable += command.children.values() or [command]
     return disnake.Embed(
         title="🎵 Komutlar",
-        description="\n".join(map(_help_line, slash_commands)),
+        description="\n".join(map(_help_line, usable)),
         color=disnake.Color.blue(),
     )
 
 
-def _help_line(command: ext.InvokableSlashCommand) -> str:
+def _help_line(command: ext.InvokableSlashCommand | ext.SubCommand) -> str:
     options = "".join(
         f" {option.name}:" if option.required else f" [{option.name}:]"
-        for option in command.options
+        for option in command.body.options
     )
-    return f"`/{command.name}{options}` - {command.description}"
+    return f"`/{command.qualified_name}{options}` - {command.description}"

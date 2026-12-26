@@ -1,4 +1,4 @@
-"""Who is in which voice channel, and bringing the bot to the right one."""
+"""Bringing the bot to the right voice channel, and finding the text channels chosen for it."""
 
 import asyncio
 import logging
@@ -8,6 +8,7 @@ import disnake
 
 from eca_bot.core.commands import Commands
 from eca_bot.core.errors import UserError
+from eca_bot.core.settings import Settings
 from eca_bot.discord_ui.text import safe
 from eca_bot.discord_ui.voice import GuildVoiceClient, VoiceOutput, release
 from eca_bot.player.player import Player
@@ -28,6 +29,15 @@ _NOT_CONNECTED = "❌ Hiçbir ses kanalında değilim! Önce `/join` ya da `/pla
 _CONNECT_FAILED = "🔌 Ses kanalına bağlanamadım, birazdan tekrar dene."
 _LEAVE_FAILED = "🔌 Ses kanalından ayrılamadım, birazdan tekrar dene."
 _STAGE_SILENT = "❌ Bu sahne kanalında konuşmacı olamıyorum, başka bir ses kanalı seç!"
+
+# What it takes to write in a text channel. Without the first the bot has none of the others.
+_WRITING = {
+    "view_channel": "kanalını görme",
+    "send_messages": "kanalına mesaj gönderme",
+    "embed_links": "kanalına bağlantı yerleştirme",  # only for embeds
+}
+# What the log told last about a chosen text channel, by guild, channel and "with embeds".
+_unusable: dict[tuple[int, int, bool], str] = {}
 
 # One join, move or leave at a time in each guild.
 _locks: WeakKeyDictionary[Player, asyncio.Lock] = WeakKeyDictionary()
@@ -121,6 +131,52 @@ async def _leave_for_sure(guild: disnake.Guild) -> None:
     except Exception as error:
         logger.warning("could not leave a voice channel: %r", error)
         raise UserError(_LEAVE_FAILED) from error
+
+
+# --- Text channels ---
+
+
+def text_channel(
+    guild: disnake.Guild, channel_id: int | None, *, embeds: bool = False
+) -> disnake.abc.Messageable | None:
+    """The channel, or None if none was chosen, it is gone or the bot may not write there."""
+    if channel_id is None:
+        return None
+    channel, key = guild.get_channel(channel_id), (guild.id, channel_id, embeds)
+    trouble = "it is gone" if channel is None else _missing_right(channel, embeds)
+    if trouble is None:
+        _unusable.pop(key, None)
+        return channel
+    if _unusable.get(key) != trouble:  # a card asks again every few seconds
+        _unusable[key] = trouble
+        logger.warning(
+            "cannot use the chosen channel %s of guild %s: %s", channel_id, guild.id, trouble
+        )
+    return None
+
+
+def chosen_channel(
+    bot: disnake.Client, settings: Settings, guild_id: int, key: str
+) -> disnake.abc.Messageable | None:
+    """The text channel that the setting `key` names, if the bot can use it."""
+    guild = bot.get_guild(guild_id)
+    if guild is None:
+        return None
+    return text_channel(guild, settings.get(guild_id, key), embeds=key == "card_channel")
+
+
+def require_writable(channel: disnake.TextChannel, *, embeds: bool = False) -> None:
+    """Raise a UserError if text_channel() would refuse `channel`."""
+    if right := _missing_right(channel, embeds):
+        raise UserError(f"🚫 **{channel_name(channel)}** {_WRITING[right]} iznim yok!")
+
+
+def _missing_right(channel: disnake.abc.GuildChannel, embeds: bool) -> str | None:
+    allowed = channel.permissions_for(channel.guild.me)
+    for right in _WRITING:
+        if not getattr(allowed, right) and (embeds or right != "embed_links"):
+            return right
+    return None
 
 
 # --- Joining and moving ---

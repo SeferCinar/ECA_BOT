@@ -21,6 +21,7 @@ COMMANDS = (
     "join leave play search skip previous stop pause resume queue nowplaying seek loop "
     "filter crossfade volume remove clear shuffle autoplay logs help"
 ).split()
+SETTINGS = "show normalize leave card alerts timezone".split()
 
 
 @pytest.fixture
@@ -60,7 +61,7 @@ def is_private(inter):
 async def test_every_command_is_registered():
     flags = ext.CommandSyncFlags.none()
     bot = ext.InteractionBot(intents=disnake.Intents.none(), command_sync_flags=flags)
-    bot.add_cog(MusicCog(bot, Commands(None, EventBus(), None, None), None))
+    bot.add_cog(MusicCog(bot, Commands(None, EventBus(), None, None), None, None))
     await settle()
     assert sorted(command.name for command in bot.slash_commands) == sorted(COMMANDS)
     options = {}
@@ -594,6 +595,9 @@ async def test_help_lists_every_command(rig):
     text = inter.last["embed"].description
     assert all(f"`/{name}" in text for name in COMMANDS)
     assert "`/volume [vol:]`" in text and len(text) <= 4096
+    # Of a command with sub commands only those can be used.
+    assert all(f"`/settings {name}" in text for name in SETTINGS) and "`/settings`" not in text
+    assert "`/settings normalize state:`" in text and "`/settings card [channel:]`" in text
 
 
 # --- Queue ---
@@ -755,7 +759,7 @@ async def test_notice_waits_for_the_network(rig, short_retries, caplog):
     texts = {guild_id: FakeTextChannel(guild_id) for guild_id in (1, 2)}
     for guild_id, channel in texts.items():
         channel.errors["send"] = aiohttp.ClientConnectionError("no network")
-        rig.cog._notices.use(guild_id, channel)
+        rig.cog.notices.use(guild_id, channel)
         rig.bus.emit("voice_lost", "eski", guild_id=guild_id)
     await settle()
     rig.bus.emit("voice_lost", "yeni", guild_id=2)
@@ -777,11 +781,11 @@ async def test_notice_is_given_up(rig, short_retries, monkeypatch, end):
     if end == "limit":
         monkeypatch.setattr(notices, "RETRY_LIMIT", 0.03)
     rig.text.errors["send"] = OSError("no network")
-    rig.cog._notices.use(GUILD, rig.text)
+    rig.cog.notices.use(GUILD, rig.text)
     rig.bus.emit("voice_lost", "x", guild_id=GUILD)
     await asyncio.sleep(0.02)
     if end == "stop":
-        rig.cog._notices.stop()
+        rig.cog.notices.stop()
     elif end == "refused":
         rig.text.errors["send"] = forbidden()
     await asyncio.sleep(0.05)
@@ -790,6 +794,7 @@ async def test_notice_is_given_up(rig, short_retries, monkeypatch, end):
     rig.text.errors.clear()
     await asyncio.sleep(0.03)
     assert len(rig.text.requests) == count and posted(rig.text) == []
+    assert len(rig.of_kind("notice_not_sent")) == (0 if end == "stop" else 1)
 
 
 async def test_lost_voice_from_the_player_is_posted(playing):
