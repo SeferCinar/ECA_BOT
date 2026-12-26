@@ -1,0 +1,415 @@
+"""All YouTube work, done in a supervised child process (worker.py).
+
+A stuck or crashed extraction costs one process restart and can never stop the bot.
+"""
+
+import asyncio
+import heapq
+import json
+import logging
+import os
+import signal
+import subprocess
+import sys
+import time
+from collections import deque
+from collections.abc import Callable, Coroutine
+from dataclasses import asdict, dataclass, field
+from itertools import count
+from pathlib import Path
+
+from eca_bot.core.events import EventBus
+from eca_bot.core.redact import redact
+from eca_bot.model import Job, Priority, Stream, Track
+from eca_bot.youtube.errors import YouTubeError, classify
+
+logger = logging.getLogger(__name__)
+
+WORKER = [sys.executable, "-m", "eca_bot.youtube.worker"]
+LINE_LIMIT = 16 * 1024 * 1024  # a list of 500 songs is one line, far over asyncio's 64 KB
+EXIT_GRACE = 0.5  # seconds to wait for the exit code and the last error lines
+AUTH_PROBLEM_INTERVAL = 600.0
+
+_AUTH_TEXTS = {
+    "cookies": "YouTube çerezleri geçersiz, yenilenmeleri gerekiyor.",
+    "bot_check": "YouTube bot doğrulaması istiyor, oturumun yenilenmesi gerekiyor.",
+}
+
+
+@dataclass(eq=False, slots=True)
+class _Call:
+    id: int
+    name: str
+    args: dict
+    priority: Priority
+    op: str | None
+    future: asyncio.Future
+    started: float | None = None  # when it was first sent
+    retried: bool = False
+    timer: asyncio.TimerHandle | None = None
+
+    def __lt__(self, other: _Call) -> bool:
+        return (self.priority, self.id) < (other.priority, other.id)
+
+    @property
+    def seconds(self) -> float:
+        return 0.0 if self.started is None else round(max(0.0, time.time() - self.started), 2)
+
+
+@dataclass(eq=False, slots=True)
+class _Worker:
+    process: asyncio.subprocess.Process
+    ended: bool = False  # closed its output, takes no more jobs
+    error_lines: deque[str] = field(default_factory=lambda: deque(maxlen=20))
+
+    def kill(self) -> None:
+        if self.process.returncode is not None:
+            return
+        try:
+            if os.name == "posix":
+                # The worker leads its own group, so a stuck deno goes with it.
+                os.killpg(self.process.pid, signal.SIGKILL)
+            else:
+                self.process.kill()
+        except ProcessLookupError:
+            pass
+
+    async def read_errors(self) -> None:
+        while True:
+            try:
+                line = await self.process.stderr.readline()
+            except ValueError:
+                continue  # an endless line; dropped
+            if not line:
+                return
+            if text := redact(line.decode("utf-8", "replace").strip()):
+                self.error_lines.append(text[:500])
+                logger.debug("worker: %s", text)
+
+    async def finish(self, errors: asyncio.Task) -> None:
+        """Reap a process that closed its output, killing it if it stays."""
+        exited = asyncio.ensure_future(self.process.wait())
+        # Never without a time limit: a program it left behind can hold the pipes open.
+        for _ in range(2):
+            _, pending = await asyncio.wait({exited, errors}, timeout=EXIT_GRACE)
+            if not pending:
+                return
+            self.kill()
+        for task in pending:
+            task.cancel()
+
+
+class YouTube:
+    """Runs jobs in the worker, at most `slots` at once, the most urgent first.
+
+    Belongs to one event loop. State changes only in synchronous methods.
+    """
+
+    def __init__(
+        self,
+        bus: EventBus,
+        *,
+        cookies: Path | None = None,
+        pot_url: str | None = None,
+        proxy: str | None = None,
+        command: list[str] | None = None,
+        timeout: float = 45.0,
+        idle: float = 600.0,
+        slots: int = 2,
+    ) -> None:
+        self._bus = bus
+        self._command = command or WORKER
+        self._settings = {
+            "ECA_YOUTUBE_COOKIES": str(cookies or ""),
+            "ECA_YOUTUBE_POT_URL": pot_url or "",
+            "ECA_YOUTUBE_PROXY": proxy or "",
+        }
+        self._timeout = timeout
+        self._idle = idle
+        self._slots = slots
+        self._ids = count(1)
+        self._queue: list[_Call] = []  # heap
+        self._running: dict[int, _Call] = {}
+        self._worker: _Worker | None = None
+        self._starting = False
+        self._closed = False
+        self._idle_timer: asyncio.TimerHandle | None = None
+        self._tasks: set[asyncio.Task] = set()
+        self._auth_problems: dict[str, float] = {}  # reason -> when it was last reported
+
+    @property
+    def jobs(self) -> list[Job]:
+        """The jobs running right now."""
+        return [Job(call.name, call.started, call.op) for call in self._running.values()]
+
+    async def resolve(
+        self, track: Track, priority: Priority = Priority.NOW, op: str | None = None
+    ) -> Stream:
+        def convert(answer: dict) -> Stream:
+            return Stream(
+                url=answer["url"],
+                headers=answer["headers"],
+                track=Track(**answer["track"]),
+                expires_at=answer["expires_at"],
+            )
+
+        return await self._run("resolve", {"track": asdict(track)}, convert, priority, op)
+
+    async def search(self, query: str, limit: int = 5) -> list[Track]:
+        return await self._run("search", {"query": query, "limit": limit}, _tracks)
+
+    async def collection(self, ref: str, limit: int = 500) -> tuple[str, list[Track]]:
+        """Title and songs of a playlist, album or mix."""
+
+        def convert(answer: dict) -> tuple[str, list[Track]]:
+            return answer["title"], _tracks(answer)
+
+        return await self._run("collection", {"ref": ref, "limit": limit}, convert)
+
+    async def related(self, video_id: str, limit: int = 25) -> list[Track]:
+        args = {"video_id": video_id, "limit": limit}
+        return await self._run("related", args, _tracks, Priority.BACKGROUND)
+
+    async def close(self) -> None:
+        """End the process; callers still waiting get a YouTubeError."""
+        self._closed = True
+        waiting = [*self._running.values(), *self._queue]
+        self._running.clear()
+        self._queue.clear()
+        for call in waiting:
+            self._fail(call, YouTubeError("other", "the YouTube worker was closed"))
+        self._stop_worker()
+        self._update_idle_timer()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+
+    # --- Jobs ---
+
+    async def _run[T](
+        self,
+        name: str,
+        args: dict,
+        convert: Callable[[dict], T],
+        priority: Priority = Priority.USER,
+        op: str | None = None,
+    ) -> T:
+        if self._closed:
+            raise YouTubeError("other", "the YouTube worker is closed")
+        future = asyncio.get_running_loop().create_future()
+        call = _Call(next(self._ids), name, args, priority, op, future)
+        heapq.heappush(self._queue, call)
+        self._pump()
+        try:
+            answer = await future
+        except asyncio.CancelledError:
+            # A job that was already sent keeps its slot: the worker is still busy with it.
+            if call in self._queue:
+                self._queue.remove(call)
+                heapq.heapify(self._queue)
+                self._update_idle_timer()
+            raise
+        try:
+            return convert(answer)
+        except (AttributeError, KeyError, TypeError) as error:
+            raise YouTubeError("other", f"unexpected answer from the worker: {error!r}") from error
+
+    def _pump(self) -> None:
+        """Send waiting jobs as far as there is room, starting the worker if needed."""
+        if self._closed:
+            return
+        if self._worker is None:
+            if self._queue and not self._starting:
+                self._starting = True
+                self._spawn(self._start_worker())
+        elif not self._worker.ended:
+            while self._queue and len(self._running) < self._slots:
+                self._send(heapq.heappop(self._queue))
+        self._update_idle_timer()
+
+    def _send(self, call: _Call) -> None:
+        request = {"id": call.id, "op": call.name, "args": call.args}
+        self._worker.process.stdin.write(json.dumps(request).encode() + b"\n")
+        call.timer = asyncio.get_running_loop().call_later(self._timeout, self._time_out, call)
+        self._running[call.id] = call
+        if call.started is None:
+            call.started = time.time()
+            self._bus.emit(
+                "youtube_job_started",
+                f"YouTube işi başladı: {call.name}",
+                op=call.op,
+                name=call.name,
+            )
+
+    def _receive(self, worker: _Worker, line: bytes) -> None:
+        if worker is not self._worker:
+            return  # already replaced
+        try:
+            answer = json.loads(line)
+            if "ok" not in answer and "error" not in answer:
+                raise ValueError("neither ok nor error")
+            call = self._running.pop(answer["id"])
+        except (ValueError, TypeError, KeyError) as error:
+            logger.warning("ignoring worker output (%s)", type(error).__name__)
+            return
+
+        warnings = answer.get("warnings") or []
+        for warning in warnings:
+            logger.info("yt-dlp warning: %s", warning)
+        bad_cookies = any(classify(warning) == "cookies" for warning in warnings)
+        if bad_cookies:
+            self._report_auth_problem("cookies", call.op)
+
+        if "error" in answer:
+            message = str(answer["error"])
+            kind = classify(message)
+            if kind == "bot_check" and bad_cookies:
+                kind = "cookies"  # the reason behind it
+            if kind in _AUTH_TEXTS:
+                self._report_auth_problem(kind, call.op)
+            self._fail(call, YouTubeError(kind, message))
+        else:
+            call.timer.cancel()
+            self._bus.emit(
+                "youtube_job_finished",
+                f"YouTube işi bitti: {call.name} ({call.seconds:.1f} sn)",
+                op=call.op,
+                name=call.name,
+                seconds=call.seconds,
+            )
+            if not call.future.done():
+                call.future.set_result(answer["ok"])
+        self._pump()
+
+    def _fail(self, call: _Call, error: YouTubeError) -> None:
+        if call.timer is not None:
+            call.timer.cancel()
+        self._bus.emit(
+            "youtube_job_failed",
+            f"YouTube işi başarısız: {call.name}: {error.message}",
+            level="warning",
+            op=call.op,
+            name=call.name,
+            seconds=call.seconds,
+            kind=error.kind,
+        )
+        if not call.future.done():
+            call.future.set_exception(error)
+            call.future.exception()  # its caller may be cancelled before it looks
+
+    def _time_out(self, call: _Call) -> None:
+        del self._running[call.id]
+        reason = f"no answer within {self._timeout:g} s"
+        self._fail(call, YouTubeError("timeout", reason))
+        self._replace_worker(
+            "timeout", "YouTube işçisi yanıt vermedi, yeniden başlatılıyor.", reason
+        )
+
+    def _report_auth_problem(self, reason: str, op: str | None) -> None:
+        now = time.monotonic()
+        last = self._auth_problems.get(reason)
+        if last is not None and now - last < AUTH_PROBLEM_INTERVAL:
+            return
+        self._auth_problems[reason] = now
+        self._bus.emit(
+            "youtube_auth_problem", _AUTH_TEXTS[reason], level="warning", op=op, reason=reason
+        )
+
+    # --- Process ---
+
+    async def _start_worker(self) -> None:
+        env = {name: value for name, value in os.environ.items() if name != "DISCORD_TOKEN"}
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *self._command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                limit=LINE_LIMIT,
+                env=env | self._settings | {"PYTHONUTF8": "1"},
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                start_new_session=os.name == "posix",
+            )
+        except (OSError, ValueError) as error:
+            self._starting = False
+            waiting, self._queue = self._queue, []
+            for call in waiting:
+                self._fail(call, YouTubeError("other", f"could not start the worker: {error}"))
+            return
+        self._starting = False
+        worker = _Worker(process)
+        if self._closed:
+            worker.kill()
+        else:
+            self._worker = worker
+            self._pump()
+        await self._listen(worker)
+
+    async def _listen(self, worker: _Worker) -> None:
+        errors = asyncio.create_task(worker.read_errors())
+        while True:
+            try:
+                line = await worker.process.stdout.readline()
+            except ValueError:
+                logger.warning("ignoring an endless line from the worker")
+                continue
+            if not line:
+                break
+            self._receive(worker, line)
+        worker.ended = True
+        await worker.finish(errors)
+        if worker is self._worker:
+            reason = f"the worker ended with code {worker.process.returncode}"
+            if worker.error_lines:
+                reason += ": " + " | ".join(worker.error_lines)[-400:]
+            logger.warning("%s", reason)
+            self._replace_worker(
+                "crash", "YouTube işçisi beklenmedik şekilde kapandı, yeniden başlatılıyor.", reason
+            )
+
+    def _replace_worker(self, reason: str, message: str, details: str) -> None:
+        """Drop the worker. Its other jobs get one more try in the next one."""
+        self._stop_worker()
+        interrupted = [*self._running.values()]
+        self._running.clear()
+        self._bus.emit("worker_restarted", message, level="warning", reason=reason)
+        for call in interrupted:
+            call.timer.cancel()
+            if call.future.done():
+                continue  # cancelled, nobody waits for it
+            if call.retried:
+                self._fail(call, YouTubeError("other", details))
+            else:
+                call.retried = True
+                heapq.heappush(self._queue, call)
+        self._pump()
+
+    def _stop_worker(self) -> None:
+        if self._worker is not None:
+            self._worker.kill()
+            self._worker = None
+
+    def _update_idle_timer(self) -> None:
+        idle = self._worker is not None and not self._queue and not self._running
+        if idle and self._idle_timer is None:
+            loop = asyncio.get_running_loop()
+            self._idle_timer = loop.call_later(self._idle, self._stop_idle_worker)
+        elif not idle and self._idle_timer is not None:
+            self._idle_timer.cancel()
+            self._idle_timer = None
+
+    def _stop_idle_worker(self) -> None:
+        self._idle_timer = None
+        self._stop_worker()
+
+    def _spawn(self, work: Coroutine) -> None:
+        def done(task: asyncio.Task) -> None:
+            self._tasks.discard(task)
+            if not task.cancelled() and (error := task.exception()):
+                logger.error("youtube client task failed", exc_info=error)
+
+        task = asyncio.create_task(work)
+        self._tasks.add(task)
+        task.add_done_callback(done)
+
+
+def _tracks(answer: dict) -> list[Track]:
+    return [Track(**item) for item in answer["tracks"]]

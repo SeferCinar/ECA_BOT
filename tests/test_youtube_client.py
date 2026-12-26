@@ -1,0 +1,341 @@
+import asyncio
+import logging
+import os
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from eca_bot.core.events import EventBus
+from eca_bot.model import Priority, Track
+from eca_bot.youtube import client
+from eca_bot.youtube.client import YouTube
+from eca_bot.youtube.errors import YouTubeError
+
+FAKE = [sys.executable, "-I", "-S", str(Path(__file__).with_name("fake_worker.py"))]
+COOKIE_WARNING = "The provided YouTube account cookies are no longer valid."
+
+
+async def wait_until(condition, seconds=10):
+    async with asyncio.timeout(seconds):
+        while not condition():
+            await asyncio.sleep(0.005)
+
+
+@pytest.fixture
+async def start(caplog):
+    """Builds clients that talk to the fake worker; `client.seen` has their events."""
+    clients = []
+
+    def build(**options):
+        bus = EventBus()
+        youtube = YouTube(bus, **{"command": FAKE, "timeout": 10.0} | options)
+        youtube.seen = []
+        bus.subscribe(youtube.seen.append)
+        clients.append(youtube)
+        return youtube
+
+    yield build
+    for youtube in clients:
+        await asyncio.wait_for(youtube.close(), 5)
+        assert not youtube._tasks
+    assert "never retrieved" not in caplog.text
+
+
+def kinds(youtube):
+    return [event.kind for event in youtube.seen]
+
+
+def of_kind(youtube, kind):
+    return [event for event in youtube.seen if event.kind == kind]
+
+
+def song(title):
+    return Track("yt:x", title)
+
+
+async def pid(youtube):
+    return (await youtube.search("ok"))[0].artist
+
+
+# --- Process life ---
+
+
+async def test_starts_lazily_and_stops_when_idle(start):
+    youtube = start(idle=0.2)
+    await asyncio.sleep(0)
+    assert youtube._worker is None
+
+    first = await pid(youtube)
+    process = youtube._worker.process
+    await wait_until(lambda: process.returncode is not None)
+    assert youtube._worker is None
+    assert await pid(youtube) != first
+    assert "worker_restarted" not in kinds(youtube)
+
+
+async def test_idle_timer_waits_for_running_jobs(start, tmp_path):
+    youtube = start(idle=0.05)
+    task = asyncio.create_task(youtube.search(f"wait-for:{tmp_path / 'go'}"))
+    await wait_until(lambda: youtube.jobs)
+    first = youtube._worker
+    await asyncio.sleep(0.2)
+    assert youtube._worker is first
+    (tmp_path / "go").touch()
+    await task
+
+
+async def test_timeout_kills_worker_and_next_call_works(start):
+    youtube = start(timeout=0.3)
+    with pytest.raises(YouTubeError) as caught:
+        await youtube.search("hang")
+    assert caught.value.kind == "timeout"
+    youtube._timeout = 10
+    assert (await youtube.search("ok"))[0].title == "ok"
+    (restart,) = of_kind(youtube, "worker_restarted")
+    assert restart.data["reason"] == "timeout"
+    # The job that timed out is not tried again.
+    assert len(of_kind(youtube, "youtube_job_started")) == 2
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups")
+async def test_timeout_also_kills_programs_of_the_worker(start, tmp_path):
+    def gone(pid):
+        try:
+            return Path(f"/proc/{pid}/stat").read_text("utf-8").split()[2] == "Z"
+        except FileNotFoundError:
+            return True
+
+    with pytest.raises(YouTubeError):
+        await start(timeout=0.5).search(f"hang-with-child:{tmp_path / 'pid'}")
+    child = (tmp_path / "pid").read_text("utf-8")
+    await wait_until(lambda: gone(child))
+
+
+async def test_other_job_survives_restart(start, tmp_path):
+    youtube = start(timeout=1.0)
+    marker = tmp_path / "seen"
+    stuck = asyncio.create_task(youtube.search("hang"))
+    await wait_until(lambda: youtube.jobs)
+    await asyncio.sleep(0.2)
+    normal = asyncio.create_task(youtube.search(f"hang-once:{marker}"))
+    with pytest.raises(YouTubeError):
+        await stuck
+    assert marker.exists()
+    assert len(await normal) == 1
+    assert len(of_kind(youtube, "worker_restarted")) == 1
+
+
+async def test_crash_is_reported_not_hung(start):
+    youtube = start()
+    await pid(youtube)
+    began = time.monotonic()
+    with pytest.raises(YouTubeError) as caught:
+        await youtube.search("crash")
+    assert time.monotonic() - began < 1
+    assert "code 3" in caught.value.message and "fatal https://a/v" in caught.value.message
+    assert "SECRET" not in caught.value.message
+    # Tried twice, so it died twice.
+    assert [e.data["reason"] for e in of_kind(youtube, "worker_restarted")] == ["crash"] * 2
+    assert await pid(youtube)
+
+
+async def test_job_is_repeated_after_a_crash(start, tmp_path):
+    youtube = start()
+    assert len(await youtube.search(f"crash-once:{tmp_path / 'seen'}")) == 1
+    assert kinds(youtube) == ["youtube_job_started", "worker_restarted", "youtube_job_finished"]
+
+
+async def test_worker_that_cannot_start_fails_the_job(start):
+    youtube = start(command=["eca-bot-no-such-program"])
+    for _ in range(2):
+        with pytest.raises(YouTubeError, match="could not start"):
+            await asyncio.wait_for(youtube.search("ok"), 5)
+
+
+async def test_token_is_not_passed_on(start, monkeypatch):
+    monkeypatch.setenv("DISCORD_TOKEN", "SECRET")
+    monkeypatch.setenv("ECA_TEST", "visible")
+    youtube = start(cookies=Path("c.txt"), pot_url="http://pot", proxy="http://p")
+    assert (await youtube.search("env:DISCORD_TOKEN"))[0].title == "missing"
+    assert (await youtube.search("env:ECA_TEST"))[0].title == "visible"
+    assert (await youtube.search("env:ECA_YOUTUBE_COOKIES"))[0].title == "c.txt"
+    assert (await youtube.search("env:ECA_YOUTUBE_POT_URL"))[0].title == "http://pot"
+    assert (await youtube.search("env:ECA_YOUTUBE_PROXY"))[0].title == "http://p"
+
+
+async def test_close_ends_everything(start):
+    youtube = start(slots=1)
+    waiting = [asyncio.create_task(youtube.search("hang")) for _ in range(3)]
+    await wait_until(lambda: youtube.jobs)
+    process = youtube._worker.process
+    await youtube.close()
+    assert process.returncode is not None
+    for result in await asyncio.gather(*waiting, return_exceptions=True):
+        assert isinstance(result, YouTubeError)
+    with pytest.raises(YouTubeError):
+        await youtube.search("ok")
+
+
+async def test_close_while_starting(start):
+    youtube = start()
+    waiting = asyncio.create_task(youtube.search("ok"))
+    await asyncio.sleep(0)
+    await youtube.close()
+    with pytest.raises(YouTubeError):
+        await waiting
+
+
+# --- Order and cancelling ---
+
+
+async def test_now_runs_before_queued_prefetch(start, tmp_path):
+    youtube = start(slots=1)
+    blocker = asyncio.create_task(youtube.search(f"wait-for:{tmp_path / 'go'}"))
+    await wait_until(lambda: youtube.jobs)
+    later = asyncio.create_task(youtube.resolve(song("a"), Priority.PREFETCH, "later"))
+    await asyncio.sleep(0)
+    now = asyncio.create_task(youtube.resolve(song("b"), Priority.NOW, "now"))
+    await asyncio.sleep(0)
+    assert [job.name for job in youtube.jobs] == ["search"]
+    (tmp_path / "go").touch()
+    await asyncio.gather(blocker, later, now)
+    assert [e.op for e in of_kind(youtube, "youtube_job_started")] == [None, "now", "later"]
+
+
+async def test_timeout_does_not_count_the_queue(start, tmp_path):
+    youtube = start(slots=1, timeout=1.0)
+    waits = [tmp_path / "a", tmp_path / "b"]
+    tasks = [asyncio.create_task(youtube.search(f"wait-for:{path}")) for path in waits]
+    for path in waits:
+        await wait_until(lambda: youtube.jobs)
+        await asyncio.sleep(0.6)
+        path.touch()
+        await tasks[waits.index(path)]
+
+
+async def test_cancelled_queued_job_is_dropped(start, tmp_path):
+    youtube = start(slots=1)
+    blocker = asyncio.create_task(youtube.search(f"wait-for:{tmp_path / 'go'}"))
+    await wait_until(lambda: youtube.jobs)
+    dropped = asyncio.create_task(youtube.search("dropped"))
+    await asyncio.sleep(0)
+    dropped.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await dropped
+    (tmp_path / "go").touch()
+    await blocker
+    await pid(youtube)
+    assert len(of_kind(youtube, "youtube_job_started")) == 2
+
+
+async def test_cancelled_running_job_keeps_its_slot_until_answered(start, tmp_path):
+    youtube = start(slots=1)
+    cancelled = asyncio.create_task(youtube.search(f"wait-for:{tmp_path / 'go'}"))
+    await wait_until(lambda: youtube.jobs)
+    cancelled.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cancelled
+    after = asyncio.create_task(youtube.search("ok"))
+    await asyncio.sleep(0.05)
+    assert len(youtube.jobs) == 1 and not after.done()
+    (tmp_path / "go").touch()
+    assert (await after)[0].title == "ok"
+    assert "worker_restarted" not in kinds(youtube)
+
+
+async def test_cancelled_job_still_times_out(start):
+    youtube = start(slots=1, timeout=0.3)
+    cancelled = asyncio.create_task(youtube.search("hang"))
+    await wait_until(lambda: youtube.jobs)
+    cancelled.cancel()
+    await wait_until(lambda: "worker_restarted" in kinds(youtube))
+    assert not youtube.jobs
+
+
+# --- Answers ---
+
+
+async def test_answers_become_model_objects(start):
+    youtube = start()
+    stream = await youtube.resolve(song("a"), Priority.USER, "op1")
+    assert (stream.url, stream.headers, stream.expires_at) == ("https://a/v", {"A": "b"}, 9.0)
+    assert stream.track.title == "a"
+    title, tracks = await youtube.collection("PLx")
+    assert title == "List" and isinstance(tracks[0], Track)
+    assert isinstance((await youtube.related("x", 5))[0], Track)
+
+    started, finished = youtube.seen[:2]
+    assert (started.op, started.data) == ("op1", {"name": "resolve"})
+    assert finished.kind == "youtube_job_finished" and finished.op == "op1"
+    assert finished.data["name"] == "resolve" and finished.data["seconds"] >= 0
+
+
+async def test_long_answer(start):
+    title = "big:" + "ş" * 500
+    tracks = await start().search(title)
+    assert [track.title for track in tracks] == [title] * 500
+
+
+async def test_garbage_line_is_ignored(start):
+    youtube = start()
+    assert (await youtube.search("garbage"))[0].title == "garbage"
+    assert (await youtube.search("ok"))[0].title == "ok"
+
+
+async def test_malformed_answer_is_a_youtube_error(start):
+    with pytest.raises(YouTubeError, match="unexpected answer"):
+        await start().search("malformed")
+
+
+async def test_error_output_never_blocks_the_worker(start):
+    assert (await start().search("noise"))[0].title == "noise"
+
+
+async def test_error_is_classified(start):
+    youtube = start()
+    with pytest.raises(YouTubeError) as caught:
+        await youtube.search("error:Sign in to confirm you're not a bot")
+    assert caught.value.kind == "bot_check"
+    (failed,) = of_kind(youtube, "youtube_job_failed")
+    assert (failed.data["name"], failed.data["kind"]) == ("search", "bot_check")
+    (problem,) = of_kind(youtube, "youtube_auth_problem")
+    assert problem.data["reason"] == "bot_check"
+
+
+async def test_cookie_warning_is_reported(start, monkeypatch):
+    youtube = start()
+    assert await youtube.search(f"warning:{COOKIE_WARNING}")
+    (problem,) = of_kind(youtube, "youtube_auth_problem")
+    assert (problem.level, problem.data["reason"]) == ("warning", "cookies")
+
+    await youtube.search(f"warning:{COOKIE_WARNING}")
+    assert len(of_kind(youtube, "youtube_auth_problem")) == 1
+    monkeypatch.setattr(client, "AUTH_PROBLEM_INTERVAL", 0)
+    await youtube.search(f"warning:{COOKIE_WARNING}")
+    assert len(of_kind(youtube, "youtube_auth_problem")) == 2
+
+
+async def test_other_warnings_are_not_a_problem(start):
+    youtube = start()
+    await youtube.search("warning:something else")
+    assert "youtube_auth_problem" not in kinds(youtube)
+
+
+async def test_bot_check_with_cookie_warning_is_cookies(start):
+    youtube = start()
+    with pytest.raises(YouTubeError) as caught:
+        await youtube.search(f"error+warning:Sign in to confirm you're not a bot|{COOKIE_WARNING}")
+    assert caught.value.kind == "cookies"
+    assert [e.data["reason"] for e in of_kind(youtube, "youtube_auth_problem")] == ["cookies"]
+
+
+async def test_failure_nobody_waits_for_is_silent(start, caplog):
+    caplog.set_level(logging.DEBUG)
+    youtube = start(slots=1)
+    task = asyncio.create_task(youtube.search("error:x"))
+    await wait_until(lambda: youtube.jobs)
+    task.cancel()
+    await wait_until(lambda: not youtube.jobs)
+    assert "Traceback" not in caplog.text

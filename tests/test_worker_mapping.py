@@ -1,0 +1,412 @@
+import json
+import subprocess
+import sys
+
+import pytest
+
+from eca_bot.youtube import worker
+from eca_bot.youtube.worker import (
+    Unplayable,
+    artist_of,
+    candidates,
+    clean_cookies,
+    error_text,
+    expires_at,
+    first_playable,
+    stream_answer,
+    thumbnail_of,
+    track_from_entry,
+    track_from_music,
+)
+
+
+def audio(name, **changes):
+    return {
+        "format_id": name,
+        "url": f"https://a/{name}",
+        "protocol": "https",
+        "vcodec": "none",
+        "acodec": "opus",
+        "http_headers": {"User-Agent": name},
+    } | changes
+
+
+def video(name, height, **changes):
+    return audio(name, vcodec="avc1", height=height, **changes)
+
+
+def info(*formats, **changes):
+    return {"id": "x", "title": "T", "formats": list(formats)} | changes
+
+
+def names(formats):
+    return [item["format_id"] for item in formats]
+
+
+def always(status):
+    return lambda url, headers: status
+
+
+# --- Choosing a format ---
+
+
+def test_audio_formats_come_best_first():
+    # yt-dlp sorts formats from worst to best.
+    found = candidates(
+        info(audio("low"), video("v", 360), audio("high"), audio("hls", protocol="m3u8_native"))
+    )
+    assert names(found) == ["high", "low"]
+
+
+def test_fallbacks_when_there_is_no_plain_audio():
+    hls = audio("hls", protocol="m3u8_native")
+    small, big = video("small", 360), video("big", 720)
+    mute = video("mute", 144, acodec="none")
+    live = video("live", 240, protocol="m3u8_native")
+    assert names(candidates(info(mute, small, hls, big))) == ["hls"]
+    assert names(candidates(info(mute, live, big, small))) == ["small", "big"]
+    assert names(candidates(info(mute, live))) == ["live"]
+
+
+def test_unusable_formats_are_left_out():
+    drm = audio("drm", has_drm=True)
+    dash = audio("dash", protocol="http_dash_segments")
+    images = audio("sb", protocol="mhtml", acodec="none")
+    assert candidates(info(drm, dash, images)) == []
+
+
+def test_rejected_address_falls_through():
+    asked = []
+
+    def probe(url, headers):
+        asked.append((url, headers))
+        return 206 if url.endswith("low") else 403
+
+    found = info(audio("low"), audio("high"))
+    assert first_playable([lambda: found], probe) == (found, found["formats"][0])
+    assert asked == [
+        ("https://a/high", {"User-Agent": "high"}),
+        ("https://a/low", {"User-Agent": "low"}),
+    ]
+
+    second = info(audio("other"))
+    probe = lambda url, headers: 200 if url.endswith("other") else 403  # noqa: E731
+    assert first_playable([lambda: found, lambda: second], probe)[0] is second
+
+    with pytest.raises(Unplayable, match="HTTP Error 403: Forbidden"):
+        first_playable([lambda: found, lambda: second], always(403))
+
+
+def test_first_attempt_success_skips_second():
+    found = info(audio("a"))
+    assert first_playable([lambda: found, lambda: pytest.fail("tried")], always(206))[0] is found
+
+
+def fail_with(message):
+    def attempt():
+        raise RuntimeError(message)
+
+    return attempt
+
+
+def test_unavailable_on_first_attempt_tries_second():
+    age = fail_with("Sign in to confirm your age")
+    found = info(audio("a"))
+    assert first_playable([age, lambda: found], always(206))[0] is found
+    with pytest.raises(RuntimeError, match="second"):
+        first_playable([age, fail_with("second")], always(206))
+
+
+@pytest.mark.parametrize("message", ["<urlopen error x>", "Read timed out."])
+def test_network_failure_is_not_tried_again(message):
+    second = lambda: pytest.fail("tried")  # noqa: E731
+    with pytest.raises(RuntimeError):
+        first_playable([fail_with(message), second], always(206))
+
+    def probe(url, headers):
+        raise RuntimeError(message)
+
+    with pytest.raises(RuntimeError):
+        first_playable([lambda: info(audio("a")), second], probe)
+
+
+def test_no_format_at_all():
+    with pytest.raises(Unplayable, match="format is not available"):
+        first_playable([lambda: info()], always(206))
+
+
+# --- Fields ---
+
+
+def test_artist_sources():
+    both = {"artists": ["A", "B"], "artist": "C", "channel": "D"}
+    assert artist_of(both) == "A, B"
+    assert artist_of({"artists": [], "artist": "C", "channel": "D"}) == "C"
+    assert artist_of({"channel": "Rick Astley - Topic"}) == "Rick Astley"
+    assert artist_of({"uploader": "U"}) == "U"
+    assert artist_of({}) == ""
+
+
+def test_expiry_from_url():
+    assert expires_at("https://a/v?x=1&expire=1800000000&y=2") == 1800000000.0
+    assert expires_at("https://a/hls/expire/1800000000/ei/x/index.m3u8") == 1800000000.0
+    assert expires_at("https://a/v") is None
+    assert expires_at("https://a/v?expire=soon") is None
+
+
+def test_known_fields_win_and_the_placeholder_title_does_not():
+    found = info(
+        title="From yt-dlp", artist="Channel", duration=61.6, webpage_url="https://page"
+    ) | {"thumbnails": [{"url": "https://t/480", "width": 480}]}
+    placeholder = {"key": "yt:x", "title": "https://u", "url": "https://u"}
+    stream = stream_answer(placeholder, found, audio("a", url="https://a/v?expire=5"))
+    assert stream == {
+        "url": "https://a/v?expire=5",
+        "headers": {"User-Agent": "a"},
+        "expires_at": 5.0,
+        "track": {
+            "key": "yt:x",
+            "title": "From yt-dlp",
+            "artist": "Channel",
+            "duration": 62,
+            "url": "https://u",
+            "thumbnail": "https://t/480",
+        },
+    }
+
+    known = {"key": "yt:x", "title": "Song", "artist": "Artist", "thumbnail": "https://mine"}
+    track = stream_answer(known, found, audio("a"))["track"]
+    assert track == known | {"duration": 62, "url": "https://page"}
+
+
+def test_live_or_unknown_length_has_no_duration():
+    track = {"key": "yt:x", "title": "T", "duration": 5}
+    live = info(is_live=True, duration=100, title="Radio 2026-12-26 10:00", fulltitle="Radio")
+    found = stream_answer(track | {"title": ""}, live, audio("a"))["track"]
+    assert (found["title"], found["duration"]) == ("Radio", None)
+    unknown = stream_answer(track | {"duration": None}, info(), audio("a"))["track"]
+    assert unknown["duration"] is None
+
+
+def test_thumbnail_is_about_500_pixels():
+    cover = [{"url": "https://lh3.googleusercontent.com/a=w120-h120-l90-rj", "width": 120}]
+    assert thumbnail_of(cover) == "https://lh3.googleusercontent.com/a=w544-h544-l90-rj"
+    sizes = [{"url": f"https://t/{width}", "width": width} for width in (120, 640, 400, 1920)]
+    assert thumbnail_of(sizes, "x") == "https://t/640"
+    assert thumbnail_of(sizes[:1], "x") == "https://i.ytimg.com/vi/x/hqdefault.jpg"
+    assert thumbnail_of(sizes[:1]) == "https://t/120"
+    assert thumbnail_of(None) == ""
+
+
+def test_track_from_music():
+    item = {
+        "videoId": "abc",
+        "title": "Song",
+        "artists": [{"name": "A"}, {"name": "B"}, {"name": None}],
+        "duration_seconds": 200,
+        "thumbnails": [{"url": "https://t/400", "width": 400}],
+    }
+    assert track_from_music(item) == {
+        "key": "yt:abc",
+        "title": "Song",
+        "artist": "A, B",
+        "duration": 200,
+        "url": "https://music.youtube.com/watch?v=abc",
+        "thumbnail": "https://t/400",
+    }
+    # Radio entries name some fields differently.
+    radio = {"videoId": "abc", "title": "S", "length": "1:02:03", "thumbnail": item["thumbnails"]}
+    assert track_from_music(radio)["duration"] == 3723
+    assert track_from_music(radio)["thumbnail"] == "https://t/400"
+    # Songs of an album have no picture of their own.
+    bare = {"videoId": "abc", "title": "S", "thumbnails": None}
+    assert track_from_music(bare, item["thumbnails"])["thumbnail"] == "https://t/400"
+    assert track_from_music(bare)["duration"] is None
+
+    assert track_from_music(item | {"videoId": None}) is None
+    assert track_from_music(item | {"isAvailable": False}) is None
+
+
+def test_track_from_entry():
+    entry = {"id": "abc", "title": "V", "channel": "C", "duration": 10.0}
+    assert track_from_entry(entry) == {
+        "key": "yt:abc",
+        "title": "V",
+        "artist": "C",
+        "duration": 10,
+        "url": "https://www.youtube.com/watch?v=abc",
+        "thumbnail": "https://i.ytimg.com/vi/abc/hqdefault.jpg",
+    }
+    assert track_from_entry({"title": "V"}) is None
+    assert track_from_entry(entry | {"title": "[Deleted video]"}) is None
+    assert track_from_entry(None) is None
+
+
+# --- Collections, with stand-ins for both libraries ---
+
+
+class Library:
+    """Stands in for ytmusicapi; unknown calls fail like the real one."""
+
+    def __init__(self, **answers):
+        self.answers = answers
+        self.calls = []
+
+    def __getattr__(self, name):
+        def call(*args, **options):
+            self.calls.append((name, args, options))
+            return self.answers[name]
+
+        return call
+
+
+SONGS = [{"videoId": "a", "title": "A"}, {"videoId": None, "title": "gone"}, {"videoId": "b"}]
+
+
+def build(entries=(), **answers):
+    service = worker.Service(worker.Settings())
+    service.music = lambda: library
+    library = Library(**answers)
+    service.asked = []
+
+    def extract(url, log, **options):
+        service.asked.append((url, options))
+        return {"title": "From yt-dlp", "entries": list(entries)}
+
+    service.extract = extract
+    return service, library
+
+
+def keys(answer):
+    return [track["key"] for track in answer["tracks"]]
+
+
+@pytest.mark.parametrize("ref", ["PLx", "VLPLx", "OLAK5uy_x", "RDCLAK5uy_x"])
+def test_playlist(ref):
+    service, library = build(get_playlist={"title": "List", "tracks": SONGS})
+    answer = service.collection(None, ref=ref, limit=500)
+    assert (answer["title"], keys(answer)) == ("List", ["yt:a", "yt:b"])
+    assert library.calls == [("get_playlist", (ref.removeprefix("VL"),), {"limit": 500})]
+    assert keys(service.collection(None, ref=ref, limit=1)) == ["yt:a"]
+    assert not service.asked
+
+
+def test_album_and_mix():
+    cover = [{"url": "https://t/500", "width": 500}]
+    album = {"title": "Album", "tracks": SONGS, "thumbnails": cover}
+    service, _ = build(get_album=album, get_watch_playlist={"tracks": SONGS})
+    answer = service.collection(None, ref="MPREb_x", limit=500)
+    assert (answer["title"], answer["tracks"][0]["thumbnail"]) == ("Album", "https://t/500")
+    answer = service.collection(None, ref="RDAMVMdQw4w9WgXcQ", limit=500)
+    assert (answer["title"], keys(answer)) == ("Mix - A", ["yt:a", "yt:b"])
+
+
+def test_yt_dlp_is_the_fallback():
+    entry = {"id": "z", "title": "Z"}
+    service, _ = build([entry])
+    assert keys(service.collection(None, ref="PLx", limit=500)) == ["yt:z"]
+    url, options = service.asked[-1]
+    assert url == "https://www.youtube.com/playlist?list=PLx"
+    assert options["cookies"] is True
+
+    assert keys(service.search(None, query="q", limit=3)) == ["yt:z"]
+    assert service.asked[-1][0] == "ytsearch3:q"
+
+    assert keys(service.related(None, video_id="dQw4w9WgXcQ", limit=3)) == ["yt:z"]
+    assert service.asked[-1][0].endswith("watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ")
+
+
+def test_related_leaves_out_the_song_itself():
+    service, _ = build(get_watch_playlist={"tracks": SONGS})
+    assert keys(service.related(None, video_id="a", limit=5)) == ["yt:b"]
+
+
+def test_other_sites_are_not_probed(monkeypatch):
+    service, _ = build()
+    page = {"title": "P", "url": "https://s/a.mp3", "http_headers": {"A": "b"}}
+    service.extract = lambda url, log, **options: {"entries": [page]}
+    monkeypatch.setattr(service, "probe", lambda *_: pytest.fail("probed"))
+    track = {"key": "url:https://s/p", "title": "https://s/p", "url": "https://s/p"}
+    answer = service.resolve(None, track=track)
+    assert (answer["url"], answer["headers"]) == ("https://s/a.mp3", {"A": "b"})
+    assert answer["track"]["title"] == "P"
+
+
+# --- Cookies, error text, protocol ---
+
+
+def test_bad_cookie_lines_never_reach_yt_dlp():
+    good = ".youtube.com\tTRUE\t/\tTRUE\t1800000000\tSID\tx"
+    http_only = "#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t0\tHSID\ty"
+    text = "\n".join(["# comment", good, "SID SECRET", http_only, good.replace("18", "a", 1)])
+    lines = clean_cookies(text).splitlines()
+    assert lines == ["# Netscape HTTP Cookie File", good, http_only]
+    assert clean_cookies('{"SID": "x"}') is None
+
+
+def test_yt_dlp_accepts_the_cookies_and_changes_no_file(tmp_path, monkeypatch):
+    path = tmp_path / "cookies.txt"
+    text = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t4000000000\tSID\tx\n"
+    path.write_text(text, "utf-8")
+    settings = worker.Settings.from_env({"ECA_YOUTUBE_COOKIES": str(path)})
+    import yt_dlp
+
+    seen = []
+
+    def extract_info(ydl, url, download):
+        seen.append([cookie.name for cookie in ydl.cookiejar])
+        return {}
+
+    monkeypatch.setattr(yt_dlp.YoutubeDL, "extract_info", extract_info)
+    service = worker.Service(settings)
+    service.extract("https://a", worker.Log(), cookies=True)
+    service.extract("https://a", worker.Log())
+    assert seen == [["SID"], []]
+    assert path.read_text("utf-8") == text
+    assert [*tmp_path.iterdir()] == [path]
+
+
+def test_missing_cookie_file_is_no_cookies(tmp_path):
+    assert worker.Settings.from_env({"ECA_YOUTUBE_COOKIES": str(tmp_path / "no")}).cookies is None
+
+
+def test_error_text_is_redacted_and_short():
+    assert error_text(Unplayable("ERROR: a https://a/v?sig=SECRET\n b")) == "a https://a/v b"
+    assert error_text(KeyError("contents")) == "KeyError: 'contents'"
+    assert len(error_text(Unplayable("x" * 1000))) == 500
+
+
+def test_only_answers_reach_the_protocol():
+    code = """
+import subprocess, sys
+from eca_bot.youtube import worker
+
+def noisy(self, log, query, limit):
+    print("printed")
+    child = "import sys; print('child'); print(sys.stdin.read())"
+    subprocess.run([sys.executable, "-c", child])
+    log.warning("w https://a/v?sig=SECRET")
+    return {"tracks": []}
+
+worker.Service.search = noisy
+worker.main()
+"""
+    request = {"id": 1, "op": "search", "args": {"query": "ş", "limit": 1}}
+    unknown = {"id": 2, "op": "nonsense", "args": {}}
+    process = subprocess.Popen(
+        [sys.executable, "-c", code],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
+    )
+    with process:
+        process.stdin.write(json.dumps(request) + "\nnot json\n" + json.dumps(unknown) + "\n")
+        process.stdin.flush()
+        answers = [json.loads(process.stdout.readline()) for _ in range(2)]
+        rest, errors = process.communicate(timeout=10)
+    assert process.returncode == 0 and rest == ""
+    first, second = sorted(answers, key=lambda answer: answer["id"])
+    assert first == {"id": 1, "ok": {"tracks": []}, "warnings": ["w https://a/v"]}
+    assert "nonsense" in second["error"]
+    assert "printed" in errors and "child" in errors

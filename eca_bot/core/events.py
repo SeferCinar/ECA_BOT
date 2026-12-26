@@ -30,6 +30,7 @@ class EventBus:
         self,
         kind: str,
         message: str,
+        /,  # so that data may have keys with these names
         *,
         level: str = "info",
         guild_id: int | None = None,

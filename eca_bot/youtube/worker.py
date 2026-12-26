@@ -1,0 +1,489 @@
+"""The YouTube process: one JSON request per line on stdin, one JSON answer per line on stdout.
+
+Started by client.py, which can kill it at any time; it keeps nothing worth saving. yt-dlp and
+ytmusicapi are imported only here, on first use, so their memory goes away with the process.
+"""
+
+import functools
+import http.client
+import io
+import json
+import os
+import re
+import sys
+import threading
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TextIO
+from urllib.parse import parse_qs, urlsplit
+
+from eca_bot.core.redact import redact
+from eca_bot.youtube.errors import classify
+
+SOCKET_TIMEOUT = 15
+TEXT_LIMIT = 500
+MIX_LIMIT = 50  # mixes never end
+COOKIE_HEADER = "# Netscape HTTP Cookie File"
+
+Probe = Callable[[str, dict], int]
+
+
+class Unplayable(Exception):
+    pass
+
+
+# --- Mapping: plain functions, no network and no yt-dlp ---
+
+
+def candidates(info: dict) -> list[dict]:
+    """The formats worth trying, best first. Only the best sort that exists is returned."""
+    formats = [
+        item
+        for item in reversed(info.get("formats") or [])  # yt-dlp sorts from worst to best
+        if item.get("url") and item.get("acodec") != "none" and not item.get("has_drm")
+    ]
+    plain = [item for item in formats if item.get("protocol") in ("http", "https")]
+    hls = [item for item in formats if item.get("protocol") in ("m3u8", "m3u8_native")]
+
+    def audio(items: list[dict]) -> list[dict]:
+        return [item for item in items if item.get("vcodec") == "none"]
+
+    def smallest_first(items: list[dict]) -> list[dict]:
+        unknown = float("inf")
+        return sorted(items, key=lambda i: (i.get("height") or unknown, i.get("tbr") or unknown))
+
+    return audio(plain) or audio(hls) or smallest_first(plain) or smallest_first(hls)
+
+
+def accepted_format(info: dict, probe: Probe) -> dict:
+    found = candidates(info)
+    if not found:
+        raise Unplayable("Requested format is not available")
+    for item in found:
+        if probe(item["url"], item.get("http_headers") or {}) in (200, 206):
+            return item
+    raise Unplayable("HTTP Error 403: Forbidden")
+
+
+def first_playable(attempts: Iterable[Callable[[], dict]], probe: Probe) -> tuple[dict, dict]:
+    """Info and format of the first attempt whose address really answers."""
+    failure: Exception = Unplayable("nothing to try")
+    for attempt in attempts:
+        try:
+            info = attempt()
+            return info, accepted_format(info, probe)
+        except Exception as error:
+            if classify(str(error)) in ("network", "timeout"):
+                raise  # would only fail again, and slowly
+            print(f"attempt failed: {error_text(error)}", file=sys.stderr)
+            failure = error
+    raise failure
+
+
+def stream_answer(track: dict, info: dict, chosen: dict) -> dict:
+    """What a Stream is made of. Fields the track already has win over yt-dlp's."""
+    title = track.get("title")
+    if not title or title == track.get("url"):
+        # yt-dlp adds the time to the title of a live stream, but not to `fulltitle`.
+        title = info.get("fulltitle") or info.get("title") or title or ""
+    return {
+        "url": chosen["url"],
+        "headers": dict(chosen.get("http_headers") or {}),
+        "expires_at": expires_at(chosen["url"]),
+        "track": track
+        | {
+            "title": title,
+            "artist": track.get("artist") or artist_of(info),
+            "duration": None
+            if info.get("is_live")
+            else _seconds(info.get("duration")) or track.get("duration"),
+            "url": track.get("url") or info.get("webpage_url") or "",
+            "thumbnail": track.get("thumbnail")
+            or thumbnail_of(info.get("thumbnails"), _video_id(track["key"])),
+        },
+    }
+
+
+def track_from_music(item: dict, cover: list[dict] | None = None) -> dict | None:
+    """A song of ytmusicapi; None if it cannot be played. `cover` is the album's picture."""
+    video_id = item.get("videoId")
+    if not video_id or item.get("isAvailable") is False:
+        return None
+    return {
+        "key": f"yt:{video_id}",
+        "title": item.get("title") or "",
+        "artist": _names(item.get("artists")),
+        "duration": _seconds(item.get("duration_seconds") or item.get("length")),
+        "url": f"https://music.youtube.com/watch?v={video_id}",
+        "thumbnail": thumbnail_of(
+            item.get("thumbnails") or item.get("thumbnail") or cover, video_id
+        ),
+    }
+
+
+def track_from_entry(entry: dict | None) -> dict | None:
+    """An entry of a flat yt-dlp list; None if the video is gone."""
+    video_id = (entry or {}).get("id")
+    if not video_id or entry.get("title") in ("[Deleted video]", "[Private video]"):
+        return None
+    return {
+        "key": f"yt:{video_id}",
+        "title": entry.get("title") or "",
+        "artist": artist_of(entry),
+        "duration": _seconds(entry.get("duration")),
+        "url": f"https://www.youtube.com/watch?v={video_id}",
+        "thumbnail": thumbnail_of(entry.get("thumbnails"), video_id),
+    }
+
+
+def artist_of(info: dict) -> str:
+    if info.get("artists"):
+        return ", ".join(info["artists"])
+    channel = info.get("channel") or info.get("uploader") or ""
+    return info.get("artist") or channel.removesuffix(" - Topic")
+
+
+def thumbnail_of(thumbnails: list[dict] | None, video_id: str = "") -> str:
+    """A picture about 500 pixels wide."""
+    sizes = [(item.get("width") or 0, item["url"]) for item in thumbnails or [] if item.get("url")]
+    for _, url in sizes:
+        if "googleusercontent.com/" in url and re.search(r"=w\d+-h\d+", url):
+            return re.sub(r"=w\d+-h\d+", "=w544-h544", url)  # served in any size
+    if fitting := [size for size in sizes if 300 <= size[0] <= 720]:
+        return max(fitting)[1]
+    if video_id:
+        return f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+    return max(sizes)[1] if sizes else ""
+
+
+def expires_at(url: str) -> float | None:
+    parts = urlsplit(url)
+    value = parse_qs(parts.query).get("expire", [""])[0]
+    if not value and (in_path := re.search(r"/expire/(\d+)/", parts.path)):  # HLS
+        value = in_path[1]
+    return float(value) if value.isdecimal() else None
+
+
+def _names(artists: list[dict] | None) -> str:
+    return ", ".join(artist["name"] for artist in artists or [] if artist.get("name"))
+
+
+def _seconds(value: float | str | None) -> int | None:
+    """Seconds from a number or from "1:02:03"; None if unknown."""
+    if isinstance(value, str):
+        total = 0
+        for part in value.split(":"):
+            if not part.isdecimal():
+                return None
+            total = total * 60 + int(part)
+        value = total
+    return round(value) if value else None
+
+
+def _video_id(key: str) -> str:
+    return key.removeprefix("yt:") if key.startswith("yt:") else ""
+
+
+def _playlist_url(ref: str) -> str:
+    if ref.startswith("MPRE"):
+        return f"https://music.youtube.com/browse/{ref}"
+    # The mix of a video has no page of its own, only one next to that video.
+    if mix := re.fullmatch(r"RD(?:AMVM)?([\w-]{11})", ref):
+        return f"https://www.youtube.com/watch?v={mix[1]}&list=RD{mix[1]}"
+    return f"https://www.youtube.com/playlist?list={ref}"
+
+
+def _tracks(found: Iterable[dict | None], limit: int) -> list[dict]:
+    return [track for track in found if track][:limit]
+
+
+def clean_cookies(text: str) -> str | None:
+    """Only the valid lines of a cookies.txt: yt-dlp prints the others, secrets included."""
+    valid = []
+    for line in text.splitlines():
+        fields = line.removeprefix("#HttpOnly_").split("\t")
+        if (
+            len(fields) == 7
+            and not fields[0].startswith("#")
+            and re.fullmatch(r"(\d+(\.\d+)?)?", fields[4])
+        ):
+            valid.append(line)
+    return "\n".join([COOKIE_HEADER, *valid, ""]) if valid else None
+
+
+def error_text(error: Exception) -> str:
+    text = str(error).removeprefix("ERROR: ")
+    if not isinstance(error, Unplayable) and type(error).__name__ != "DownloadError":
+        text = f"{type(error).__name__}: {text}"
+    return _short(text)
+
+
+def _short(text: str) -> str:
+    return " ".join(redact(text).split())[:TEXT_LIMIT]
+
+
+# --- Work ---
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    cookies: str | None = field(default=None, repr=False)  # content of cookies.txt
+    pot_url: str | None = None
+    proxy: str | None = field(default=None, repr=False)
+    js_runtime: str = "deno"
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> Settings:
+        return cls(
+            cookies=_read_cookies(env.get("ECA_YOUTUBE_COOKIES")),
+            pot_url=env.get("ECA_YOUTUBE_POT_URL") or None,
+            proxy=env.get("ECA_YOUTUBE_PROXY") or None,
+            js_runtime=env.get("ECA_JS_RUNTIME") or "deno",
+        )
+
+
+def _read_cookies(path: str | None) -> str | None:
+    if not path:
+        return None
+    try:
+        cookies = clean_cookies(Path(path).read_text("utf-8-sig", errors="replace"))
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        print(f"cannot read the cookie file: {type(error).__name__}", file=sys.stderr)
+        return None
+    if cookies is None:
+        print("the cookie file has no usable line", file=sys.stderr)
+    return cookies
+
+
+class Log:
+    """yt-dlp's logger. Errors arrive as exceptions, so only warnings are kept."""
+
+    def __init__(self) -> None:
+        self.warnings: list[str] = []
+
+    def debug(self, message: str) -> None:
+        pass
+
+    def warning(self, message: str) -> None:
+        self.warnings.append(_short(message))
+
+    info = error = debug
+
+
+class Service:
+    """The operations of the protocol; each runs on a thread of its own."""
+
+    def __init__(self, settings: Settings) -> None:
+        self._settings = settings
+        self._music = None
+        self._music_lock = threading.Lock()
+        proxy = settings.proxy
+        handlers = [urllib.request.ProxyHandler({"http": proxy, "https": proxy})] if proxy else []
+        self._opener = urllib.request.build_opener(*handlers)
+
+    def resolve(self, log: Log, track: dict) -> dict:
+        if video_id := _video_id(track["key"]):
+            url = f"https://www.youtube.com/watch?v={video_id}"
+            args = {}
+            if self._settings.pot_url:
+                args["youtubepot-bgutilhttp"] = {"base_url": [self._settings.pot_url]}
+            # Addresses of this client nearly always work; those of the default clients
+            # are often refused, but they open more videos.
+            simple = {"youtube": {"player_client": ["visionos"]}}
+            attempts = (
+                lambda: self._formats(url, log, extractor_args=simple),
+                lambda: self._formats(url, log, extractor_args=args, cookies=True),
+            )
+            return stream_answer(track, *first_playable(attempts, self.probe))
+
+        info = self.extract(
+            track["url"], log, noplaylist=True, playlist_items="1", format="bestaudio/best"
+        )
+        while "entries" in info:
+            info = next((entry for entry in info["entries"] if entry), None)
+            if info is None:
+                raise Unplayable("no playable content at this address")
+        return stream_answer(track, info, info)
+
+    def search(self, log: Log, query: str, limit: int) -> dict:
+        def songs() -> list[dict]:
+            found = self.music().search(query, filter="songs", limit=limit)
+            return _tracks(map(track_from_music, found), limit)
+
+        return {
+            "tracks": self._or_none(songs) or self._flat(f"ytsearch{limit}:{query}", log, limit)[1]
+        }
+
+    def related(self, log: Log, video_id: str, limit: int) -> dict:
+        own_key = f"yt:{video_id}"
+
+        def others(tracks: list[dict]) -> list[dict]:
+            return [track for track in tracks if track["key"] != own_key][:limit]
+
+        def radio() -> list[dict]:
+            found = self.music().get_watch_playlist(videoId=video_id, radio=True, limit=limit + 1)
+            return others(_tracks(map(track_from_music, found["tracks"]), limit + 1))
+
+        tracks = self._or_none(radio)
+        if not tracks:
+            tracks = others(self._flat(_playlist_url(f"RD{video_id}"), log, limit + 1)[1])
+        return {"tracks": tracks}
+
+    def collection(self, log: Log, ref: str, limit: int) -> dict:
+        ref = ref.removeprefix("VL")
+        is_mix = ref.startswith("RD") and not ref.startswith("RDCLAK")
+        if is_mix:
+            limit = min(limit, MIX_LIMIT)
+
+        def music() -> tuple[str, list[dict]]:
+            if is_mix:
+                found = self.music().get_watch_playlist(playlistId=ref, limit=limit)
+            elif ref.startswith("MPRE"):
+                found = self.music().get_album(ref)
+            else:
+                found = self.music().get_playlist(ref, limit=limit)
+            cover = found.get("thumbnails")
+            tracks = _tracks((track_from_music(item, cover) for item in found["tracks"]), limit)
+            title = found.get("title") or ""
+            if is_mix and tracks:
+                title = f"Mix - {tracks[0]['title']}"
+            return title, tracks
+
+        title, tracks = self._or_none(music) or ("", [])
+        if not tracks:
+            title, tracks = self._flat(_playlist_url(ref), log, limit, cookies=True)
+        return {"title": title, "tracks": tracks}
+
+    def probe(self, url: str, headers: dict) -> int:
+        """HTTP status of the address; URLError if there is no answer."""
+        request = urllib.request.Request(url, headers={**headers, "Range": "bytes=0-1"})
+        try:
+            with self._opener.open(request, timeout=SOCKET_TIMEOUT) as response:
+                return response.status
+        except urllib.error.HTTPError as error:
+            error.close()
+            return error.code
+        except urllib.error.URLError:
+            raise
+        except (OSError, http.client.HTTPException) as error:
+            raise urllib.error.URLError(str(error)) from error
+
+    def extract(self, url: str, log: Log, *, cookies: bool = False, **options) -> dict:
+        import yt_dlp
+
+        options |= {
+            "logger": log,
+            "color": "never",
+            "socket_timeout": SOCKET_TIMEOUT,
+            "extractor_retries": 1,  # all retries together must fit in one job
+            "js_runtimes": {self._settings.js_runtime: {}},
+        }
+        if self._settings.proxy:
+            options["proxy"] = self._settings.proxy
+        if cookies and self._settings.cookies:
+            # yt-dlp writes its cookies back at the end. A copy in memory for each call keeps
+            # the real file unchanged and leaves nothing on the disk if the worker is killed.
+            options["cookiefile"] = io.StringIO(self._settings.cookies)
+        with yt_dlp.YoutubeDL(options) as ydl:
+            return ydl.extract_info(url, download=False)
+
+    def music(self):
+        with self._music_lock:
+            if self._music is None:
+                import requests
+                import ytmusicapi
+
+                session = requests.Session()
+                session.request = functools.partial(session.request, timeout=SOCKET_TIMEOUT)
+                proxy = self._settings.proxy
+                self._music = ytmusicapi.YTMusic(
+                    requests_session=session,
+                    proxies={"http": proxy, "https": proxy} if proxy else None,
+                    location="TR",
+                )
+            return self._music
+
+    def _formats(self, url: str, log: Log, **options) -> dict:
+        # The choice is ours, so yt-dlp only has to pick something. Its own selection could
+        # download a piece of a format first.
+        def anything(context: dict) -> list[dict]:
+            return context["formats"][-1:]
+
+        return self.extract(url, log, noplaylist=True, format=anything, **options)
+
+    def _flat(self, url: str, log: Log, limit: int, **options) -> tuple[str, list[dict]]:
+        info = self.extract(
+            url, log, extract_flat="in_playlist", playlist_items=f"1:{limit}", **options
+        )
+        tracks = _tracks(map(track_from_entry, info.get("entries") or []), limit)
+        return info.get("title") or "", tracks
+
+    @staticmethod
+    def _or_none(ask_ytmusicapi: Callable):
+        """ytmusicapi breaks in many ways when YouTube changes; yt-dlp is asked then."""
+        try:
+            return ask_ytmusicapi()
+        except Exception as error:
+            print(f"ytmusicapi failed: {error_text(error)}", file=sys.stderr)
+            return None
+
+
+# --- Protocol ---
+
+OPERATIONS = ("resolve", "search", "collection", "related")
+
+
+def _take_protocol() -> tuple[TextIO, TextIO]:
+    """Keep stdin and stdout for the protocol alone.
+
+    Everything else in this process, and programs it starts, get an empty stdin and write to
+    stderr.
+    """
+    requests = os.fdopen(os.dup(0), "r", encoding="utf-8")
+    answers = os.fdopen(os.dup(1), "w", encoding="utf-8", newline="\n")
+    nothing = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(nothing, 0)
+    os.close(nothing)
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    return requests, answers
+
+
+def main() -> None:
+    requests, answers = _take_protocol()
+    service = Service(Settings.from_env(os.environ))
+    lock = threading.Lock()
+
+    def handle(request: dict) -> None:
+        log = Log()
+        answer = {"id": request["id"]}
+        try:
+            if request["op"] not in OPERATIONS:
+                raise ValueError(f"unknown operation {request['op']!r}")
+            answer["ok"] = getattr(service, request["op"])(log, **request["args"])
+            line = json.dumps(answer | {"warnings": log.warnings})
+        except Exception as error:
+            answer.pop("ok", None)
+            line = json.dumps(answer | {"error": error_text(error), "warnings": log.warnings})
+        with lock:
+            answers.write(line + "\n")
+            answers.flush()
+
+    for line in requests:
+        try:
+            request = json.loads(line)
+        except ValueError:
+            print("ignoring a request that is not JSON", file=sys.stderr)
+            continue
+        # The client limits how many run at once.
+        threading.Thread(target=handle, args=(request,), daemon=True).start()
+    os._exit(0)  # the client is gone; do not wait for threads
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,88 @@
+"""Speaks the worker protocol without YouTube. The searched text says how to behave."""
+
+import json
+import os
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+
+def send(line):
+    sys.stdout.write(line + "\n")
+    sys.stdout.flush()
+
+
+def track(title):
+    # The artist tells the tests which process answered.
+    return {"key": "yt:x", "title": title, "artist": str(os.getpid())}
+
+
+def answer(number, op, args):
+    text = args["track"]["title"] if op == "resolve" else args.get("query", "")
+    command, _, value = text.partition(":")
+    extra = {}
+    match command:
+        case "hang":
+            return
+        case "hang-with-child":
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+            Path(value).write_text(str(child.pid), "utf-8")
+            return
+        case "hang-once":  # answers only in the process after the one that hung
+            if not Path(value).exists():
+                Path(value).touch()
+                return
+        case "crash":
+            sys.stderr.write("fatal https://a/v?sig=SECRET\n")
+            sys.stderr.flush()
+            os._exit(3)
+        case "crash-once":
+            if not Path(value).exists():
+                Path(value).touch()
+                os._exit(3)
+        case "wait-for":
+            while not Path(value).exists():
+                threading.Event().wait(0.01)
+        case "garbage":
+            for line in (
+                "not json",
+                "5",
+                "[]",
+                "{}",
+                '{"id": [1], "ok": 1}',
+                '{"id": 999, "ok": 1}',
+            ):
+                send(line)
+            send(json.dumps({"id": number}))
+        case "noise":  # more than a pipe holds
+            sys.stderr.write(("x" * 100 + "\n") * 5000)
+            sys.stderr.flush()
+        case "error":
+            send(json.dumps({"id": number, "error": value}))
+            return
+        case "error+warning":
+            message, warning = value.split("|")
+            send(json.dumps({"id": number, "error": message, "warnings": [warning]}))
+            return
+        case "warning":
+            extra = {"warnings": [value]}
+        case "malformed":
+            send(json.dumps({"id": number, "ok": {"tracks": [{"nonsense": 1}]}}))
+            return
+        case "env":
+            text = os.environ.get(value, "missing")
+    tracks = [track(text)] * (500 if command == "big" else 1)
+    if op == "resolve":
+        ok = {"url": "https://a/v", "headers": {"A": "b"}, "track": track(text), "expires_at": 9.0}
+    else:
+        ok = {"title": "List", "tracks": tracks}
+    send(json.dumps({"id": number, "ok": ok, **extra}))
+
+
+for line in sys.stdin:
+    request = json.loads(line)
+    threading.Thread(
+        target=answer, args=(request["id"], request["op"], request["args"]), daemon=True
+    ).start()
+os._exit(0)
