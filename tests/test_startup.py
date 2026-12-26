@@ -458,6 +458,23 @@ async def test_shutdown_ends_the_wait_in_an_empty_channel(program):
     assert watch.cancelled() and status.cancelled()
 
 
+async def test_shutdown_ends_the_lookup_of_somebody_unknown(program, caplog):
+    guild = FakeGuild()
+    voice = FakeVoiceChannel(guild)
+    FakeMember(guild, 4242, "Rhythm", bot=True).enter(voice)
+    guild.strangers = {4242}
+    guild.lookup = asyncio.get_running_loop().create_future()
+    guild.me.enter(voice)
+    program.bot = OfflineBot()
+    program.bot.get_guild = {GUILD: guild}.get
+    program.start()
+    await program.ready()
+    program.bot.dispatch("voice_state_update", guild.me, None, None)
+    await until(lambda: guild.lookups)
+    assert await program.end() == 0
+    assert guild.lookup.cancelled() and "could not look up" not in caplog.text
+
+
 async def test_unreadable_queue_does_not_stop_the_start(program, monkeypatch, caplog):
     async def fail(self):
         raise sqlite3.OperationalError("disk I/O error")

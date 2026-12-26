@@ -24,7 +24,7 @@ MIN_INTERVAL = 1.0  # between two updates of a card
 REFRESH_INTERVAL = 15.0  # moves the progress bar
 RECHECK_INTERVAL = 2.0  # during an outage
 STOP_TIMEOUT = 3.0
-REMOVE_TRIES = 20  # for an old card during an outage, about five minutes of music
+REMOVE_TRIES = 20  # for an old card during an outage, one with each update of the new one
 IN_SIGHT = 5  # a card this many messages up is still seen
 
 _REFUSALS = (disnake.NotFound, disnake.Forbidden)  # trying again would not help

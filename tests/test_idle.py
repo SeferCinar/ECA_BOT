@@ -164,6 +164,19 @@ async def test_changed_time_applies_at_once(rig):
     assert "2 dakika" in rig.left[0].message
 
 
+async def test_message_names_the_time_that_was_in_force(rig):
+    """It is changed while a command holds the lock at the moment when the time is over."""
+    chosen = FakeTextChannel(90, rig.guild)
+    await rig.start(leave_channel=90, leave_message="{minutes} dk")
+    async with channels._lock_of(rig.player):
+        rig.ali.enter(None)
+        await asyncio.sleep(2 * SOON)
+        await rig.settings.set(GUILD, "leave_after", 2)
+    await until(lambda: chosen.messages)
+    assert rig.left[0].data["minutes"] == 2 and "2 dakika" in rig.left[0].message
+    assert chosen.messages[0].shown["content"] == "2 dk"
+
+
 async def test_longer_time_applies_too(rig):
     await rig.start()
     rig.ali.enter(None)
@@ -472,6 +485,18 @@ async def test_nobody_is_asked_for_during_an_outage(strange):
     assert rig.guild.lookups == [8]
 
 
+async def test_nobody_is_asked_for_if_the_bot_never_leaves(strange):
+    rig = strange
+    await rig.settings.set(GUILD, "leave_after", 0)
+    rig.guild.me.enter(rig.voice)
+    rig.ali.enter(None)
+    await settle()
+    assert rig.guild.lookups == []
+    await rig.settings.set(GUILD, "leave_after", 100)  # now the answer counts
+    await settle()
+    assert rig.guild.lookups == [8]
+
+
 async def test_does_not_return_to_an_unknown_bot(strange):
     rig = strange
     rig.ali.enter(None)
@@ -549,6 +574,23 @@ async def test_lookup_that_takes_too_long(strange, monkeypatch):
     rig.guild.lookup = asyncio.get_running_loop().create_future()
     await channels.look_up_strangers(rig.voice)
     assert channels.has_listeners(rig.voice) and channels._asking == {}
+
+
+@pytest.mark.parametrize("moment", ["asked", "not yet asked"])
+async def test_lookup_ends_silently_at_the_shutdown(strange, moment, caplog):
+    rig = strange
+    rig.ali.enter(None)
+    answer = rig.guild.lookup = asyncio.get_running_loop().create_future()
+    look = asyncio.create_task(channels.look_up_strangers(rig.voice))
+    while not channels._asking:
+        await asyncio.sleep(0)
+    if moment == "asked":
+        await settle()
+    look.cancel()
+    channels.stop_look_ups()
+    await settle()
+    assert answer.cancelled() == (moment == "asked")
+    assert channels._asking == {} and channels._are_bots == {} and caplog.records == []
 
 
 async def test_unknown_bots_do_not_start_the_time_again(rig):

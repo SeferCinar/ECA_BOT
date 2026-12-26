@@ -158,7 +158,7 @@ class IdleWatcher:
         if guild is None or guild.unavailable or self._offline:
             return None
         channel = bot_channel(guild)
-        if channel is not None:
+        if channel is not None and self._settings.get(guild_id, "leave_after"):
             await look_up_strangers(channel)
         if self._is_time(guild):
             return await self._leave(guild)
@@ -169,9 +169,15 @@ class IdleWatcher:
 
     async def _leave(self, guild: disnake.Guild) -> float | None:
         """Returns the same as _look()."""
-        channel, minutes = shown_channel(guild), self._settings.get(guild.id, "leave_after")
+        channel, minutes = shown_channel(guild), 0
+
+        def is_time() -> bool:
+            nonlocal minutes  # as they are when the bot leaves; it may have to wait for that
+            minutes = self._settings.get(guild.id, "leave_after")
+            return self._is_time(guild)
+
         try:
-            if not await leave_if(guild, self._commands, lambda: self._is_time(guild)):
+            if not await leave_if(guild, self._commands, is_time):
                 return 0.0  # something has changed while others had their turn
         except UserError:  # the log has the reason
             return self._minute

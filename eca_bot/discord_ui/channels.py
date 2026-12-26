@@ -323,6 +323,13 @@ async def look_up_strangers(channel) -> bool:
     return asked
 
 
+def stop_look_ups() -> None:
+    """For the shutdown, once nobody waits for them any more: without Discord they would fail."""
+    for task in _asking.values():
+        task.cancel()
+    _asking.clear()
+
+
 async def _look_up(guild: disnake.Guild, user_id: int) -> None:
     try:
         async with asyncio.timeout(LOOKUP_TIMEOUT):
@@ -331,7 +338,7 @@ async def _look_up(guild: disnake.Guild, user_id: int) -> None:
         logger.warning("could not look up somebody in a voice channel: %r", error)
         _are_bots[user_id] = False  # better to play for nobody than to leave somebody
     finally:
-        del _asking[user_id]
+        _asking.pop(user_id, None)
 
 
 def _is_bot(guild: disnake.Guild, user_id: int) -> bool | None:

@@ -19,7 +19,7 @@ from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
 from eca_bot.core.keeper import Keeper
 from eca_bot.core.settings import Settings
-from eca_bot.discord_ui.channels import bot_channel
+from eca_bot.discord_ui.channels import bot_channel, stop_look_ups
 from eca_bot.discord_ui.cog import MusicCog
 from eca_bot.discord_ui.idle import IdleWatcher
 from eca_bot.discord_ui.presence import Presence
@@ -235,6 +235,7 @@ class App:
         for part in (self.returner, self.idle, self.presence):
             if part is not None:
                 part.stop()
+        stop_look_ups()
         if self._ticking is not None:
             self._ticking.cancel()
         for name, part, close in (
