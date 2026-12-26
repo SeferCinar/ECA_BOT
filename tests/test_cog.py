@@ -358,7 +358,27 @@ async def test_changes_need_the_same_voice_channel(playing, name):
     rig.events.clear()
     inter = await rig.run(name, rig.veli, **CHANGES[name])
     assert is_private(inter) and "Genel" in inter.text
-    assert rig.events == []
+    (event,) = rig.events  # nothing changed, but the log tells who was refused and why
+    data = event.data
+    assert (event.kind, data["action"], data["user_name"]) == ("command", name, "Veli")
+    assert data["error"] == inter.text and data["via"] == "discord"
+
+
+async def test_play_that_is_refused_sends_one_event(rig):
+    rig.ali.enter(None)
+    inter = await rig.run("play", query="x")
+    assert is_private(inter) and "Önce bir ses kanalına" in inter.text
+    (event,) = rig.of_kind("command")
+    assert (event.data["action"], event.data["error"]) == ("play", inter.text)
+
+
+async def test_every_use_sends_one_event(playing):
+    rig = playing
+    uses = {"play": {"query": "x"}} | CHANGES
+    for name, args in uses.items():
+        rig.events.clear()
+        await rig.run(name, **args)
+        assert [e.data["action"] for e in rig.of_kind("command")] == [name]
 
 
 NEED_THE_BOT = ("skip", "previous", "pause", "resume", "seek")
@@ -568,10 +588,13 @@ async def test_search_choice(rig):
 async def test_search_choice_without_voice(rig):
     _, view, task = await search(rig)
     rig.ali.enter(None)
+    rig.events.clear()
     chosen = await rig.press(view, 0)
     await task
     assert chosen.names == ["edit_message", "followup"]
     assert chosen.last["ephemeral"] and "Önce bir ses kanalına" in chosen.text
+    (event,) = rig.of_kind("command")
+    assert (event.data["action"], event.data["error"]) == ("add_track", chosen.text)
 
 
 async def test_search_buttons_go_away(rig, monkeypatch):

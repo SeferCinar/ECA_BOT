@@ -182,6 +182,8 @@ async def test_card_from_before_a_restart(rig):
         inter = await rig.press(view, button)
         assert inter.names == ["send"] and inter.last["ephemeral"]
         assert "hiçbir şarkı çalmıyor" in inter.text
+    actions = "previous pause skip shuffle loop autoplay".split()
+    assert [e.data["action"] for e in rig.of_kind("command")] == actions
 
 
 async def test_button_needs_the_same_voice_channel(rig):
@@ -191,8 +193,12 @@ async def test_button_needs_the_same_voice_channel(rig):
     await settle()
     for channel in (None, rig.other_voice):
         rig.veli.enter(channel)
+        rig.events.clear()
         inter = await rig.press(view, 2, rig.veli)
         assert inter.last["ephemeral"] and "Genel" in inter.text
+        (event,) = rig.of_kind("command")
+        assert (event.data["action"], event.data["via"]) == ("skip", "card")
+        assert event.data["error"] == inter.text and event.data["user_name"] == "Veli"
     assert rig.title == "A"
 
 
@@ -422,6 +428,51 @@ async def test_card_hides_the_query_of_a_link(rig):
 )
 def test_address_as_a_title(address, text):
     assert title_of(Track("url:x", address, url=address), 100) == text
+
+
+async def test_thumbnail_with_a_query_is_only_shown_for_youtube(rig):
+    await rig.play(song("A"))
+
+    def shown_for(key, thumbnail):
+        rig.player.current.track = Track(key, "Başlık", thumbnail=thumbnail, duration=200)
+        return build_embed(rig.player).thumbnail.url
+
+    plain, signed = "https://example.com/a.jpg", "https://example.com/a.jpg?token=geheim"
+    assert shown_for("url:x", plain) == plain
+    assert shown_for("url:x", signed) is None
+    assert shown_for("url:x", "https://ali:geheim@example.com/a.jpg") is None
+    assert shown_for("yt:x", "https://i.ytimg.com/a.jpg?sqp=1") == "https://i.ytimg.com/a.jpg?sqp=1"
+
+
+# --- A card after the last song ---
+
+
+async def test_finished_card_follows_the_queue(carded):
+    rig = carded
+    await rig.player.detach()
+    await quiet(rig)
+    waiting = len(rig.player.queue.items)
+    assert waiting and f"{waiting} şarkı bekliyor" in shown(rig).description
+    rig.player.remove(rig.player.queue.items[0].id)
+    await quiet(rig)
+    assert f"{waiting - 1} şarkı bekliyor" in shown(rig).description
+    rig.player.clear()
+    await quiet(rig)
+    assert "bekliyor" not in shown(rig).description
+    assert rig.text.messages[-1].shown["components"] == []
+
+    rig.text.requests.clear()
+    rig.player.set_volume(5)  # nothing that the card shows
+    await quiet(rig)
+    assert rig.text.requests == []
+
+
+async def test_stopping_corrects_a_card_that_shows_a_queue(carded):
+    rig = carded
+    await rig.player.detach()
+    await quiet(rig)
+    await rig.manager.stop()
+    assert "bekliyor" not in shown(rig).description
 
 
 # --- Stopping ---

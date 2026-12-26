@@ -84,6 +84,7 @@ class _Card:
         self._player = player
         self._message: disnake.Message | None = None
         self._shown: QueueItem | None = None  # None: the message says that playback is over
+        self._waiting = 0  # songs in the queue, as the message was last sent
         self._state: State | None = None  # of the player, at the last attempt to show it
         self._changed = asyncio.Event()
         self._updating = asyncio.Lock()
@@ -95,15 +96,21 @@ class _Card:
         self._changed.set()
         if self._finished or (self._task is not None and not self._task.done()):
             return
-        if self._player.current is not None or self._shown is not None:
+        if self._has_news():
             self._task = asyncio.create_task(self._keep_up())
+
+    def _has_news(self) -> bool:
+        if self._player.current is not None or self._shown is not None:
+            return True
+        # Of a card that says that playback is over, only the length of the queue can change.
+        return self._message is not None and self._waiting != len(self._player.queue.items)
 
     async def finish(self) -> None:
         """Show for good that playback is over. A message being sent just now is waited for."""
         self._finished = True
         async with self._updating:
             self.cancel()
-            if self._message is not None and self._shown is not None:
+            if self._message is not None and (self._shown is not None or self._waiting):
                 await self._message.edit(
                     embed=stopped_embed(), components=[], allowed_mentions=NO_MENTIONS
                 )
@@ -153,7 +160,7 @@ class _Card:
         if self._message is not None and not await self._is_well_placed():
             await self._delete()
         if self._message is not None:
-            if self._player.current is None and self._shown is None:
+            if not self._has_news():
                 return
             try:
                 await self._show(self._message.edit)
@@ -167,12 +174,13 @@ class _Card:
     async def _show(self, send) -> disnake.Message:
         """Send or edit with the state as it is at this moment."""
         song, self._state = self._player.current, self._player.state
+        waiting = len(self._player.queue.items)
         message = await send(
             embed=build_embed(self._player, self.failure),
             components=card_buttons(self._player) if song is not None else [],
             allowed_mentions=NO_MENTIONS,
         )
-        self._shown = song
+        self._shown, self._waiting = song, waiting
         self._failing = False
         return message
 

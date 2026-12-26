@@ -94,8 +94,13 @@ class MusicCog(
         await ensure_voice(inter, self._commands)
         self._cards.use(inter.guild_id, inter.channel)
 
+    def _checking(self, inter: disnake.Interaction, action: str):
+        """Around the checks before a command, so that the log shows the refused ones too."""
+        return self._commands.recorded(action, inter.guild_id, actor_of(inter), only_failure=True)
+
     async def _do(self, inter: disnake.Interaction, action: str, **args):
-        require_same_channel(inter, also_without_bot=action in _WITHOUT_BOT)
+        with self._checking(inter, action):
+            require_same_channel(inter, also_without_bot=action in _WITHOUT_BOT)
         return await self._commands.do(inter.guild_id, action, actor_of(inter), **args)
 
     # --- Voice channel ---
@@ -136,7 +141,8 @@ class MusicCog(
         query: str = ext.Param(description="Şarkı adı veya YouTube linki"),
     ):
         await inter.response.defer()
-        await self._ensure_voice(inter)
+        with self._checking(inter, "play"):
+            await self._ensure_voice(inter)
         added = await self._commands.play(inter.guild_id, query, actor_of(inter))
         await answer(inter, added_text(added))
 
@@ -158,7 +164,8 @@ class MusicCog(
             await remove_buttons(inter)
 
     async def _choose(self, inter: disnake.MessageInteraction, track: Track) -> None:
-        await self._ensure_voice(inter)
+        with self._checking(inter, "add_track"):
+            await self._ensure_voice(inter)
         added = await self._commands.add_track(inter.guild_id, track, actor_of(inter))
         await inter.edit_original_response(
             added_text(added), embed=None, allowed_mentions=NO_MENTIONS

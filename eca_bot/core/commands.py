@@ -205,13 +205,19 @@ class Commands:
             return await ACTIONS[action](self.player(guild_id), call, **args)
 
     @contextmanager
-    def recorded(self, action: str, guild_id: int, actor: Actor) -> Iterator[None]:
-        """Wrap a command that is carried out elsewhere: event and errors as for all others."""
-        with self._recorded(_Call(action, guild_id, actor)):
+    def recorded(
+        self, action: str, guild_id: int, actor: Actor, *, only_failure: bool = False
+    ) -> Iterator[None]:
+        """Wrap a command that is carried out elsewhere: event and errors as for all others.
+
+        With `only_failure`, wrap what comes before a method of this class, which sends the
+        event itself if it gets its turn.
+        """
+        with self._recorded(_Call(action, guild_id, actor), only_failure):
             yield
 
     @contextmanager
-    def _recorded(self, call: _Call) -> Iterator[_Call]:
+    def _recorded(self, call: _Call, only_failure: bool = False) -> Iterator[_Call]:
         """Send the event of `call` when it is over, and turn what went wrong into a UserError."""
         started = time.monotonic()
         error, level = None, "info"
@@ -231,24 +237,28 @@ class Commands:
             error, level = _UNEXPECTED, "error"
             raise UserError(error) from failure
         finally:
-            requester = call.actor.requester if call.actor else None
-            who = f" ({requester.name})" if requester else ""
-            message = f"🎮 Komut: {call.action}{who}"
-            if error:
-                message += f": {error}"
-            self._bus.emit(
-                "command",
-                redact(message),
-                level=level,
-                guild_id=call.guild_id,
-                op=call.op,
-                action=call.action,
-                via=call.actor.via if call.actor else None,
-                user_id=requester.id if requester else None,
-                user_name=requester.name if requester else None,
-                seconds=round(time.monotonic() - started, 2),
-                **({"error": redact(error)} if error else {}),
-            )
+            if error or not only_failure:
+                self._report(call, error, level, time.monotonic() - started)
+
+    def _report(self, call: _Call, error: str | None, level: str, seconds: float) -> None:
+        requester = call.actor.requester if call.actor else None
+        who = f" ({requester.name})" if requester else ""
+        message = f"🎮 Komut: {call.action}{who}"
+        if error:
+            message += f": {error}"
+        self._bus.emit(
+            "command",
+            redact(message),
+            level=level,
+            guild_id=call.guild_id,
+            op=call.op,
+            action=call.action,
+            via=call.actor.via if call.actor else None,
+            user_id=requester.id if requester else None,
+            user_name=requester.name if requester else None,
+            seconds=round(seconds, 2),
+            **({"error": redact(error)} if error else {}),
+        )
 
 
 def parse_seek(text: str, current: float) -> float:

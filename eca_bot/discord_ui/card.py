@@ -73,7 +73,9 @@ def _song_embed(player: Player) -> disnake.Embed:
         color=color(),
     )
     embed.set_author(name=status)
-    if thumbnail := _address(track.thumbnail):
+    # The one of another page can be signed, like the link itself.
+    is_youtube = track.key.startswith("yt:")
+    if thumbnail := (_address if is_youtube else _link)(track.thumbnail):
         embed.set_thumbnail(url=thumbnail)
 
     if artist := safe(track.artist, 200):
@@ -151,16 +153,17 @@ class CardView(disnake.ui.View):
                 self.add_item(button)
 
     async def _pressed(self, action: str, inter: disnake.MessageInteraction) -> None:
-        player = self._commands.player(inter.guild_id)
-        if player.current is None:
-            raise UserError(NOTHING_PLAYING)
-        require_same_channel(inter)
+        player, actor = self._commands.player(inter.guild_id), actor_of(inter, "card")
         args = {}
         if action == "pause" and player.state is State.PAUSED:
             action = "resume"
         elif action == "loop":
             args["mode"] = next_loop_mode(player.queue.loop)
-        await self._commands.do(inter.guild_id, action, actor_of(inter, "card"), **args)
+        with self._commands.recorded(action, inter.guild_id, actor, only_failure=True):
+            if player.current is None:
+                raise UserError(NOTHING_PLAYING)
+            require_same_channel(inter)
+        await self._commands.do(inter.guild_id, action, actor, **args)
         await inter.response.defer()  # the card itself follows the player
 
     async def on_error(
