@@ -19,9 +19,11 @@ logger = logging.getLogger(__name__)
 
 RESTART_SECONDS = 5  # previous() restarts a song that is further in than this
 STREAM_MARGIN = 600  # seconds a stored address must still be valid to be used
+CLOSE_TIMEOUT = 5.0
 
 _NOTHING_PLAYING = "❌ Şu anda hiçbir şarkı çalmıyor!"
 _NOT_CONNECTED = "❌ Ses kanalına bağlı değilim!"
+_VOICE_LOST = "🔌 Ses bağlantısı koptu, çalma durdu. Kuyruk duruyor."
 _NO_AUDIO = "🔇 Şarkının sesi alınamadı."
 _UNEXPECTED = "❌ Şarkı beklenmeyen bir hata yüzünden çalınamadı."
 _END_TEXTS = {
@@ -44,7 +46,7 @@ class State(StrEnum):
 class Output(Protocol):
     """Where the sound goes: a voice connection.
 
-    A lost connection shows in `connected` and `alive`; the methods do not raise for it.
+    If start(), pause() or resume() raises, the player takes the connection for lost.
     """
 
     connected: bool  # sound can flow right now
@@ -121,6 +123,7 @@ class Player:
         self._swap: _Swap | None = None
         self._output: Output | None = None
         self._output_started = False
+        self._closing: set[asyncio.Task] = set()  # outputs closed in the background
         self._loop: asyncio.AbstractEventLoop | None = None
 
     @property
@@ -144,15 +147,19 @@ class Player:
         self._loop = asyncio.get_running_loop()
         old, self._output = self._output, output
         replaced = old is not None and old is not output
-        if replaced and self._output_started:
-            old.stop()
-            output.start(self._mixer)
-            if self._state is State.PAUSED:
-                output.pause()
-        if self._state is State.IDLE and self.queue.items:
-            self._start_next()
+        try:
+            if replaced and self._output_started:
+                self._stop_output(old)
+                self._start_output()
+                if self._state is State.PAUSED:
+                    self._operate(output.pause)
+        except UserError:
+            pass  # voice_lost was sent and the queue is kept
         else:
-            self._changed()
+            if self._state is State.IDLE and self.queue.items:
+                self._start_next()
+            else:
+                self._changed()
         if replaced:
             await self._close(old)
 
@@ -162,20 +169,65 @@ class Player:
         if output is not None:
             await self._close(output)
 
+    def _lose_output(self, details: str) -> None:
+        """detach() for a connection that is gone; `details` says why, for the logs."""
+        output = self._drop_output()
+        if output is None:
+            return
+        self._bus.emit(
+            "voice_lost",
+            _VOICE_LOST,
+            level="warning",
+            guild_id=self.guild_id,
+            error=redact(details),
+        )
+        task = asyncio.get_running_loop().create_task(self._close(output))
+        self._closing.add(task)
+        task.add_done_callback(self._closing.discard)
+
     def _drop_output(self) -> Output | None:
         """The state change of detach(). The caller has to close the output."""
-        if self._output is None:
+        output = self._output
+        if output is None:
             return None
+        if self._output_started:
+            self._stop_output(output)
+        self._output = None  # before any event: a subscriber may add songs
         if self._play is not None:
             self.queue.add_front(self._play.item)
         self._switch(None, "stopped")
-        output, self._output = self._output, None
         return output
+
+    def _start_output(self) -> None:
+        """Let the output read the mixer. Raises UserError like _operate()."""
+        self._output_started = False
+        self._operate(lambda: self._output.start(self._mixer))
+        self._output_started = True
+
+    def _operate(self, action: Callable[[], None]) -> None:
+        """Start, pause or resume the output. If that fails the connection is unusable: the
+        player lets go of it and a UserError says so."""
+        try:
+            action()
+        except Exception as error:
+            logger.exception("the voice output failed")
+            self._lose_output(str(error) or type(error).__name__)
+            raise UserError(_VOICE_LOST) from error
+
+    def _stop_output(self, output: Output) -> None:
+        self._output_started = False
+        try:
+            output.stop()
+        except Exception:
+            logger.exception("stopping the output failed")
 
     @staticmethod
     async def _close(output: Output) -> None:
         try:
-            await output.close()
+            async with asyncio.timeout(CLOSE_TIMEOUT):
+                await output.close()
+        except TimeoutError:
+            logger.warning("the output did not close within %g s", CLOSE_TIMEOUT)
         except Exception:
             logger.exception("closing the output failed")
 
@@ -224,15 +276,15 @@ class Player:
         self._require_audio()
         if self._state is State.PAUSED:
             raise UserError("❌ Müzik zaten duraklatılmış!")
+        self._operate(self._output.pause)
         self._state = State.PAUSED
-        self._output.pause()
         self._changed()
 
     def resume(self) -> None:
         """Continue after a pause, or start the queue."""
         if self._state is State.PAUSED:
+            self._operate(self._output.resume)
             self._state = State.PLAYING
-            self._output.resume()
             self._changed()
         elif self._state is not State.IDLE:
             raise UserError("❌ Müzik duraklatılmamış!")
@@ -320,8 +372,13 @@ class Player:
         by: Requester | None = None,
         error: Exception | None = None,
     ) -> None:
-        """End the current play, if any, for `reason` and prepare `item`; None goes idle."""
+        """End the current play, if any, for `reason` and prepare `item`; None goes idle.
+
+        After a pause the output must be resumed. If that fails, `item` waits in the queue
+        and a UserError is raised.
+        """
         ended, deck = self._play, self._mixer.current
+        resume = item is not None and self._state is State.PAUSED
         self._cancel_loader()
         self._settle_swap(True)
         self._mixer.clear()
@@ -332,15 +389,11 @@ class Player:
             self._play = None
             self._state = State.IDLE
             if self._output_started:
-                self._output_started = False
-                self._output.stop()
+                self._stop_output(self._output)
         else:
-            paused = self._state is State.PAUSED
             self._play = _Play(item)
             self._state = State.PREPARING
             self._start_loader(0.0)
-            if paused:
-                self._output.resume()
 
         if ended is not None:
             if error is not None:
@@ -350,6 +403,8 @@ class Player:
             text = f"⏳ Şarkı hazırlanıyor: {item.track.title}"
             self._emit("track_preparing", text, item, track=item.track)
         self._changed()
+        if resume and self._output_started:  # else a subscriber stopped it
+            self._operate(self._output.resume)
 
     def _on_end(self, deck: Deck) -> None:
         """Called by the mixer on the audio thread."""
@@ -359,8 +414,12 @@ class Player:
             pass  # the event loop is closed, the bot is shutting down
 
     def _deck_ended(self, deck: Deck) -> None:
-        if deck is self._mixer.current:  # else it was replaced in the meantime
+        if deck is not self._mixer.current:
+            return  # it was replaced in the meantime
+        try:
             self._advance("ended")
+        except UserError:
+            pass  # voice_lost was sent
 
     # --- Loading audio ---
 
@@ -370,7 +429,8 @@ class Player:
 
     def _cancel_loader(self) -> None:
         if self._loader is not None:
-            self._loader.cancel()
+            if self._loader is not asyncio.current_task():  # it can end up here itself
+                self._loader.cancel()
             self._loader = None
 
     async def _load(self, play: _Play, start: float) -> None:
@@ -415,8 +475,7 @@ class Player:
     def _take_over(self, play: _Play, deck: Deck, filter: str | None) -> None:
         """`deck` has audio: let it be heard."""
         if not self._output_started:
-            self._output.start(self._mixer)
-            self._output_started = True
+            self._start_output()  # if it raises, `play` is over and nobody is told again
         old = self._mixer.current
         self._mixer.load(deck)
         if old is not None:

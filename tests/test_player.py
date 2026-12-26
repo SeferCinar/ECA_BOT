@@ -27,6 +27,11 @@ def held():
     return asyncio.get_running_loop().create_future()
 
 
+def soon(work):
+    """A wait that hangs should fail its test, not stop the whole suite."""
+    return asyncio.wait_for(work, 5)
+
+
 async def background(work):
     """Start a seek or filter change and let it get as far as it can."""
     task = asyncio.create_task(work)
@@ -141,16 +146,6 @@ async def test_unexpected_error_does_not_strand_the_player(rig, caplog):
     assert rig.ends == [("A", "failed")]
     assert rig.player.current.track.title == "B"
     assert "bug" in caplog.text
-
-
-async def test_output_that_cannot_start_does_not_strand_the_player(rig, monkeypatch):
-    def broken(mixer):
-        raise RuntimeError("not connected")
-
-    monkeypatch.setattr(rig.output, "start", broken)
-    await rig.play(song("A"))
-    assert rig.ends == [("A", "failed")] and rig.player.state is State.IDLE
-    assert rig.open_decks == []
 
 
 # --- Ending and skipping ---
@@ -399,7 +394,7 @@ async def test_pause_seek_and_resume_while_preparing_are_user_errors(rig):
         with pytest.raises(UserError):
             action()
     with pytest.raises(UserError):
-        await rig.player.seek(5)
+        await soon(rig.player.seek(5))
     assert rig.player.state is State.PREPARING
 
 
@@ -526,7 +521,7 @@ async def test_seek_keeps_playing_until_ready(rig):
     assert rig.player.state is State.PLAYING
 
     ready.set_result(None)
-    await seek
+    await soon(seek)
     assert rig.player.position == 100 and old.closed
     assert rig.output.calls == ["start"]
     rig.deck.play(4)
@@ -545,7 +540,7 @@ async def test_old_deck_end_is_ignored_after_seek(rig):
     while rig.deck is old:  # stop at the moment the new deck took over
         await asyncio.sleep(0)
     rig.player._on_end(old)
-    await seek
+    await soon(seek)
     await settle()
     assert rig.player.current is a and rig.player.position == 100 and rig.ends == []
 
@@ -556,7 +551,7 @@ async def test_song_that_ends_during_a_seek_ended_normally(rig):
     rig.outcomes = [held()]
     seek = await background(rig.player.seek(100))
     await rig.finish()
-    await seek
+    await soon(seek)
     assert rig.player.current is b and rig.player.state is State.PLAYING
     assert rig.ends == [("A", "ended")] and rig.decks[1].closed
 
@@ -581,7 +576,7 @@ async def test_latest_seek_wins(rig):
     await rig.play(song("A"))
     rig.outcomes = [held()]
     first = await background(rig.player.seek(50))
-    await rig.player.seek(120)
+    await soon(rig.player.seek(120))
     await settle()
     assert first.done() and first.exception() is None
     assert rig.player.position == 120 and len(rig.open_decks) == 1
@@ -606,7 +601,7 @@ async def test_failed_seek_keeps_the_old_deck(rig, error):
     old.play(10)
     rig.outcomes = [error]
     with pytest.raises(UserError):
-        await rig.player.seek(100)
+        await soon(rig.player.seek(100))
     assert rig.deck is old and not old.closed and rig.player.position == 10
     assert rig.player.state is State.PLAYING and rig.of_kind("track_failed") == []
 
@@ -615,22 +610,22 @@ async def test_seek_limits(rig):
     await rig.play(song("A", duration=200))
     for target in (200, 201, float("nan")):
         with pytest.raises(UserError):
-            await rig.player.seek(target)
-    await rig.player.seek(-5)
+            await soon(rig.player.seek(target))
+    await soon(rig.player.seek(-5))
     assert rig.player.position == 0.0
     rig.player.stop()
 
     rig.player.add([song("live", duration=None)])
     await settle()
     with pytest.raises(UserError):
-        await rig.player.seek(5)
+        await soon(rig.player.seek(5))
 
 
 async def test_seek_and_filter_keep_the_pause(rig):
     await rig.play(song("A"))
     rig.player.pause()
-    await rig.player.seek(100)
-    await rig.player.set_filter("8d")
+    await soon(rig.player.seek(100))
+    await soon(rig.player.set_filter("8d"))
     assert rig.player.state is State.PAUSED and rig.output.paused
     assert rig.deck.position == 100 and rig.deck.filter == "8d"
 
@@ -638,7 +633,7 @@ async def test_seek_and_filter_keep_the_pause(rig):
 async def test_filter_keeps_position(rig):
     await rig.play(song("A"))
     rig.deck.play(60)
-    await rig.player.set_filter("nightcore")
+    await soon(rig.player.set_filter("nightcore"))
     assert (rig.deck.start, rig.deck.speed) == (60, 1.25)
     assert rig.player.filter == "nightcore"
     rig.deck.play(10)
@@ -649,11 +644,11 @@ async def test_filter_keeps_position(rig):
 
 async def test_failed_filter_is_reverted(rig):
     await rig.play(song("A"))
-    await rig.player.set_filter("8d")
+    await soon(rig.player.set_filter("8d"))
     old = rig.deck
     rig.outcomes = [DeckError("no")]
     with pytest.raises(UserError):
-        await rig.player.set_filter("nightcore")
+        await soon(rig.player.set_filter("nightcore"))
     assert rig.player.filter == "8d" and rig.deck is old
 
 
@@ -661,7 +656,7 @@ async def test_filter_change_keeps_a_pending_seek(rig):
     await rig.play(song("A"))
     rig.outcomes = [held()]
     seek = await background(rig.player.seek(100))
-    await rig.player.set_filter("nightcore")
+    await soon(rig.player.set_filter("nightcore"))
     await settle()
     assert (rig.deck.start, rig.deck.filter) == (100, "nightcore") and seek.done()
 
@@ -671,14 +666,14 @@ async def test_failure_of_a_later_seek_reverts_the_pending_filter(rig):
     rig.outcomes = [held(), DeckError("no")]
     change = await background(rig.player.set_filter("nightcore"))
     with pytest.raises(UserError):
-        await rig.player.seek(100)
+        await soon(rig.player.seek(100))
     await settle()
     assert isinstance(change.exception(), UserError)
     assert rig.player.filter is None and rig.deck.filter is None
 
 
 async def test_filter_while_idle_is_used_later(rig):
-    await rig.player.set_filter("nightcore")
+    await soon(rig.player.set_filter("nightcore"))
     assert rig.player.filter == "nightcore" and rig.decks == []
     await rig.play(song("A"))
     assert rig.deck.filter == "nightcore"
@@ -687,7 +682,7 @@ async def test_filter_while_idle_is_used_later(rig):
 async def test_filter_while_preparing_restarts_preparing(rig):
     rig.outcomes = [held()]
     await rig.play(song("A"))
-    await rig.player.set_filter("nightcore")
+    await soon(rig.player.set_filter("nightcore"))
     await settle()
     assert rig.decks[0].closed and rig.deck.filter == "nightcore"
     assert rig.player.state is State.PLAYING
@@ -697,13 +692,13 @@ async def test_filter_while_preparing_restarts_preparing(rig):
 async def test_filter_restarts_a_song_of_unknown_duration(rig):
     await rig.play(song("live", duration=None))
     rig.deck.play(60)
-    await rig.player.set_filter("bassboost")
+    await soon(rig.player.set_filter("bassboost"))
     assert rig.player.position == 0.0
 
 
 async def test_unknown_filter_changes_nothing(rig):
     with pytest.raises(ValueError):
-        await rig.player.set_filter("loud")
+        await soon(rig.player.set_filter("loud"))
     assert rig.player.filter is None
 
 
@@ -743,10 +738,10 @@ async def test_detach_without_an_output_does_nothing(rig):
 
 async def test_output_that_cannot_close_does_not_block_detach(caplog):
     rig = Rig()
-    rig.output = FakeOutput(closed_error=RuntimeError("socket gone"))
+    rig.output = FakeOutput("close")
     await rig.play(song("A"))
     await rig.player.detach()
-    assert rig.player.state is State.IDLE and "socket gone" in caplog.text
+    assert rig.player.state is State.IDLE and "close failed" in caplog.text
     await rig.player.attach(FakeOutput())
     await settle()
     assert rig.player.state is State.PLAYING
@@ -776,6 +771,141 @@ async def test_attach_replaces_the_output_without_losing_the_song(rig, state):
         await settle()
         assert rig.player.state is State.PLAYING and new.mixer
     assert len(rig.open_decks) == (0 if state is State.IDLE else 1)
+
+
+# --- Broken outputs ---
+
+
+def assert_voice_lost(rig, *queued):
+    """The player let go of its output and kept every song."""
+    player = rig.player
+    assert (player.state, player.current, player._output) == (State.IDLE, None, None)
+    assert player.queue.items == list(queued)
+    assert rig.open_decks == [] and rig.of_kind("track_failed") == []
+    (lost,) = rig.of_kind("voice_lost")
+    assert (lost.level, lost.guild_id) == ("warning", 5)
+    assert lost.data["error"].endswith("failed")
+    assert len(rig.of_kind("play_ended")) == len(rig.of_kind("track_preparing"))
+    return lost
+
+
+async def test_output_that_cannot_start_keeps_the_whole_queue(rig):
+    songs = [song(name) for name in "ABCDE"]
+    rig.output = FakeOutput("start")
+    await rig.play(*songs)
+    assert_voice_lost(rig, *songs)
+    assert rig.output.calls == ["close"] and rig.ends == [("A", "stopped")]
+
+    await rig.player.attach(FakeOutput())
+    await settle()
+    assert rig.player.state is State.PLAYING and rig.player.current is songs[0]
+
+
+@pytest.mark.parametrize("paused", [False, True])
+async def test_attach_to_an_output_that_fails_keeps_the_song(rig, paused):
+    a, b = song("A"), song("B")
+    await rig.play(a, b)
+    rig.deck.play(3)
+    if paused:
+        rig.player.pause()
+    new = FakeOutput("pause" if paused else "start")
+    await rig.player.attach(new)
+    await settle()
+    assert_voice_lost(rig, a, b)
+    assert rig.output.closed and new.closed and new.mixer is None
+    assert rig.of_kind("play_ended")[0].data["listened"] == 3.0
+
+
+@pytest.mark.parametrize("action", ["pause", "resume"])
+async def test_pause_and_resume_on_a_broken_output(rig, action):
+    a, b = song("A"), song("B")
+    rig.output = FakeOutput(action)
+    await rig.play(a, b)
+    if action == "resume":
+        rig.player.pause()
+    with pytest.raises(UserError) as caught:
+        getattr(rig.player, action)()
+    await settle()
+    assert str(caught.value) == assert_voice_lost(rig, a, b).message
+    assert rig.output.closed and rig.ends == [("A", "stopped")]
+
+
+async def test_skip_while_paused_on_a_broken_output(rig):
+    b, c = song("B"), song("C")
+    rig.output = FakeOutput("resume")
+    await rig.play(song("A"), b, c)
+    rig.player.pause()
+    with pytest.raises(UserError) as caught:
+        rig.player.skip(VELI)
+    await settle()
+    assert str(caught.value) == assert_voice_lost(rig, b, c).message
+    assert rig.ends == [("A", "skipped"), ("B", "stopped")]
+
+
+async def test_previous_while_paused_on_a_broken_output(rig):
+    a, b = song("A"), song("B")
+    rig.output = FakeOutput("resume")
+    await rig.play(a, b)
+    await rig.finish()
+    rig.player.pause()
+    with pytest.raises(UserError):
+        rig.player.previous()
+    await settle()
+    assert_voice_lost(rig, a, b)
+
+
+async def test_song_end_while_paused_on_a_broken_output(rig):
+    b = song("B")
+    rig.output = FakeOutput("resume")
+    await rig.play(song("A"), b)
+    rig.deck.finish()
+    rig.output.pump()
+    rig.player.pause()
+    await settle()
+    assert_voice_lost(rig, b)
+
+
+@pytest.mark.parametrize("action", ["end", "skip", "stop", "detach", "attach"])
+async def test_output_that_cannot_stop_changes_nothing_else(rig, action, caplog):
+    a = song("A")
+    rig.output = FakeOutput("stop")
+    await rig.play(a)
+    if action == "end":
+        await rig.finish()
+    elif action == "skip":
+        rig.player.skip(VELI)
+    elif action == "stop":
+        rig.player.stop()
+    elif action == "detach":
+        await rig.player.detach()
+    else:
+        new = FakeOutput()
+        await rig.player.attach(new)
+        assert rig.player.state is State.PLAYING and rig.ends == []
+        assert new.mixer is rig.player._mixer and rig.output.closed
+    if action != "attach":
+        assert rig.player.state is State.IDLE and len(rig.ends) == 1
+    if action == "detach":
+        assert rig.output.closed and rig.player._output is None
+        assert rig.player.queue.items == [a]
+    assert "stop failed" in caplog.text and rig.of_kind("voice_lost") == []
+
+
+async def test_output_that_never_closes_is_given_up(rig, monkeypatch, caplog):
+    monkeypatch.setattr("eca_bot.player.player.CLOSE_TIMEOUT", 0.01)
+    rig.output.close = held
+    await rig.play(song("A"))
+    await soon(rig.player.detach())
+    assert "did not close" in caplog.text
+
+
+async def test_song_added_by_a_subscriber_during_detach_is_queued(rig):
+    a, b, c = song("A"), song("B"), song("C")
+    await rig.play(a, b)
+    rig.bus.subscribe(lambda e: rig.player.add([c]) if e.kind == "play_ended" else None)
+    await rig.player.detach()
+    await settle()
+    assert rig.player.state is State.IDLE and rig.player.queue.items == [a, b, c]
 
 
 # --- Settings ---
@@ -827,8 +957,10 @@ async def random_run(seed, steps):
     pending = []  # futures of resolves and decks that are held back
     waiters = []
     expected = set()
-    clearing = False
+    clearing = going_back = False
     counts = {"plays": 0, "open": 0}
+    wrong = []  # the bus swallows what a subscriber raises
+    outputs = []
 
     def outcome(error):
         roll = rng.random()
@@ -863,10 +995,19 @@ async def random_run(seed, steps):
         if event.kind == "track_preparing":
             counts["plays"] += 1
             counts["open"] += 1
+            item = next(i for i in everything if i.id == event.op)
+            if item not in expected and not going_back:
+                wrong.append("played an item that was gone")
+            expected.add(item)
         elif event.kind == "play_ended":
             counts["open"] -= 1
             item = next(i for i in everything if i.id == event.op)
             reason, loop = event.data["reason"], player.queue.loop
+            if reason == "ended":
+                ends = [e for e in rig.of_kind("play_ended") if e.data["reason"] == "ended"]
+                over = [d for d in rig.decks if d.ended and d.key == item.track.key]
+                if sum(e.op == item.id for e in ends) > len(over):
+                    wrong.append("ended without a deck that ended")
             stays = (
                 reason == "back"
                 or (reason == "stopped" and not clearing)
@@ -889,7 +1030,12 @@ async def random_run(seed, steps):
         player.add(items)
 
     def previous():
-        expected.add(player.previous())
+        nonlocal going_back
+        going_back = True
+        try:
+            player.previous()
+        finally:
+            going_back = False
 
     def stop():
         nonlocal clearing
@@ -902,6 +1048,8 @@ async def random_run(seed, steps):
 
     async def attach():
         rig.output = FakeOutput()
+        rig.output.fails = lambda method: rng.random() < 0.1
+        outputs.append(rig.output)
         await player.attach(rig.output)
 
     def let_go():
@@ -915,6 +1063,10 @@ async def random_run(seed, steps):
             rig.deck.finish(rng.choice([None, 50]))
             rig.output.pump()
 
+    def end_and_pause():
+        end()
+        player.pause()
+
     def listen():
         if rig.deck and player.state is State.PLAYING:
             rig.deck.play(rng.choice([1, 10]))
@@ -923,6 +1075,7 @@ async def random_run(seed, steps):
         (add, 5),
         (let_go, 12),
         (end, 5),
+        (end_and_pause, 1),
         (listen, 4),
         (lambda: player.skip(VELI), 3),
         (previous, 3),
@@ -932,7 +1085,7 @@ async def random_run(seed, steps):
         (lambda: player.set_loop(rng.choice(["off", "song", "queue"])), 1),
         (lambda: player.seek(rng.choice([0, 50, 199, 300])), 4),
         (lambda: player.set_filter(rng.choice([None, "nightcore", "8d"])), 3),
-        (attach, 0.6),
+        (attach, 2),
         (player.detach, 0.3),
     ]
     calls, weights = zip(*actions, strict=True)
@@ -945,6 +1098,12 @@ async def random_run(seed, steps):
 
     async def check():
         await settle(12)
+        if player.state is State.PLAYING:
+            rig.output.pump()
+            await settle(12)
+            assert player.state is not State.PLAYING or not rig.deck.ended, "stuck at the end"
+        assert not player._mixer._ended, "an end that was reported is still waiting"
+        assert wrong == []
         current, deck = player.current, rig.deck
         have = player.queue.items + ([current] if current else [])
         assert len(have) == len(set(have)), "duplicated"
@@ -956,6 +1115,7 @@ async def random_run(seed, steps):
         assert len([d for d in open_decks if d is not deck]) <= 1
         if player._loader is None:
             assert open_decks == ([deck] if deck else [])
+            assert deck is None or deck.filter == player.filter
 
         attached = player._output is not None
         assert (player.state is State.IDLE) == (current is None)
@@ -996,7 +1156,13 @@ async def random_run(seed, steps):
     await settle()
     assert rig.open_decks == []
     listened = sum(event.data["listened"] for event in rig.of_kind("play_ended"))
-    assert listened == pytest.approx(sum(deck.heard for deck in rig.decks), abs=0.01 * steps)
+    assert listened == pytest.approx(
+        sum(deck.heard for deck in rig.decks), abs=0.01 * counts["plays"]
+    )
+    assert all(output.closed and output.mixer is None for output in outputs)
+    assert rig.of_kind("voice_lost")
+    reasons = [event.data["reason"] for event in rig.of_kind("play_ended")]
+    assert all(reasons.count(reason) > 5 for reason in ("ended", "skipped", "failed", "back"))
     return counts["plays"]
 
 

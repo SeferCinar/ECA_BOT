@@ -24,18 +24,23 @@ async def settle(rounds=20):
 
 
 class FakeOutput:
-    """`closed_error` makes close() fail. pump() is one turn of the audio thread."""
+    """The methods named in `broken` raise. pump() is one turn of the audio thread."""
 
-    def __init__(self, *, closed_error=None):
+    def __init__(self, *broken):
         self.connected = True
         self.alive = True
         self.mixer = None
         self.paused = False
         self.closed = False
         self.calls = []
-        self._closed_error = closed_error
+        self.fails = lambda method: method in broken
+
+    def _try(self, method):
+        if self.fails(method):
+            raise RuntimeError(f"{method} failed")
 
     def start(self, mixer):
+        self._try("start")
         assert self.mixer is None and not self.closed
         self.mixer, self.paused = mixer, False
         self.calls.append("start")
@@ -44,13 +49,16 @@ class FakeOutput:
         assert self.mixer is not None
         self.mixer = None
         self.calls.append("stop")
+        self._try("stop")
 
     def pause(self):
+        self._try("pause")
         assert self.mixer is not None and not self.paused
         self.paused = True
         self.calls.append("pause")
 
     def resume(self):
+        self._try("resume")
         assert self.mixer is not None and self.paused
         self.paused = False
         self.calls.append("resume")
@@ -58,8 +66,7 @@ class FakeOutput:
     async def close(self):
         self.closed = True
         self.calls.append("close")
-        if self._closed_error:
-            raise self._closed_error
+        self._try("close")
 
     def pump(self):
         return self.mixer.read() if self.mixer and not self.paused else None
