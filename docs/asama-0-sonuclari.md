@@ -78,4 +78,10 @@ Bot çalarken kanaldan atılır:
 | `/play` ile ilk ses arası | 8,8 sn | İlk şarkı: arama 4,3 sn, adres bulma 4,0 sn, başlatma 0,4 sn; çerezsiz, WARP'sız |
 | Kartta sanatçı | görünüyor | Kullanıcı doğruladı (2026-12-26) |
 | Çalarken bellek | 141 MB | Bot, FFmpeg ve YouTube işçisi birlikte (cgroup, 2026-12-26) |
-| Çalarken CPU | bir çekirdeğin %21'i | 30 sn ortalama; **hedef %10'un altı, tutmadı**, nedeni araştırılıyor |
+| Çalarken CPU | bir çekirdeğin %21'i | 30 sn ortalama; **hedef %10'un altı, tutmadı**; sunucu işlemcisi i7-8550U |
+| Bunun dağılımı | ses gönderme %18,3, FFmpeg %3, botun kalanı %1,1 | İkinci ölçüm, toplam %22,3 |
+| İkinci şarkıda `/play` ile ses arası | 3,9 sn | Arama 0,7 sn, adres bulma 2,6 sn |
+
+Yükün nedeni: disnake Opus'ta FEC'i açıyor, bu da müziği konuşma ağırlıklı karma kipte kodlatıyor.
+Kapatınca kodlama Windows'ta 3,2'den 0,74'e, sessizlikte 2,04'ten 0,22'ye indi (çekirdek yüzdesi).
+Sunucuda düzeltmeden sonra yeniden ölçülecek. Boşta ölçüm de eksik.
