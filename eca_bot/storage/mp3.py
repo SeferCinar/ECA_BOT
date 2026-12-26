@@ -22,6 +22,12 @@ BYTES_PER_SECOND = 40_000  # at most: 320 kbit/s
 _ADDRESS = re.compile(r"\w+://\S+")
 _NOT_TEXT = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 _NO_SPACE = ("no space left on device", "disk quota exceeded")
+# What FFmpeg says when it could not read on, even if it then ends as if the song was over.
+_READ_ERROR = re.compile(
+    r"reconnect|ends prematurely|http error|server returned|i/o error|input/output error"
+    r"|error during demuxing|corrupt input|connection|timed out|segment|\[(tls|tcp) @",
+    re.IGNORECASE,
+)
 
 
 class EncodeError(Exception):
@@ -47,8 +53,11 @@ class Encoder:
         self._stopped = False
         self._lock = threading.Lock()  # so that stop() finds every process that was started
 
-    def write(self, stream: Stream, file: Path) -> None:
-        """Raises an EncodeError or Stopped; what is in `file` then is of no use."""
+    def write(self, stream: Stream, file: Path) -> bool:
+        """Was the stream read without trouble? If not, the end of the song can be missing.
+
+        Raises an EncodeError or Stopped; what is in `file` then is of no use.
+        """
         try:
             with self._lock:
                 self.check()
@@ -61,9 +70,12 @@ class Encoder:
                 )
         except (OSError, ValueError) as error:
             raise EncodeError(f"could not start ffmpeg: {type(error).__name__}") from error
+        lines, smooth = deque(maxlen=20), True
         with process:  # reaps it
             try:
-                lines = deque(error_lines(process.stderr), maxlen=20)
+                for line in error_lines(process.stderr):
+                    lines.append(line)
+                    smooth = smooth and not _READ_ERROR.search(line)
             except BaseException:
                 process.kill()
                 raise
@@ -74,6 +86,7 @@ class Encoder:
             raise EncodeError(
                 text or f"ffmpeg exited with code {process.returncode}", disk_full=full
             )
+        return smooth
 
     def stop(self) -> None:
         with self._lock:

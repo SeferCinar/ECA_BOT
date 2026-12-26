@@ -23,7 +23,7 @@ from eca_bot.player.records import usable
 from eca_bot.storage import library as library_module
 from eca_bot.storage import mp3
 from eca_bot.storage.library import Library
-from eca_bot.youtube.errors import TEXTS, YouTubeError
+from eca_bot.youtube.errors import ACCESS_PROBLEMS, TEXTS, YouTubeError
 
 ALI = Actor(Requester(1, "Ali"), "discord")
 GUILD = 5
@@ -432,15 +432,17 @@ async def test_autoplay_goes_on_from_the_last_youtube_song(music, rig):
 ADDRESS = "https://rr1.googlevideo.com/videoplayback?expire=1&sig=SECRET"
 
 # In place of FFmpeg: writes a file that PROBE can read, with the tags it was given. What else it
-# does, the file `mode` in the folder says; `started` gets a line with its process id each time.
+# does, the file `mode` in the folder says, perhaps with the seconds of sound it finds; `started`
+# gets a line with its process id each time.
 ENCODE = r"""
 import os, sys, time
 args, out = sys.argv[1:], sys.argv[-1]
 folder = os.path.dirname(out)
-mode = open(os.path.join(folder, "mode")).read()
+mode, _, seconds = open(os.path.join(folder, "mode")).read().partition(" ")
 print(os.getpid(), file=open(os.path.join(folder, "started"), "a"))
 tags = [args[i + 1].partition("=") for i, arg in enumerate(args) if arg == "-metadata"]
-length = "00:01:00.00" if mode == "short" else "00:03:20.02"
+minutes, seconds = divmod(int(seconds or 200), 60)
+length = f"00:{minutes:02}:{seconds:02}.02"
 lines = ["Input #0, mp3, from 'x':", "  Metadata:"]
 lines += [f"    {name:16}: {value}" for name, _, value in tags]
 lines += [f"  Duration: {length}, start: 0.0", "  Stream #0:0: Audio: mp3, 48000 Hz", ""]
@@ -450,6 +452,11 @@ if mode == "hang":
     time.sleep(60)
 while mode == "wait" and not os.path.exists(os.path.join(folder, "go")):
     time.sleep(0.005)
+if mode in ("resumed", "refused"):  # what a real one says
+    print("[http @ 0x1] Will reconnect at 36 in 0 second(s), error=End of file.", file=sys.stderr)
+if mode == "refused":
+    print("[http @ 0x1] HTTP error 403 Forbidden", file=sys.stderr)
+    print("\n".join(["[mp3 @ 0x2] something harmless"] * 30), file=sys.stderr)
 if mode in ("fail", "full"):
     url = args[args.index("-i") + 1]
     print(f"[https @ 0x1] Opening '{url}' for reading", file=sys.stderr)
@@ -519,12 +526,41 @@ async def test_saved_song_can_be_played_by_name(music, rig, encoder):
     item = await save(rig)
     event = outcome_of(rig)
     assert (event.kind, event.guild_id, event.op) == ("track_saved", GUILD, item.id)
-    assert event.message == "💾 Kütüphaneye kaydedildi: Şımarık"
+    assert event.message == "💾 Kütüphaneye kaydedildi: Tarkan - Şımarık"
     assert saved_files(music) == ["Tarkan - Şımarık.mp3"]
     added = await rig.commands.play(GUILD, "tarkan - şımarık", ALI)
     (track,) = [item.track for item in added.items]
     assert track == Track("file:Tarkan - Şımarık.mp3", "Şımarık", "Tarkan", 200, source="file")
     assert event.data["track"] == track
+
+
+async def test_songs_without_letters_do_not_block_each_other(music, library, encoder):
+    for title, key in (("???", "yt:a"), ("***", "yt:b")):
+        await library.save(stream_of(named(title, "", key=key)))
+    assert saved_files(music) == ["yt_a.mp3", "yt_b.mp3"]
+    with pytest.raises(UserError, match="zaten kütüphanede"):
+        await library.save(stream_of(named("???", "", key="yt:a")))
+
+
+@pytest.mark.parametrize("artist,title", [("AC/DC", "Thunderstruck"), ("4 Non", "What's Up?")])
+async def test_saved_song_is_found_by_its_real_name(music, library, encoder, artist, title):
+    saved = await library.save(stream_of(named(title, artist)))
+    assert (await library.find(f"{artist} - {title}")).key == saved.key
+    assert (await library.find(f"{artist.lower()} - {title}.mp3")).key == saved.key
+    for typed in (title, f"{artist} - {title}?", f"{artist}/{title}"):  # only the full name
+        assert await library.find(typed) is None
+
+
+async def test_name_as_it_was_typed_comes_first(music, library, monkeypatch):
+    for name in ("a_b.mp3", "a_b_.ogg"):
+        put(music, name)
+    assert (await library.find("a:b")).key == "file:a_b.mp3"
+    assert (await library.find("a_b?")).key == "file:a_b_.ogg"
+    # Linux takes such names.
+    monkeypatch.setattr(library, "_names", lambda: ["a_b.mp3", "a:b.mp3"])
+    monkeypatch.setattr(library, "_file", lambda name: music / name)
+    monkeypatch.setattr(library, "_describe", lambda name, file: name)
+    assert await library.find("a:b") == "a:b.mp3"
 
 
 async def test_song_plays_while_it_is_saved(music, rig, encoder):
@@ -558,16 +594,16 @@ async def test_saves_run_one_at_a_time_and_ask_late(music, rig, encoder):
     assert all(usable(item.stream) for item in rig.player.queue.items)
 
 
-@pytest.mark.parametrize("how", ["fail", "short", "timeout", "close", "no program"])
+@pytest.mark.parametrize("how", ["fail", "ok 60", "timeout", "close", "no program"])
 async def test_broken_save_leaves_nothing(music, rig, encoder, monkeypatch, caplog, how):
     reason = {
         "fail": "sesi alınamadı",
-        "short": "yarıda kesildi",
+        "ok 60": "yarıda kesildi",
         "timeout": "dakikada bitmedi",
         "close": "yeniden başlatılıyor",
         "no program": "sesi alınamadı",
     }[how]
-    encoder(how if how in ("fail", "short") else "hang")
+    encoder(how if how in ("fail", "ok 60") else "hang")
     if how == "timeout":
         monkeypatch.setattr(library_module, "SAVE_SECONDS", 0.7)
     elif how == "no program":
@@ -589,6 +625,35 @@ async def test_broken_save_leaves_nothing(music, rig, encoder, monkeypatch, capl
     assert saved_files(music) == []
     assert not any(map(is_running, starts(music)))
     assert "never retrieved" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "mode,found,known,ok",
+    [
+        ("refused", 192, 200, False),
+        ("refused", 197, 200, False),
+        ("refused", 198, 200, True),  # the known length is not exact
+        ("resumed", 200, 200, True),
+        ("resumed", 199, 200, True),
+        ("resumed", 195, 200, False),
+        ("ok", 190, 200, True),  # what YouTube says can be wrong
+        ("ok", 189, 200, False),
+        ("ok", 54, 60, True),
+        ("ok", 53, 60, False),
+        ("ok", 10, 12, True),
+        ("ok", 9, 12, False),
+        ("ok", 230, 200, True),
+    ],
+)
+async def test_song_that_was_cut_off_is_not_kept(music, library, encoder, mode, found, known, ok):
+    encoder(f"{mode} {found}")
+    saving = library.save(stream_of(named(duration=known)))
+    if ok:
+        assert (await saving).duration == found
+    else:
+        with pytest.raises(UserError, match="yarıda kesildi"):
+            await saving
+    assert len(saved_files(music)) == ok
 
 
 async def test_closing_tells_about_every_song_that_waits(music, rig, encoder):
@@ -656,7 +721,11 @@ async def test_disk_that_fills_up_meanwhile(music, rig, encoder):
     "title,artist,name",
     [
         ("a/b:c?", "", "a_b_c_"),
-        ('<>:"/\\|?*', "x", "x - _________"),
+        ('<>:"/\\|?* a', "x", "x - _________ a"),
+        ('<>:"/\\|?*', "x", "x - yt_a"),
+        ("***", "", "yt_a"),
+        ("🎵🎵", "", "yt_a"),
+        ("99", "", "99"),
         ("../../eca", "", "_.._eca"),
         ("...", "", "yt_a"),
         ("...", "Tarkan", "Tarkan - yt_a"),
@@ -669,7 +738,7 @@ async def test_disk_that_fills_up_meanwhile(music, rig, encoder):
         ("x" * 300, "", "x" * 146),
         ("x" * 145 + ". y", "", "x" * 145),
         ("歌" * 150, "", "歌" * 82),  # 246 bytes
-        ("🎵" * 150, "", "🎵" * 61),
+        ("a" + "🎵" * 150, "", "a" + "🎵" * 61),
     ],
 )
 async def test_odd_titles_become_valid_names(music, library, encoder, title, artist, name):
@@ -757,6 +826,42 @@ async def test_failed_lookup_is_the_reason(music, rig, encoder):
     rig.youtube.found = [named()]
     await save(rig)
     assert outcome_of(rig).data["reason"] == TEXTS["unavailable"]
+
+
+@pytest.mark.parametrize("kind", ACCESS_PROBLEMS)
+async def test_youtube_that_refuses_is_not_asked_for_every_song(music, rig, encoder, kind):
+    rig.player.add([song("first")])
+    rig.youtube.results["yt:a"] = held = asyncio.get_running_loop().create_future()
+    items = {}
+    for name in "abcd":
+        rig.youtube.found = [named(name, key=f"yt:{name}")]
+        added = await rig.commands.play(GUILD, "x", ALI, download=True)
+        items[name] = added.items[0]
+    await rig.commands.play(GUILD, "https://example.com/e", ALI, download=True)
+    rig.youtube.results["url:https://example.com/e"] = stream_of(named("e", key="url:e"))
+    items["c"].stream = stream_of(items["c"].track)  # known already
+    held.set_result(YouTubeError(kind, "refused"))
+    await until(lambda: len(saved_or_not(rig)) == 5)
+    failed = {e.data["track"].title: e.data["reason"] for e in rig.of_kind("save_failed")}
+    assert failed == dict.fromkeys("abd", TEXTS[kind])
+    assert saved_files(music) == ["Tarkan - c.mp3", "Tarkan - e.mp3"]
+    assert not {"yt:b", "yt:c", "yt:d"} & {key for key, *_ in rig.youtube.calls}
+
+    await save(rig)  # a later one tries again
+    assert "yt:d" in [key for key, *_ in rig.youtube.calls]
+
+
+@pytest.mark.parametrize("link,kind", [("x", "unavailable"), ("https://example.com/a", "blocked")])
+async def test_other_failure_is_only_about_its_song(music, rig, encoder, link, kind):
+    rig.player.add([song("first")])
+    failure = YouTubeError(kind, "x")
+    rig.youtube.results |= {"yt:a": failure, "url:https://example.com/a": failure}
+    rig.youtube.found = [named()]
+    await rig.commands.play(GUILD, link, ALI, download=True)
+    rig.youtube.found = [named("b", key="yt:b")]
+    await rig.commands.play(GUILD, "x", ALI, download=True)
+    await until(lambda: len(saved_or_not(rig)) == 2)
+    assert saved_files(music) == ["Tarkan - b.mp3"]
 
 
 async def test_refused_command_saves_nothing(music, rig, encoder):

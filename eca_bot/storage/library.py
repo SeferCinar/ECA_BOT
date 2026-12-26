@@ -15,7 +15,6 @@ from eca_bot.core.errors import UserError
 from eca_bot.core.redact import redact
 from eca_bot.core.texts import fold
 from eca_bot.model import Stream, Track
-from eca_bot.player.player import EARLY_END
 from eca_bot.storage.mp3 import (
     BYTES_PER_SECOND,
     MAX_SECONDS,
@@ -37,6 +36,10 @@ PROBE_SECONDS = 5.0
 TEXT_LIMIT = 200
 
 SAVE_SECONDS = 600.0
+# How many seconds of a song may be missing. The length that YouTube gives can be wrong, but once
+# FFmpeg had trouble with the connection, that is the likelier reason.
+MISSING_SECONDS = 10
+MISSING_AFTER_TROUBLE = 2
 FREE_BYTES = 1024**3  # that have to be left on the disk
 NAME_LIMIT = 150  # characters, with the ending
 NAME_BYTES = 255 - len(".part")  # what file systems take
@@ -169,10 +172,10 @@ class Library:
         part = self._folder / _PART.format(uuid4().hex)
         try:
             part.touch(exist_ok=False)  # FFmpeg would not tell apart what it cannot write or read
-            encoder.write(stream, part)
+            smooth = encoder.write(stream, part)
             about = _probe(part)
-            # FFmpeg can lose the connection without calling that an error.
-            if about.duration is None or track.duration - about.duration > EARLY_END:
+            missing = _missing_seconds(track.duration) if smooth else MISSING_AFTER_TROUBLE
+            if about.duration is None or track.duration - about.duration > missing:
                 logger.warning("a saved song has only %s of %s s", about.duration, track.duration)
                 raise UserError(_CUT_OFF)
             encoder.check()
@@ -202,15 +205,17 @@ class Library:
     # --- Looking ---
 
     def _find(self, name: str) -> Track | None:
-        wanted = _comparable(name)
-        if not wanted:
-            return None
         names = sorted(self._names())
-        full = [name for name in names if _comparable(name) == wanted]
-        short = [name for name in names if _comparable(_stem(name)) == wanted]
-        for hit in full + short:
-            if (file := self._file(hit)) is not None:
-                return self._describe(hit, file)
+        # Saved songs have "_" for what file names cannot have.
+        for typed in dict.fromkeys((name, _NOT_IN_NAMES.sub("_", name))):
+            wanted = _comparable(typed)
+            if not wanted:
+                continue
+            full = [name for name in names if _comparable(name) == wanted]
+            short = [name for name in names if _comparable(_stem(name)) == wanted]
+            for hit in full + short:
+                if (file := self._file(hit)) is not None:
+                    return self._describe(hit, file)
         return None
 
     def _names(self) -> list[str]:
@@ -251,6 +256,15 @@ class Library:
         return track
 
 
+def name_of(track: Track) -> str:
+    """What finds a file of the library: its name without the ending."""
+    return _stem(track.key.removeprefix(KEY_PREFIX))
+
+
+def _missing_seconds(length: int) -> int:
+    return min(MISSING_SECONDS, max(MISSING_AFTER_TROUBLE, length // 10))
+
+
 def _track(name: str, about: _About) -> Track:
     title = about.title or _clean(_stem(name)) or name
     return Track(KEY_PREFIX + name, title, about.artist, about.duration, source="file")
@@ -258,8 +272,9 @@ def _track(name: str, about: _About) -> Track:
 
 def _file_name(track: Track) -> str:
     """A name for the song that Linux and Windows both take, without anything of a path."""
-    artist = _for_name(track.artist)
-    title = _for_name(title_of(track)) or _for_name(redact(track.key))
+    artist, title = _for_name(track.artist), _for_name(title_of(track))
+    if not any(map(str.isalnum, title)):  # "???" and "***" would have the same name
+        title = _for_name(redact(track.key))
     stem = f"{artist} - {title}" if artist else title
     if stem.partition(".")[0].rstrip().upper() in _DEVICES:
         stem = f"_{stem}"

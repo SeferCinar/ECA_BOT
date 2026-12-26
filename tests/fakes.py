@@ -1,6 +1,7 @@
 """Stand-ins for everything the player talks to. Nothing here is slow or real."""
 
 import asyncio
+from dataclasses import replace
 
 from eca_bot.core.events import EventBus
 from eca_bot.model import QueueItem, Requester, Stream, Track
@@ -172,8 +173,10 @@ class FakeLibrary:
             outcome = await outcome
         if isinstance(outcome, Exception):
             raise outcome
-        self.saved.append(stream.track)
-        return stream.track
+        track = stream.track
+        self.saved.append(track)
+        name = f"{track.artist} - {track.title}".replace("*", "_")
+        return replace(track, key=f"file:{name}.mp3", source="file")
 
 
 class MemoryStore:

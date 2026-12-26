@@ -12,9 +12,9 @@ from eca_bot.core.texts import UNEXPECTED
 from eca_bot.model import Priority, QueueItem, Track
 from eca_bot.player.player import Player
 from eca_bot.player.records import usable
-from eca_bot.storage.library import Library
+from eca_bot.storage.library import Library, name_of
 from eca_bot.youtube.client import YouTube
-from eca_bot.youtube.errors import TEXTS, YouTubeError
+from eca_bot.youtube.errors import ACCESS_PROBLEMS, TEXTS, YouTubeError
 
 logger = logging.getLogger(__name__)
 
@@ -67,12 +67,15 @@ class Saves:
             except UserError as error:
                 self._failed(save, str(error))
             except YouTubeError as error:
-                self._failed(save, TEXTS.get(error.kind, TEXTS["other"]))
+                reason = TEXTS.get(error.kind, TEXTS["other"])
+                self._failed(save, reason)
+                if error.kind in ACCESS_PROBLEMS and _is_on_youtube(save):
+                    self._fail_others(reason)
             except Exception:
                 logger.exception("saving a song failed unexpectedly")
                 self._failed(save, UNEXPECTED)
             else:
-                message = f"💾 Kütüphaneye kaydedildi: {redact(track.title)}"
+                message = f"💾 Kütüphaneye kaydedildi: {name_of(track)}"
                 self._emit(save, "track_saved", message, track)
             self._waiting.popleft()
 
@@ -85,6 +88,16 @@ class Saves:
             player.learn(item, stream)
         return await self._library.save(stream)
 
+    def _fail_others(self, reason: str) -> None:
+        """YouTube refuses the bot, so it is not asked for the waiting songs as well."""
+        current, *others = self._waiting
+        self._waiting = deque([current])
+        for save in others:
+            if _is_on_youtube(save) and not usable(save.item.stream):
+                self._failed(save, reason)
+            else:
+                self._waiting.append(save)
+
     def _failed(self, save: _Save, reason: str) -> None:
         track = save.item.track
         message = f"⚠️ Kütüphaneye kaydedilemedi: {redact(track.title)}: {reason}"
@@ -93,3 +106,7 @@ class Saves:
     def _emit(self, save: _Save, kind: str, message: str, track: Track, **data) -> None:
         player, item = save
         self._bus.emit(kind, message, guild_id=player.guild_id, op=item.id, track=track, **data)
+
+
+def _is_on_youtube(save: _Save) -> bool:
+    return save.item.track.key.startswith("yt:")

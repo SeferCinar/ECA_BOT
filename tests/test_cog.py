@@ -822,7 +822,8 @@ async def test_saved_song_is_told(rig, loose_text):
     assert "birazdan" in inter.text and posted(loose_text) == []
     held.set_result(None)
     await until(lambda: posted(loose_text))
-    assert posted(loose_text) == ["💾 Kütüphaneye kaydedildi: **@everyone \\*Bir\\***"]
+    # The name that finds it.
+    assert posted(loose_text) == ["💾 Kütüphaneye kaydedildi: **Sanatçı - @everyone \\_Bir\\_**"]
     (message,) = [m for m in loose_text.messages if m.shown["content"]]
     assert message.shown["allowed_mentions"].to_dict() == {"parse": []}
 
@@ -857,7 +858,7 @@ async def test_no_news_of_a_save_is_lost_in_an_outage(rig, loose_text, short_ret
     loose_text.errors["send"] = OSError("no network")
     rig.bus.emit("voice_lost", "🔌 koptu", guild_id=GUILD)
     for name in ("a", "b"):
-        track = Track(f"yt:{name}", name)
+        track = Track(f"file:{name}.mp3", name)
         rig.bus.emit("track_saved", "x", guild_id=GUILD, op=name, track=track)
     await asyncio.sleep(0.03)
     loose_text.errors.clear()

@@ -13,7 +13,8 @@ from eca_bot.core.events import Event
 from eca_bot.core.settings import Settings
 from eca_bot.discord_ui.channels import NotKnownYet, chosen_channel
 from eca_bot.discord_ui.replies import DISCORD_ERRORS, NO_MENTIONS
-from eca_bot.discord_ui.text import title_of
+from eca_bot.discord_ui.text import safe, title_of
+from eca_bot.storage.library import name_of
 
 logger = logging.getLogger(__name__)
 
@@ -60,10 +61,10 @@ class _Notice:
 
 
 def _save_text(event: Event) -> str:
-    title = title_of(event.data["track"])
-    if event.kind == "track_saved":
-        return f"💾 Kütüphaneye kaydedildi: **{title}**"
-    return f"⚠️ Kütüphaneye kaydedilemedi: **{title}**\n{event.data['reason']}"
+    track = event.data["track"]
+    if event.kind == "track_saved":  # whole, as it is what to type to hear the file
+        return f"💾 Kütüphaneye kaydedildi: **{safe(name_of(track), 400)}**"
+    return f"⚠️ Kütüphaneye kaydedilemedi: **{title_of(track)}**\n{event.data['reason']}"
 
 
 class Notices:
