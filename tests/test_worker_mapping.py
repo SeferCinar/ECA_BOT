@@ -3,7 +3,9 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import urllib.error
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
@@ -132,6 +134,30 @@ def test_network_failure_is_not_tried_again(message):
 
     with pytest.raises(RuntimeError):
         first_playable([lambda: info(audio("a")), second], probe)
+
+
+def test_refused_address_is_asked_for_again():
+    asked = []
+
+    def ask():
+        asked.append(len(asked))
+        return info(audio(f"try{len(asked)}"))
+
+    probe = lambda url, headers: 206 if url.endswith("try3") else 403  # noqa: E731
+    other = lambda: pytest.fail("tried")  # noqa: E731
+    assert first_playable([ask, ask, ask, other], probe)[1]["format_id"] == "try3"
+
+
+def test_only_a_refused_address_is_asked_for_again():
+    asked = []
+
+    def ask():
+        asked.append("ask")
+        raise RuntimeError("Video unavailable")
+
+    found = info(audio("a"))
+    assert first_playable([ask, ask, ask, lambda: found], always(206))[0] is found
+    assert asked == ["ask"]
 
 
 def test_no_format_at_all():
@@ -426,6 +452,54 @@ def test_youtube_is_not_looked_up():
     track = {"key": "yt:dQw4w9WgXcQ", "title": "x", "url": ""}
     assert service.resolve(None, track=track)["url"] == "https://a/v"
     assert service.steps == []
+
+
+def test_youtube_is_asked_again_for_a_refused_address():
+    service, _ = other_site()
+    clients = []
+
+    def formats(url, log, *, extractor_args, **_):
+        clients.append(extractor_args.get("youtube"))
+        return {"formats": [{"url": f"https://a/{len(clients)}", "protocol": "https"}]}
+
+    service._formats = formats
+    track = {"key": "yt:dQw4w9WgXcQ", "title": "x", "url": ""}
+    service.probe = lambda url, _: 206 if url.endswith("3") else 403
+    assert service.resolve(None, track=track)["url"] == "https://a/3"
+    assert clients == [{"player_client": ["visionos"]}] * 3
+
+    clients.clear()
+    service.probe = lambda *_: 403
+    with pytest.raises(Unplayable, match="403"):
+        service.resolve(None, track=track)
+    assert clients == [{"player_client": ["visionos"]}] * 3 + [None]
+
+
+@pytest.fixture
+def partly_refused():
+    """YouTube hands out addresses that give their first bytes and refuse everything else."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            end = self.headers.get("Range", "").removeprefix("bytes=0-")
+            allowed = end.isdigit() and int(end) < 256 * 1024
+            self.send_response(206 if allowed else 403)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        yield f"http://127.0.0.1:{server.server_port}/"
+        server.shutdown()
+        thread.join()
+
+
+def test_probe_asks_for_the_whole_song(partly_refused):
+    assert worker.Service(worker.Settings()).probe(partly_refused, {}) == 403
 
 
 def test_lookup_gives_every_address(monkeypatch):

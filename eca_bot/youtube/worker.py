@@ -28,6 +28,7 @@ from eca_bot.youtube.errors import classify
 SOCKET_TIMEOUT = 15
 TEXT_LIMIT = 500
 MIX_LIMIT = 50  # mixes never end
+ADDRESS_TRIES = 3  # how often YouTube is asked for an address that works
 COOKIE_HEADER = "# Netscape HTTP Cookie File"
 
 # yt-dlp loads its plugins in the first YoutubeDL. Two at once would load them twice, and the
@@ -39,6 +40,10 @@ Probe = Callable[[str, dict], int]
 
 class Unplayable(Exception):
     pass
+
+
+class Refused(Unplayable):
+    """YouTube gave addresses, but none of them works. The next answer can be better."""
 
 
 # --- Mapping: plain functions, no network and no yt-dlp ---
@@ -71,13 +76,20 @@ def accepted_format(info: dict, probe: Probe) -> dict:
     for item in found:
         if probe(item["url"], item.get("http_headers") or {}) in (200, 206):
             return item
-    raise Unplayable("HTTP Error 403: Forbidden")
+    raise Refused("HTTP Error 403: Forbidden")
 
 
 def first_playable(attempts: Iterable[Callable[[], dict]], probe: Probe) -> tuple[dict, dict]:
-    """Info and format of the first attempt whose address really answers."""
+    """Info and format of the first attempt whose address really answers.
+
+    The same attempt can be given several times. It is repeated only while its addresses
+    are refused, any other failure would come again.
+    """
     failure: Exception = Unplayable("nothing to try")
+    hopeless = []
     for attempt in attempts:
+        if attempt in hopeless:
+            continue
         try:
             info = attempt()
             return info, accepted_format(info, probe)
@@ -86,6 +98,8 @@ def first_playable(attempts: Iterable[Callable[[], dict]], probe: Probe) -> tupl
                 raise  # would only fail again, and slowly
             print(f"attempt failed: {error_text(error)}", file=sys.stderr)
             failure = error
+            if not isinstance(error, Refused):
+                hopeless.append(attempt)
     raise failure
 
 
@@ -329,13 +343,17 @@ class Service:
             args = {}
             if self._settings.pot_url:
                 args["youtubepot-bgutilhttp"] = {"base_url": [self._settings.pot_url]}
-            # Addresses of this client nearly always work; those of the default clients
-            # are often refused, but they open more videos.
+            # Addresses of this client mostly work, and another answer mostly helps if not.
+            # Those of the default clients are often refused, but they open more videos.
             simple = {"youtube": {"player_client": ["visionos"]}}
-            attempts = (
-                lambda: self._formats(url, log, extractor_args=simple),
-                lambda: self._formats(url, log, extractor_args=args, cookies=True),
-            )
+
+            def ask() -> dict:
+                return self._formats(url, log, extractor_args=simple)
+
+            def ask_others() -> dict:
+                return self._formats(url, log, extractor_args=args, cookies=True)
+
+            attempts = [ask] * ADDRESS_TRIES + [ask_others]
             return stream_answer(track, *first_playable(attempts, self.probe))
 
         require_public(track["url"], self._lookup)
@@ -399,8 +417,12 @@ class Service:
         return {"title": title, "tracks": tracks}
 
     def probe(self, url: str, headers: dict) -> int:
-        """HTTP status of the address; URLError if there is no answer."""
-        request = urllib.request.Request(url, headers={**headers, "Range": "bytes=0-1"})
+        """HTTP status of the address; URLError if there is no answer.
+
+        Asks for the whole song, as FFmpeg will, and closes the connection unread: some
+        addresses of YouTube give their first bytes and refuse everything else.
+        """
+        request = urllib.request.Request(url, headers={**headers, "Range": "bytes=0-"})
         try:
             with self._opener.open(request, timeout=SOCKET_TIMEOUT) as response:
                 return response.status
