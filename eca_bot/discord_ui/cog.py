@@ -1,6 +1,7 @@
 """The slash commands. What they do is in Commands; here is only what Discord needs."""
 
 import asyncio
+from functools import partial
 
 import disnake
 from disnake.ext import commands as ext
@@ -9,6 +10,7 @@ from eca_bot.core.commands import Commands
 from eca_bot.core.errors import UserError
 from eca_bot.core.settings import Settings
 from eca_bot.core.texts import NOTHING_PLAYING, format_time
+from eca_bot.discord_ui.adding import queue_songs
 from eca_bot.discord_ui.card import CardView, build_embed, next_loop_mode
 from eca_bot.discord_ui.card_manager import CardManager
 from eca_bot.discord_ui.channels import (
@@ -105,10 +107,6 @@ class MusicCog(
 
     # --- Shared steps ---
 
-    async def _ensure_voice(self, inter: disnake.Interaction) -> None:
-        await ensure_voice(inter, self._commands)
-        self.cards.use(inter.guild_id, inter.channel)
-
     def _checking(self, inter: disnake.Interaction, action: str):
         """Around the checks before a command, so that the log shows the refused ones too."""
         return self._commands.recorded(action, inter.guild_id, actor_of(inter), only_failure=True)
@@ -125,7 +123,8 @@ class MusicCog(
         await inter.response.defer()
         with self._commands.recorded("join", inter.guild_id, actor_of(inter)):
             before = bot_channel(inter.guild)
-            await self._ensure_voice(inter)
+            await ensure_voice(inter, self._commands)
+            self.cards.use(inter.guild_id, inter.channel)
             here = bot_channel(inter.guild)
             if here is None:
                 raise UserError("🔌 Ses kanalından hemen çıkarıldım, tekrar dene.")
@@ -166,11 +165,8 @@ class MusicCog(
         ),
     ):
         await inter.response.defer()
-        with self._checking(inter, "play"):
-            await self._ensure_voice(inter)
-        added = await self._commands.play(
-            inter.guild_id, query, actor_of(inter), download=download == "on"
-        )
+        play = partial(self._commands.play, inter.guild_id, query, download=download == "on")
+        added = await queue_songs(inter, self._commands, self.cards, "play", play)
         await answer(inter, added_text(added))
 
     @ext.slash_command(description="YouTube'da şarkı ara ve seç")
@@ -191,9 +187,8 @@ class MusicCog(
             await remove_buttons(inter)
 
     async def _choose(self, inter: disnake.MessageInteraction, track: Track) -> None:
-        with self._checking(inter, "add_track"):
-            await self._ensure_voice(inter)
-        added = await self._commands.add_track(inter.guild_id, track, actor_of(inter))
+        add = partial(self._commands.add_track, inter.guild_id, track)
+        added = await queue_songs(inter, self._commands, self.cards, "add_track", add)
         await inter.edit_original_response(
             added_text(added), embed=None, allowed_mentions=NO_MENTIONS
         )
