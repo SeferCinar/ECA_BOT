@@ -101,3 +101,8 @@ Aynısı bu bilgisayarda da oluştu: o şarkının adreslerinin 10'da 5'i sakatt
 
 `tools/playcheck.py` bu bilgisayarda iki turda da 25 adımın 25'ini geçti: komutlar, liste, link, geçiş,
 otomatik çalma, bağlantı kopması. Discord'un kendisi (slash komutları, düğmeler, ses bağlantısı) bu denemede yok.
+
+Discord'da denendi (9aeb386), hepsi çalıştı: ad, link ve 500 şarkılık liste ile `/play`, duraklatma, geçme, önceki,
+döngü, karıştırma, `/seek`, `/filter`, kanaldan atma ve `/join`.
+Bir şarkıda `visionos` üç kez sakat adres verdi, yedek yol açtı; ses 20 sn'de geldi. Bütün `visionos` adresleri
+reddedilince eski kod 6 denemenin 0'ını, yenisi 6'sını açtı.

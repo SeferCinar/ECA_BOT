@@ -34,6 +34,7 @@ bağlandı. Beğenilmeyen değiştirilebilir; sağdaki sütun bunun neye mal ola
 |---|---|---|
 | YouTube'a önce `visionos` istemcisiyle sorulur, her ses adresi çalmadan önce denenir (R7) | Bu bilgisayarda varsayılan istemcinin adresleri çoğunlukla 403 verdi, `visionos` 15/15 çalıştı | İki denemenin sırası |
 | Adres denemesi şarkının tamamını ister, sakat adreste `visionos`'a en çok 3 kez sorulur | YouTube bazı adreslerin yalnızca başını açıyor (256 KB evet, 1 MB hayır); 2 baytlık deneme bunu göremiyordu, yukarıdaki 15/15 de o denemeyle ölçülmüştü | Tek istek başlığı ve bir sayı |
+| Varsayılan istemcilerin adresleri açılana dek, en çok 8 sn beklenir | YouTube bu adresleri verdikten birkaç saniye sonra açıyor (`available_at`); ilk satırdaki 403'lerin nedeni buydu, adresler bozuk değildi | Bir döngü ve bir sayı |
 | PO token servisi kurulmaz (R35; R1'deki "ölçülene kadar kalsın" kararının yerine) | `visionos` gerek duymuyor | Bir ortam değişkeni ve bir servis |
 | Ses kütüphanesi disnake (R1) | Gerçek ses denemesi beklenmedi | `discord_ui/` yeniden yazılır |
 | FFmpeg ayrı bir iş parçacığında okunur (R14) | Takılan bir şarkı botu dondurmasın | – |
