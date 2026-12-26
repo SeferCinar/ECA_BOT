@@ -10,7 +10,7 @@ Geçici bir `python:3.14-slim` kapsayıcısında `tools/netcheck.py` ile yapıl�
 
 | Deneme | Tarih | `discord-api` / Discord `tls` | Not |
 |---|---|---|---|
-| Discord WARP'sız | 2026-12-26 | Bağlandı | `netcheck` çalıştırılmadı; v2 sunucuda WARP olmadan, DNS 1.1.1.1 ile Discord'a bağlandı. Ses denenmedi |
+| Discord WARP'sız | 2026-12-26 | Bağlandı | `netcheck` çalıştırılmadı; v2 sunucuda WARP olmadan, DNS 1.1.1.1 ile Discord'a bağlandı. Ses geliyor (v2 ile denendi) |
 
 YouTube denemesi iki videoda, varsayılan istemciyle ve `visionos` ile yapılır. Her hücreye
 `yt-extract` / `yt-audio` sonucu yazılır (ör. `OK / 403`).
@@ -75,3 +75,5 @@ Bot çalarken kanaldan atılır:
 | İlk deploy | 47 sn | İmaj ilk kez indirildi (179 MB) |
 | Açılıştan Discord bağlantısına | yaklaşık 9 sn | Kapsayıcı 12:14:54'te başladı, bağlantı 12:15:03 |
 | Yeniden deploy | 25 sn | İmaj sunucudaydı, yalnızca alan adı değişti (2026-12-26) |
+| `/play` ile ilk ses arası | 8,8 sn | İlk şarkı: arama 4,3 sn, adres bulma 4,0 sn, başlatma 0,4 sn; çerezsiz, WARP'sız |
+| Kartta sanatçı | görünüyor | Kullanıcı doğruladı (2026-12-26) |
