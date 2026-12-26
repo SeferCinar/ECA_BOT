@@ -105,6 +105,11 @@ class Player:
             return deck.position
         return self._play.position if self._play else 0.0
 
+    @property
+    def target_position(self) -> float:
+        """Where the song will be once a pending seek is done."""
+        return self._swap.start if self._swap else self.position
+
     # --- Output ---
 
     async def attach(self, output: Output) -> None:
@@ -262,7 +267,7 @@ class Player:
         if self._output is None:
             raise UserError(_NOT_CONNECTED)
         # A restart that is still loading counts, so pressing twice always goes back.
-        if self._play is not None and self._target_position > RESTART_SECONDS:
+        if self._play is not None and self.target_position > RESTART_SECONDS:
             self._reload(0.0)
             return self._play.item
         item = self.queue.back(self.current)
@@ -333,7 +338,7 @@ class Player:
             self.filter = name
             if self._play is not None:
                 known = self._play.item.track.duration is not None
-                self._reload(self._target_position if known else 0.0)
+                self._reload(self.target_position if known else 0.0)
             self._announce.changed()
         if self._swap is None or self._play.filter == name:
             return
@@ -788,11 +793,6 @@ class Player:
         self._announce.changed()
 
     # --- Another deck for the same song ---
-
-    @property
-    def _target_position(self) -> float:
-        """Where the song will be once a pending seek is done."""
-        return self._swap.start if self._swap else self.position
 
     def _reload(self, start: float) -> None:
         """Play the current song from `start` on, with the filter as it is set now."""

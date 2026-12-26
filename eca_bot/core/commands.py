@@ -11,6 +11,7 @@ from typing import Any
 
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
+from eca_bot.core.redact import redact
 from eca_bot.model import Actor, Priority, QueueItem, Track
 from eca_bot.player.audio import FILTERS
 from eca_bot.player.interfaces import State
@@ -59,6 +60,9 @@ class Commands:
         self._make_player = make_player
         self._players: dict[int, Player] = {}
         self._lookups: set[asyncio.Task] = set()
+        self._closed = False
+        # The ends of the play() and add_track() calls going on, by guild, oldest first.
+        self._adding: dict[int, list[asyncio.Future[None]]] = {}
 
     @property
     def players(self) -> list[Player]:
@@ -72,6 +76,7 @@ class Commands:
 
     async def close(self) -> None:
         """Stop looking up the details of queued links."""
+        self._closed = True
         for task in self._lookups:
             task.cancel()
         await asyncio.gather(*self._lookups, return_exceptions=True)
@@ -79,27 +84,37 @@ class Commands:
     # --- Adding songs ---
 
     async def play(self, guild_id: int, text: str, actor: Actor) -> Added:
-        """Queue what `text` stands for: a link, a list or the first search result."""
-        with self._recorded(_Call("play", guild_id, actor)) as call:
+        """Queue what `text` stands for: a link, a list or the first search result.
+
+        Songs are queued in the order of the calls, however long YouTube takes for each.
+        """
+        with (
+            self._recorded(_Call("play", guild_id, actor)) as call,
+            self._in_line(guild_id) as earlier,
+        ):
             match links.parse(text):
                 case links.Text(query):
-                    return self._add(call, (await self._search(query))[:1])
+                    tracks = await self._search(query)
+                    return await self._add(call, earlier, tracks[:1])
                 case links.Collection(ref):
                     title, tracks = await self._youtube.collection(ref, COLLECTION_LIMIT)
                     if not tracks:
                         raise UserError("📭 Bu listede çalınabilecek şarkı yok!")
-                    return self._add(call, tracks, title)
+                    return await self._add(call, earlier, tracks, title)
                 case links.Video(video_id):
                     link = f"https://www.youtube.com/watch?v={video_id}"
-                    return self._add_link(call, f"yt:{video_id}", link)
+                    return await self._add_link(call, earlier, f"yt:{video_id}", link)
                 case links.OtherUrl(link):
                     _require_playable_address(link)
-                    return self._add_link(call, f"url:{link}", link)
+                    return await self._add_link(call, earlier, f"url:{link}", link)
 
     async def add_track(self, guild_id: int, track: Track, actor: Actor) -> Added:
         """Queue a song that search() found."""
-        with self._recorded(_Call("add_track", guild_id, actor)) as call:
-            return self._add(call, [track])
+        with (
+            self._recorded(_Call("add_track", guild_id, actor)) as call,
+            self._in_line(guild_id) as earlier,
+        ):
+            return await self._add(call, earlier, [track])
 
     async def search(
         self, text: str, actor: Actor | None = None, guild_id: int | None = None
@@ -117,7 +132,32 @@ class Commands:
             raise UserError(f"🔍 Sonuç bulunamadı: {query[:200]}")
         return tracks
 
-    def _add(self, call: _Call, tracks: list[Track], title: str | None = None) -> Added:
+    @contextmanager
+    def _in_line(self, guild_id: int) -> Iterator[list[asyncio.Future[None]]]:
+        """Take a place among the calls that add songs, until this one is over in any way.
+
+        Gives the ends of all earlier ones: the last alone can be over before those ahead of it.
+        """
+        line = self._adding.setdefault(guild_id, [])
+        earlier, end = line.copy(), asyncio.get_running_loop().create_future()
+        line.append(end)
+        try:
+            yield earlier
+        finally:
+            end.set_result(None)
+            line.remove(end)
+            if not line:
+                del self._adding[guild_id]
+
+    async def _add(
+        self,
+        call: _Call,
+        earlier: list[asyncio.Future[None]],
+        tracks: list[Track],
+        title: str | None = None,
+    ) -> Added:
+        if earlier:
+            await asyncio.wait(earlier)
         items = [QueueItem(track, call.actor.requester) for track in tracks]
         if len(items) == 1:
             call.op = items[0].id
@@ -127,10 +167,13 @@ class Commands:
         position = waiting.index(items[0]) + 1 if items[0] in waiting else 0
         return Added(items, player.state is State.PAUSED, position, title)
 
-    def _add_link(self, call: _Call, key: str, link: str) -> Added:
+    async def _add_link(
+        self, call: _Call, earlier: list[asyncio.Future[None]], key: str, link: str
+    ) -> Added:
         # The worker fills in the title of a track whose title is its address.
-        added = self._add(call, [Track(key, title=link, url=link)])
-        if added.position:  # else the player asks for it right now
+        added = await self._add(call, earlier, [Track(key, title=link, url=link)])
+        # At position 0 the player asks for it right now.
+        if added.position and not self._closed:
             task = asyncio.create_task(self._look_up(self.player(call.guild_id), added.items[0]))
             self._lookups.add(task)
             task.add_done_callback(self._lookups.discard)
@@ -140,8 +183,11 @@ class Commands:
         """Find out what a waiting link is, and its audio address on the way."""
         try:
             stream = await self._youtube.resolve(item.track, Priority.BACKGROUND, item.id)
-        except Exception:
+        except YouTubeError:
             return  # if it fails again when the song is needed, the player tells
+        except Exception:
+            logger.debug("looking up a queued link failed unexpectedly", exc_info=True)
+            return
         player.learn(item, stream)
 
     # --- Everything else ---
@@ -177,9 +223,11 @@ class Commands:
             requester = call.actor.requester if call.actor else None
             who = f" ({requester.name})" if requester else ""
             message = f"🎮 Komut: {call.action}{who}"
+            if error:
+                message += f": {error}"
             self._bus.emit(
                 "command",
-                f"{message}: {error}" if error else message,
+                redact(message),
                 level=level,
                 guild_id=call.guild_id,
                 op=call.op,
@@ -188,7 +236,7 @@ class Commands:
                 user_id=requester.id if requester else None,
                 user_name=requester.name if requester else None,
                 seconds=round(time.monotonic() - started, 2),
-                **({"error": error} if error else {}),
+                **({"error": redact(error)} if error else {}),
             )
 
 
@@ -251,7 +299,7 @@ async def _stop(player: Player, call: _Call) -> None:
 
 async def _seek(player: Player, call: _Call, to: str) -> float:
     _note_current(player, call)
-    position = parse_seek(to, player.position)
+    position = parse_seek(to, player.target_position)
     await player.seek(position)
     return position
 

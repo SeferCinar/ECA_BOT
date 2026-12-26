@@ -38,7 +38,11 @@ YOUTUBE_HOSTS = frozenset(
         "www.youtube-nocookie.com",
     }
 )
-_LOCAL_NAMES = (".local", ".internal", ".localhost")
+_LOCAL_NAMES = (".local", ".internal", ".localhost", ".localdomain")
+# Global according to `ipaddress`, but site-local or able to hold any IPv4 address.
+_LOCAL_NETWORKS = tuple(
+    map(ipaddress.ip_network, ("fec0::/10", "::/96", "::ffff:0:0:0/96", "64:ff9b::/96"))
+)
 _VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 _LIST_ID = re.compile(r"[A-Za-z0-9_-]+")
 
@@ -87,6 +91,8 @@ def is_public(host: str) -> bool:
             address = ipaddress.ip_address(socket.inet_aton(host))  # 127.1, 0x7f.1, 2130706433
         except OSError:
             return "." in host and not host.endswith(_LOCAL_NAMES)
+    if any(address in network for network in _LOCAL_NETWORKS):
+        return False
     return address.is_global and not address.is_multicast
 
 

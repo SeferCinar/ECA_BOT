@@ -1,6 +1,8 @@
 import asyncio
 import logging
+import sys
 import time
+from pathlib import Path
 
 import pytest
 from fakes import FakeResolver, Rig, settle, song, stream_of
@@ -9,6 +11,7 @@ from eca_bot.core.commands import ACTIONS, Commands, parse_seek
 from eca_bot.core.errors import UserError
 from eca_bot.model import Actor, Priority, Requester, Track
 from eca_bot.player.player import State
+from eca_bot.youtube.client import YouTube
 from eca_bot.youtube.errors import TEXTS, YouTubeError
 
 ID = "dQw4w9WgXcQ"
@@ -19,7 +22,7 @@ GUILD = 5
 
 
 class FakeYouTube(FakeResolver):
-    """`found` and `lists[ref]` are results, or exceptions to raise."""
+    """`found` and `lists[ref]` are results, exceptions, or Futures that give one of them."""
 
     def __init__(self):
         super().__init__()
@@ -29,16 +32,16 @@ class FakeYouTube(FakeResolver):
 
     async def search(self, query, limit=5):
         self.asked.append(query)
-        if isinstance(self.found, asyncio.Future):
-            return await self.found
-        return self._give(self.found)
+        return await self._give(self.found)
 
     async def collection(self, ref, limit=500):
         self.asked.append((ref, limit))
-        return self._give(self.lists[ref])
+        return await self._give(self.lists[ref])
 
     @staticmethod
-    def _give(result):
+    async def _give(result):
+        if isinstance(result, asyncio.Future):
+            result = await result
         if isinstance(result, Exception):
             raise result
         return result
@@ -125,13 +128,16 @@ async def test_looked_up_address_is_used_when_the_song_plays(playing):
 
 
 async def test_failed_lookup_is_silent(playing, caplog):
+    caplog.set_level(logging.DEBUG)
     rig = playing
     rig.youtube.results[f"yt:{ID}"] = YouTubeError("unavailable", "Private video")
     rig.youtube.results["url:https://example.com/a"] = RuntimeError("boom")
     await rig.commands.play(GUILD, LINK, ALI)
     await rig.commands.play(GUILD, "https://example.com/a", ALI)
     await settle()
-    assert not rig.commands._lookups and caplog.records == []
+    assert not rig.commands._lookups
+    (record,) = caplog.records  # only what was not expected
+    assert (record.levelno, record.exc_info[0]) == (logging.DEBUG, RuntimeError)
     assert len(rig.player.queue.items) == 4
     assert all(e.level != "warning" for e in rig.events)
 
@@ -155,6 +161,146 @@ async def test_close_cancels_lookups(playing):
     await settle()
     await rig.commands.close()
     assert held.cancelled() and not rig.commands._lookups
+
+    calls = len(rig.youtube.calls)
+    added = await rig.commands.play(GUILD, "https://example.com/a", ALI)
+    await settle()
+    assert added.position == 4 and len(rig.youtube.calls) == calls
+
+
+async def test_link_that_starts_during_its_lookup_is_one_job(tmp_path):
+    rig = Rig()
+    fake = [sys.executable, "-I", "-S", str(Path(__file__).with_name("fake_worker.py"))]
+    youtube = rig.player._resolver = YouTube(rig.bus, command=fake, timeout=10.0, slots=1)
+    commands = Commands(youtube, rig.bus, lambda guild_id: rig.player)
+    a = song("A")
+    a.stream = stream_of(a.track)
+    await rig.play(a)
+    async with asyncio.timeout(10):
+        blocker = asyncio.create_task(youtube.search(f"wait-for:{tmp_path / 'go'}"))
+        while not youtube.jobs:
+            await asyncio.sleep(0.005)
+        (item,) = (await commands.play(GUILD, LINK, ALI)).items
+        await settle()
+        await commands.do(GUILD, "skip", ALI)
+        await settle()
+        assert rig.player.current is item and rig.player.state is State.PREPARING
+        (job,) = youtube._queue
+        assert (job.callers, job.priority) == (2, Priority.NOW)
+        (tmp_path / "go").touch()
+        await blocker
+        while rig.player.state is not State.PLAYING:
+            await asyncio.sleep(0.005)
+    started = [e.op for e in rig.of_kind("youtube_job_started") if e.data["name"] == "resolve"]
+    assert started == [item.id]
+    await commands.close()
+    await rig.player.detach()
+    await youtube.close()
+
+
+# --- Several at the same time ---
+
+
+async def begin(*works):
+    tasks = []
+    for work in works:
+        tasks.append(asyncio.create_task(work))
+        await settle()
+    return tasks
+
+
+@pytest.fixture
+async def slow(playing):
+    """The search takes until `slow.found` gets its result; the list is there at once."""
+    playing.youtube.found = asyncio.get_running_loop().create_future()
+    playing.youtube.lists["PLabc"] = ("Listem", tracks("X", "Y"))
+    yield playing
+    assert playing.commands._adding == {}
+
+
+async def test_songs_are_queued_in_the_order_of_the_commands(slow):
+    do = slow.commands
+    works = await begin(
+        do.play(GUILD, "search", ALI),
+        do.play(GUILD, "youtube.com/playlist?list=PLabc", ALI),
+        do.add_track(GUILD, tracks("Z")[0], ALI),
+    )
+    assert slow.queued == ["B", "C"]
+    assert ("PLabc", 500) in slow.youtube.asked  # asked for while the search still runs
+    slow.youtube.found.set_result(tracks("S"))
+    added = await asyncio.gather(*works)
+    assert slow.queued == ["B", "C", "S", "X", "Y", "Z"]
+    assert [one.position for one in added] == [3, 4, 6]
+
+
+async def test_failed_command_lets_the_next_one_through(slow):
+    works = await begin(
+        slow.commands.play(GUILD, "search", ALI),
+        slow.commands.add_track(GUILD, tracks("Z")[0], ALI),
+    )
+    slow.youtube.found.set_result(YouTubeError("network", "down"))
+    assert await refused(works[0]) == TEXTS["network"]
+    await works[1]
+    assert slow.queued == ["B", "C", "Z"]
+
+
+async def test_cancelled_command_lets_the_next_one_through(slow):
+    works = await begin(
+        slow.commands.play(GUILD, "search", ALI),
+        slow.commands.add_track(GUILD, tracks("Z")[0], ALI),
+    )
+    works[0].cancel()
+    await works[1]
+    assert slow.queued == ["B", "C", "Z"]
+
+
+@pytest.mark.parametrize("ending", ["cancelled", "failed"])
+async def test_command_that_is_over_early_does_not_let_others_overtake(slow, ending):
+    slow.youtube.lists["PLbad"] = YouTubeError("unavailable", "gone")
+    second = "youtube.com/playlist?list=" + ("PLbad" if ending == "failed" else "PLabc")
+    works = await begin(
+        slow.commands.play(GUILD, "search", ALI),
+        slow.commands.play(GUILD, second, ALI),
+        slow.commands.add_track(GUILD, tracks("Z")[0], ALI),
+    )
+    works[1].cancel()  # does nothing if it has failed already
+    await settle()
+    assert works[1].done() and not works[2].done()
+    slow.youtube.found.set_result(tracks("S"))
+    await asyncio.gather(works[0], works[2])
+    assert works[1].cancelled() == (ending == "cancelled")
+    if ending == "failed":
+        assert await refused(works[1]) == TEXTS["unavailable"]
+    assert slow.queued == ["B", "C", "S", "Z"]
+
+
+async def test_other_commands_do_not_wait_for_a_search(slow):
+    works = await begin(
+        slow.commands.play(GUILD, "search", ALI),
+        slow.commands.add_track(GUILD, tracks("Z")[0], ALI),
+    )
+    async with asyncio.timeout(5):
+        for action in ("pause", "resume", "skip", "clear", "stop"):
+            await slow.commands.do(GUILD, action, ALI)
+    slow.youtube.found.set_result(tracks("S"))
+    added = await asyncio.gather(*works)
+    assert [one.position for one in added] == [0, 1]
+    assert (slow.title, slow.queued) == ("S", ["Z"])
+
+
+async def test_guilds_do_not_wait_for_each_other(slow):
+    other = Rig()
+    players = {GUILD: slow.player, 6: other.player}
+    slow.commands._make_player = players.get
+    (work,) = await begin(slow.commands.play(GUILD, "search", ALI))
+    async with asyncio.timeout(5):
+        await slow.commands.add_track(6, tracks("Z")[0], ALI)
+    assert other.queued == ["Z"]
+    slow.youtube.found.set_result(tracks("S"))
+    await work
+
+
+# --- Links ---
 
 
 async def test_text_plays_first_result(rig):
@@ -252,6 +398,11 @@ async def test_user_songs_replace_autoplay_songs(playing):
         "http://127%2E0.0.1/",
         "http://127.0.0.1\\@example.com/",
         "http://a..é/",
+        "http://localhost.localdomain/",
+        "http://[fec0::1]/",
+        "http://[::127.0.0.1]/",
+        "http://[::ffff:0:127.0.0.1]/",
+        "http://[64:ff9b::10.0.0.1]/",
     ],
 )
 async def test_local_addresses_are_refused(rig, link):
@@ -271,6 +422,7 @@ async def test_expiring_addresses_are_refused(rig, host):
         "https://soundcloud.com/a/b",
         "https://8.8.8.8/a.mp3",
         "http://[2606:4700::1111]/a",
+        "http://[::ffff:8.8.8.8]/a",
         "https://müzik.example/a",
         "https://notgooglevideo.com/a",
     ],
@@ -298,6 +450,14 @@ async def test_unexpected_error_is_logged_and_hidden(rig, caplog):
     event = last_command(rig)
     assert (event.level, event.data["error"]) == ("error", text)
     assert [r.exc_info[0] for r in caplog.records] == [RuntimeError]
+
+
+async def test_secrets_in_the_text_are_not_logged(rig):
+    query = "a b https://h/v?sig=SECRET"
+    assert query in await refused(rig.commands.play(GUILD, query, ALI))
+    event = last_command(rig)
+    assert "https://h/v" in event.message and "https://h/v" in event.data["error"]
+    assert "SECRET" not in str(event)
 
 
 async def test_cancelled_command_does_not_look_successful(rig, caplog):
@@ -385,6 +545,12 @@ async def test_seek_returns_the_new_position(playing):
     assert await playing.commands.do(GUILD, "seek", ALI, to="+15") == 75
     assert playing.deck.start == 75
     assert await playing.commands.do(GUILD, "seek", ALI, to="-1:20") == 0
+
+
+async def test_quick_relative_seeks_add_up(playing):
+    works = [playing.commands.do(GUILD, "seek", ALI, to=to) for to in ("+15", "+15", "-5")]
+    assert await asyncio.gather(*works) == [75, 90, 85]
+    assert playing.deck.start == 85
 
 
 async def test_settings(playing):

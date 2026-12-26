@@ -439,6 +439,30 @@ async def test_shared_job_survives_a_crash_if_one_caller_is_left(start, tmp_path
     ]
 
 
+async def test_joining_a_job_that_waits_for_its_second_try(start, tmp_path):
+    youtube = start()
+
+    def hold_the_next_start(event):
+        if event.kind == "worker_restarted":
+            youtube._starting = True
+
+    youtube._bus.subscribe(hold_the_next_start)
+    title = f"crash-once:{tmp_path / 'seen'}"
+    first = await ask(youtube, title, Priority.PREFETCH, "1")
+    await wait_until(lambda: "worker_restarted" in kinds(youtube))
+    joined = [await ask(youtube, title, Priority.NOW, "2") for _ in range(2)]
+    (call,) = youtube._queue
+    assert (call.callers, call.priority) == (3, Priority.NOW)
+    first.cancel()
+    await asyncio.wait([first])
+    assert youtube._queue == [call]
+
+    youtube._starting = False
+    youtube._pump()
+    assert [(await task).track.title for task in joined] == [title] * 2
+    assert resolves(youtube) == [("youtube_job_started", "1"), ("youtube_job_finished", "1")]
+
+
 async def test_every_caller_gets_the_error(start, caplog):
     caplog.set_level(logging.DEBUG)
     youtube = start()
