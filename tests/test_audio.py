@@ -75,6 +75,7 @@ async def test_prime_returns_first_frame_and_counts_position(start_deck):
     assert deck.position == 10
     assert all(deck.read() == TONE for _ in range(50))
     assert deck.position == 11.25
+    assert deck.heard == 1.0
 
 
 async def test_end_comes_after_the_buffer_and_pads_the_last_frame(start_deck):
@@ -99,6 +100,7 @@ async def test_starved_read_returns_silence_at_once_without_moving(start_deck):
     assert all(deck.read() == SILENCE for _ in range(100))
     assert time.monotonic() - started < 1
     assert deck.position == position == 5.02
+    assert deck.heard == 0.02
 
 
 async def test_buffer_is_bounded_and_refills(start_deck):

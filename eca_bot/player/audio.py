@@ -127,6 +127,11 @@ class Deck:
         return self._start + self._frames_read * FRAME_SECONDS * self._speed
 
     @property
+    def heard(self) -> float:
+        """Seconds of audio read so far, whatever the start and the speed."""
+        return self._frames_read * FRAME_SECONDS
+
+    @property
     def error_tail(self) -> str:
         with self._changed:
             return "\n".join(self._error_lines)

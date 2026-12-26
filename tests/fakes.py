@@ -1,0 +1,186 @@
+"""Stand-ins for everything the player talks to. Nothing here is slow or real."""
+
+import asyncio
+
+from eca_bot.core.events import EventBus
+from eca_bot.model import QueueItem, Requester, Stream, Track
+from eca_bot.player.audio import FILTERS, FRAME
+from eca_bot.player.player import Player
+
+
+def song(name, duration=200, *, requester=None, autoplay=False, stream=None):
+    track = Track(f"yt:{name}", name, duration=duration)
+    return QueueItem(track, requester or Requester(1, "Ali"), autoplay=autoplay, stream=stream)
+
+
+def stream_of(track, expires_at=None):
+    return Stream(f"https://audio/{track.key}", {}, track, expires_at)
+
+
+async def settle(rounds=20):
+    """Let the event loop work off everything that is ready."""
+    for _ in range(rounds):
+        await asyncio.sleep(0)
+
+
+class FakeOutput:
+    """`closed_error` makes close() fail. pump() is one turn of the audio thread."""
+
+    def __init__(self, *, closed_error=None):
+        self.connected = True
+        self.alive = True
+        self.mixer = None
+        self.paused = False
+        self.closed = False
+        self.calls = []
+        self._closed_error = closed_error
+
+    def start(self, mixer):
+        assert self.mixer is None and not self.closed
+        self.mixer, self.paused = mixer, False
+        self.calls.append("start")
+
+    def stop(self):
+        assert self.mixer is not None
+        self.mixer = None
+        self.calls.append("stop")
+
+    def pause(self):
+        assert self.mixer is not None and not self.paused
+        self.paused = True
+        self.calls.append("pause")
+
+    def resume(self):
+        assert self.mixer is not None and self.paused
+        self.paused = False
+        self.calls.append("resume")
+
+    async def close(self):
+        self.closed = True
+        self.calls.append("close")
+        if self._closed_error:
+            raise self._closed_error
+
+    def pump(self):
+        return self.mixer.read() if self.mixer and not self.paused else None
+
+
+class FakeDeck:
+    """A deck whose song only moves on when told to, with play() or finish()."""
+
+    def __init__(self, stream, *, start=0.0, filter=None, normalize=True, outcome=None):
+        self.stream, self.start, self.filter, self.normalize = stream, start, filter, normalize
+        self.speed = FILTERS[filter][2] if filter else 1.0
+        self.position = start
+        self.heard = 0.0
+        self.closed = False
+        self.ended = False
+        self._outcome = outcome
+
+    @property
+    def key(self):
+        return self.stream.track.key
+
+    async def prime(self, timeout=15.0):
+        outcome = self._outcome
+        if isinstance(outcome, asyncio.Future):
+            outcome = await outcome
+        if isinstance(outcome, Exception):
+            self.close()
+            raise outcome
+
+    def read(self):
+        return b"" if self.ended or self.closed else bytes(FRAME)
+
+    def play(self, seconds):
+        """Hear `seconds` of real time."""
+        self.heard += seconds
+        self.position += seconds * self.speed
+
+    def finish(self, at=None):
+        """The song runs out: at the track's full duration, or early `at` a position."""
+        end = self.stream.track.duration if at is None else at
+        if end is not None:
+            self.play(max(0.0, end - self.position) / self.speed)
+            self.position = end
+        self.ended = True
+
+    def close(self):
+        self.closed = True
+
+
+class FakeResolver:
+    """`results[key]` is a Stream, an exception, or a Future that gives one of them."""
+
+    def __init__(self):
+        self.results = {}
+        self.calls = []
+
+    async def resolve(self, track, priority, op):
+        self.calls.append((track.key, priority, op))
+        result = self.results.get(track.key)
+        if isinstance(result, asyncio.Future):
+            result = await result
+        if isinstance(result, Exception):
+            raise result
+        return result or stream_of(track)
+
+    async def related(self, video_id, limit):
+        return []
+
+
+class Rig:
+    """A player with fakes all around. `outcomes` are used up by the decks, in order.
+
+    An outcome is None (audio at once), an exception, or a Future to hold prime().
+    """
+
+    def __init__(self, make_deck=None):
+        self.bus = EventBus()
+        self.events = []
+        self.bus.subscribe(self.events.append)
+        self.resolver = FakeResolver()
+        self.decks = []
+        self.outcomes = []
+        self.clock = 0.0
+        self.player = Player(
+            5,
+            self.resolver,
+            self.bus,
+            make_deck=make_deck or self.make_deck,
+            clock=lambda: self.clock,
+        )
+        self.output = FakeOutput()
+
+    def make_deck(self, stream, **options):
+        outcome = self.outcomes.pop(0) if self.outcomes else None
+        self.decks.append(FakeDeck(stream, outcome=outcome, **options))
+        return self.decks[-1]
+
+    @property
+    def deck(self):
+        """The deck being heard."""
+        return self.player._mixer.current
+
+    @property
+    def open_decks(self):
+        return [deck for deck in self.decks if not deck.closed]
+
+    async def play(self, *items):
+        """Attach, add and wait until the first one plays."""
+        await self.player.attach(self.output)
+        self.player.add(list(items))
+        await settle()
+
+    async def finish(self, at=None):
+        self.deck.finish(at)
+        self.output.pump()
+        await settle()
+
+    def of_kind(self, kind):
+        return [event for event in self.events if event.kind == kind]
+
+    @property
+    def ends(self):
+        """(title, reason) of every play that is over."""
+        return [(e.data["track"].title, e.data["reason"]) for e in self.of_kind("play_ended")]
