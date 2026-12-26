@@ -148,8 +148,8 @@ async def test_failed_migration_leaves_no_trace(tmp_path, monkeypatch):
     path = tmp_path / "bot.db"
     with pytest.raises(sqlite3.OperationalError):
         await Database.open(path)
-    assert read(path, "PRAGMA user_version") == [(len(MIGRATIONS),)]
-    assert "extra" not in tables(path)
+    assert read(path, "PRAGMA user_version") == [(0,)]
+    assert tables(path) == set()
 
 
 async def test_newer_schema_is_refused_and_untouched(tmp_path):
@@ -224,10 +224,13 @@ async def test_phase_1_database_is_upgraded(old_file):
     assert read(old_file, "SELECT track_key, listened FROM plays") == [("yt:abc", 12.5)]
 
 
-async def test_old_file_is_kept_before_an_upgrade(old_file):
+async def test_old_file_is_kept_before_an_upgrade(old_file, caplog):
+    caplog.set_level(logging.INFO)
     await upgrade(old_file)
     kept = old_file.with_name("eca.db.before-2")
     assert_is_phase_1(kept)
+    (record,) = caplog.records
+    assert record.levelno == logging.INFO and kept.name in record.message
     before = kept.read_bytes()
     await upgrade(old_file)  # nothing is left to upgrade
     assert kept.read_bytes() == before
@@ -282,14 +285,36 @@ async def test_damaged_old_file_is_broken_and_not_copied(old_file):
     assert [file.name for file in old_file.parent.iterdir()] == ["eca.db"]
 
 
-async def test_failed_upgrade_can_be_repeated(old_file, monkeypatch):
+async def fail_to_upgrade(path, monkeypatch, *migrations):
     with monkeypatch.context() as patch:
-        patch.setattr(db_module, "MIGRATIONS", (MIGRATIONS[0], (*MIGRATIONS[1], "not sql")))
+        patch.setattr(db_module, "MIGRATIONS", (MIGRATIONS[0], *migrations))
         with pytest.raises(sqlite3.OperationalError):
-            await Database.open(old_file)
-    assert_is_phase_1(old_file)
+            await Database.open(path)
+    assert_is_phase_1(path)
+
+
+async def test_failed_upgrade_can_be_repeated(old_file, monkeypatch):
+    await fail_to_upgrade(old_file, monkeypatch, (*MIGRATIONS[1], "not sql"))
     await upgrade(old_file)
     assert_is_phase_1(old_file.with_name("eca.db.before-2"))
+
+
+async def test_failed_upgrade_leaves_no_copy(old_file, monkeypatch):
+    await fail_to_upgrade(old_file, monkeypatch, (*MIGRATIONS[1], "not sql"))
+    assert [file.name for file in old_file.parent.iterdir()] == ["eca.db"]
+
+
+async def test_upgrade_over_several_versions_is_all_or_nothing(old_file, monkeypatch):
+    # Else the copy would be the only file of version 1 when it is removed.
+    await fail_to_upgrade(old_file, monkeypatch, MIGRATIONS[1], ("not sql",))
+    assert [file.name for file in old_file.parent.iterdir()] == ["eca.db"]
+
+
+async def test_failed_upgrade_keeps_the_copy_from_before(old_file, monkeypatch):
+    kept = old_file.with_name("eca.db.before-2")
+    kept.write_bytes(b"older")
+    await fail_to_upgrade(old_file, monkeypatch, (*MIGRATIONS[1], "not sql"))
+    assert kept.read_bytes() == b"older"
 
 
 # --- What the stores build on ---

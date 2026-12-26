@@ -100,10 +100,8 @@ def _connect(path: Path) -> sqlite3.Connection:
         (result,) = connection.execute("PRAGMA quick_check(1)").fetchone()
         if result != "ok":
             raise BrokenDatabase(result)
-        if 0 < version < len(MIGRATIONS):
-            _keep_copy(connection, path.with_name(f"{path.name}.before-{len(MIGRATIONS)}"))
-        for number, statements in enumerate(MIGRATIONS[version:], version + 1):
-            _transaction(connection, functools.partial(_migrate, statements, number))
+        if version < len(MIGRATIONS):
+            _upgrade(connection, path, version)
     except sqlite3.DatabaseError as error:
         connection.close()
         if _is_damage(error):
@@ -123,11 +121,24 @@ def _fold(text: str | None) -> str | None:
     return None if text is None else fold(text)
 
 
-def _keep_copy(connection: sqlite3.Connection, target: Path) -> None:
-    """An older release refuses the upgraded file, so this copy is the only way back to it."""
+def _upgrade(connection: sqlite3.Connection, path: Path, version: int) -> None:
+    copy = path.with_name(f"{path.name}.before-{len(MIGRATIONS)}")
+    copied = version > 0 and _keep_copy(connection, copy)
+    try:
+        _transaction(connection, functools.partial(_migrate, version))
+    except BaseException:
+        if copied:  # the file itself is still the old one
+            with contextlib.suppress(OSError):
+                copy.unlink()
+        raise
+
+
+def _keep_copy(connection: sqlite3.Connection, target: Path) -> bool:
+    """An older release refuses the upgraded file, so this copy is the only way back to it.
+    Returns whether it was made now."""
     if target.exists():
         logger.warning("upgrading the database without a new copy, there is already %s", target)
-        return
+        return False
     # The name says that it is complete, even if the process is killed at any moment.
     part = target.with_name(f"{target.name}.part")
     try:
@@ -142,9 +153,12 @@ def _keep_copy(connection: sqlite3.Connection, target: Path) -> None:
         if _is_damage(error):
             raise
         raise CopyFailed(f"{target}: {error}") from error
+    logger.info("copied the database before its upgrade: %s", target.name)
+    return True
 
 
-def _migrate(statements: tuple[str, ...], version: int, connection: sqlite3.Connection) -> None:
-    for statement in statements:
-        connection.execute(statement)
-    connection.execute(f"PRAGMA user_version = {version:d}")
+def _migrate(version: int, connection: sqlite3.Connection) -> None:
+    for statements in MIGRATIONS[version:]:
+        for statement in statements:
+            connection.execute(statement)
+    connection.execute(f"PRAGMA user_version = {len(MIGRATIONS):d}")
