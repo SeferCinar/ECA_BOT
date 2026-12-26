@@ -13,6 +13,7 @@ from eca_bot.youtube import worker
 from eca_bot.youtube.errors import classify
 from eca_bot.youtube.worker import (
     Unplayable,
+    accepted_format,
     artist_of,
     candidates,
     clean_cookies,
@@ -158,6 +159,49 @@ def test_only_a_refused_address_is_asked_for_again():
     found = info(audio("a"))
     assert first_playable([ask, ask, ask, lambda: found], always(206))[0] is found
     assert asked == ["ask"]
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The worker's clock. Only its own waiting moves it."""
+
+    class Clock:
+        now = 1000.0
+
+        def time(self):
+            return self.now
+
+        def sleep(self, seconds):
+            self.now += seconds
+
+    clock = Clock()
+    monkeypatch.setattr(worker, "time", clock)
+    return clock
+
+
+def test_waits_for_an_address_that_opens_soon(clock):
+    found = info({**audio("a"), "available_at": 1005})
+    assert accepted_format(found, lambda *_: 206 if clock.now >= 1003 else 403)["format_id"] == "a"
+    assert clock.now == 1003
+
+
+def test_gives_up_when_the_address_should_be_open(clock):
+    with pytest.raises(Unplayable, match="403"):
+        accepted_format(info({**audio("a"), "available_at": 1005}), always(403))
+    assert 1005 <= clock.now <= 1007
+
+
+@pytest.mark.parametrize("opens", [None, 999])
+def test_does_not_wait_for_an_address_that_should_be_open(clock, opens):
+    with pytest.raises(Unplayable, match="403"):
+        accepted_format(info({**audio("a"), "available_at": opens}), always(403))
+    assert clock.now == 1000
+
+
+def test_does_not_wait_long(clock):
+    with pytest.raises(Unplayable, match="403"):
+        accepted_format(info({**audio("a"), "available_at": 9000}), always(403))
+    assert clock.now <= 1010
 
 
 def test_no_format_at_all():

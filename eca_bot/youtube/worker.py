@@ -13,6 +13,7 @@ import re
 import socket
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping
@@ -29,6 +30,7 @@ SOCKET_TIMEOUT = 15
 TEXT_LIMIT = 500
 MIX_LIMIT = 50  # mixes never end
 ADDRESS_TRIES = 3  # how often YouTube is asked for an address that works
+OPENING_LIMIT = 8  # seconds to wait for an address that opens later
 COOKIE_HEADER = "# Netscape HTTP Cookie File"
 
 # yt-dlp loads its plugins in the first YoutubeDL. Two at once would load them twice, and the
@@ -70,13 +72,25 @@ def candidates(info: dict) -> list[dict]:
 
 
 def accepted_format(info: dict, probe: Probe) -> dict:
+    """The best format whose address works.
+
+    YouTube opens the addresses of some clients only seconds after it gave them. yt-dlp says
+    when, mostly a little too late, so they are tried until then.
+    """
     found = candidates(info)
     if not found:
         raise Unplayable("Requested format is not available")
-    for item in found:
-        if probe(item["url"], item.get("http_headers") or {}) in (200, 206):
-            return item
-    raise Refused("HTTP Error 403: Forbidden")
+    now = time.time()
+    # yt-dlp cuts off the fraction, hence the second more.
+    opening = max(item.get("available_at") or 0 for item in found) + 1
+    end = min(opening, now + OPENING_LIMIT) if opening > now + 1 else now
+    while True:
+        for item in found:
+            if probe(item["url"], item.get("http_headers") or {}) in (200, 206):
+                return item
+        if time.time() >= end:
+            raise Refused("HTTP Error 403: Forbidden")
+        time.sleep(1)
 
 
 def first_playable(attempts: Iterable[Callable[[], dict]], probe: Probe) -> tuple[dict, dict]:
@@ -344,7 +358,7 @@ class Service:
             if self._settings.pot_url:
                 args["youtubepot-bgutilhttp"] = {"base_url": [self._settings.pot_url]}
             # Addresses of this client mostly work, and another answer mostly helps if not.
-            # Those of the default clients are often refused, but they open more videos.
+            # Those of the default clients open only after some seconds, but for more videos.
             simple = {"youtube": {"player_client": ["visionos"]}}
 
             def ask() -> dict:

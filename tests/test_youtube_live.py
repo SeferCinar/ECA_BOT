@@ -36,9 +36,9 @@ async def test_youtube(youtube):
     print(stream, stream.expires_at)
     assert "Never Gonna Give You Up" in stream.track.title
     assert stream.track.duration and stream.expires_at
-    request = urllib.request.Request(stream.url, headers=stream.headers | {"Range": "bytes=0-99"})
+    request = urllib.request.Request(stream.url, headers=stream.headers | {"Range": "bytes=0-"})
     with urllib.request.urlopen(request, timeout=15) as response:
-        assert (response.status, len(response.read())) == (206, 100)
+        assert (response.status, len(response.read(100))) == (206, 100)
 
     related = await youtube.related(VIDEO_ID, 5)
     print(related)
