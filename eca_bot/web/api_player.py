@@ -1,4 +1,4 @@
-"""Playing and the queue."""
+"""Playing, the queue and the voice channel."""
 
 from types import UnionType
 
@@ -9,7 +9,7 @@ from eca_bot.core.errors import UserError
 from eca_bot.core.tracks import raw_title
 from eca_bot.model import Track
 from eca_bot.web.catalog import Catalog
-from eca_bot.web.guard import Refused, actor_of, body_of, guild_of
+from eca_bot.web.guard import Refused, actor_of, body_of, guild_of, id_in
 from eca_bot.web.interfaces import PARTS
 from eca_bot.youtube import links
 
@@ -45,6 +45,8 @@ def add_routes(app: web.Application) -> None:
     app.router.add_post(f"{guild}/play", _play)
     app.router.add_post(f"{guild}/queue", _queue)
     app.router.add_post(f"{guild}/save", _save)
+    app.router.add_post(f"{guild}/voice/join", _join)
+    app.router.add_post(f"{guild}/voice/leave", _leave)
 
 
 async def _do(request: web.Request) -> web.Response:
@@ -61,8 +63,9 @@ async def _play(request: web.Request) -> web.Response:
     guild_id, text = guild_of(request), (await body_of(request, text=str))["text"]
     if len(text) > MAX_TEXT:
         raise UserError(_TOO_LONG)
+    voice_error = await call_bot(request)
     added = await request.app[PARTS].commands.play(guild_id, text, actor_of(request))
-    return _added(added)
+    return _added(added, voice_error)
 
 
 async def _queue(request: web.Request) -> web.Response:
@@ -73,8 +76,10 @@ async def _queue(request: web.Request) -> web.Response:
     async def fetch() -> tuple[None, list[Track]]:
         return None, [await _track(parts.catalog, key)]
 
+    voice_error = await call_bot(request)
     # Found while it has its place in the line: however long that takes, the order stays.
-    return _added(await parts.commands.add_tracks(guild_id, fetch, actor, action="add_track"))
+    added = await parts.commands.add_tracks(guild_id, fetch, actor, action="add_track")
+    return _added(added, voice_error)
 
 
 async def _track(catalog: Catalog, key: str) -> Track:
@@ -94,14 +99,45 @@ async def _save(request: web.Request) -> web.Response:
     return web.json_response({})  # how it ends, an event tells
 
 
-def _added(added: Added) -> web.Response:
+def _added(added: Added, voice_error: str | None) -> web.Response:
     title = added.title  # of the list
-    return web.json_response(
-        {
-            "count": len(added.items),
-            "title": raw_title(added.items[0].track) if title is None else title,
-            "position": added.position,
-            "connected": added.connected,
-            "paused": added.paused,
-        }
-    )
+    answer = {
+        "count": len(added.items),
+        "title": raw_title(added.items[0].track) if title is None else title,
+        "position": added.position,
+        "connected": added.connected,
+        "paused": added.paused,
+    }
+    if voice_error is not None:
+        answer["voice_error"] = voice_error
+    return web.json_response(answer)
+
+
+# --- The voice channel ---
+
+
+async def call_bot(request: web.Request) -> str | None:
+    """Before songs are added: have the bot where the people are, if there is no doubt where that
+    is. Returns why it could not come. The songs are queued all the same."""
+    parts, guild_id, actor = request.app[PARTS], guild_of(request), actor_of(request)
+    try:
+        with parts.commands.recorded("join", guild_id, actor, only_failure=True):
+            await parts.discord.come(guild_id)
+    except UserError as error:
+        return str(error)
+    return None
+
+
+async def _join(request: web.Request) -> web.Response:
+    parts, guild_id = request.app[PARTS], guild_of(request)
+    channel_id = id_in(await body_of(request, channel_id=str), "channel_id")
+    with parts.commands.recorded("join", guild_id, actor_of(request)):
+        await parts.discord.join(guild_id, channel_id)
+    return web.json_response({})
+
+
+async def _leave(request: web.Request) -> web.Response:
+    parts, guild_id = request.app[PARTS], guild_of(request)
+    with parts.commands.recorded("leave", guild_id, actor_of(request)):
+        await parts.discord.leave(guild_id)
+    return web.json_response({})

@@ -30,6 +30,7 @@ POLL_SECONDS = 0.1
 _JOIN_FIRST = "❌ Önce bir ses kanalına katılman gerekiyor!"
 _NOT_CONNECTED = "❌ Hiçbir ses kanalında değilim! Önce `/join` ya da `/play` yaz."
 _CONNECT_FAILED = "🔌 Ses kanalına bağlanamadım, birazdan tekrar dene."
+_NOWHERE = "❌ Zaten hiçbir ses kanalında değilim!"
 _LEAVE_FAILED = "🔌 Ses kanalından ayrılamadım, birazdan tekrar dene."
 _STAGE_SILENT = "❌ Bu sahne kanalında konuşmacı olamıyorum, başka bir ses kanalı seç!"
 
@@ -52,6 +53,20 @@ _asking: dict[int, asyncio.Task[None]] = {}
 
 def channel_name(channel: disnake.abc.GuildChannel) -> str:
     return safe(channel.name, 100)
+
+
+def voice_channels(guild: disnake.Guild) -> list[disnake.VoiceChannel | disnake.StageChannel]:
+    return sorted([*guild.voice_channels, *guild.stage_channels], key=_place)
+
+
+def _place(channel: disnake.abc.GuildChannel) -> tuple[int, ...]:
+    """Sorts channels of one kind as Discord shows them: first those in no category.
+
+    Not Guild.by_category(), which fails while the category of some channel is just deleted.
+    """
+    category = channel.category
+    first = (category.position, category.id) if category is not None else (-1, -1)
+    return *first, channel.position, channel.id
 
 
 def shown_channel(guild: disnake.Guild):
@@ -85,8 +100,24 @@ async def ensure_voice(inter: disnake.Interaction, commands: Commands) -> None:
         channel = _user_channel(inter)
         if not await _has_live_output(player, channel.guild):
             await _connect(channel, player)
+        elif (here := channel.guild.me.voice.channel) != channel:
+            if has_listeners(here) is not False:  # somebody unknown may be a human
+                raise UserError(
+                    f"❌ Şu anda **{channel_name(here)}** kanalında çalıyorum, oraya gel!"
+                )
+            await _move(channel)
+
+
+async def go_to(channel, commands: Commands) -> None:
+    """Have the player play in `channel`, also if somebody listens where it is now, or raise a
+    UserError."""
+    player = commands.player(channel.guild.id)
+    async with _lock_of(player):
+        if not await _has_live_output(player, channel.guild):
+            await _connect(channel, player)
         elif channel.guild.me.voice.channel != channel:
             await _move(channel)
+        _start_waiting(player)
 
 
 async def has_joined(guild: disnake.Guild, commands: Commands) -> bool:
@@ -106,16 +137,19 @@ async def return_to(channel, commands: Commands) -> bool:
         if await _has_live_output(player, channel.guild):
             return False
         await _connect(channel, player)
-        if player.state is State.IDLE and player.queue.items:  # autoplay songs, see attach()
-            player.resume()
+        _start_waiting(player)
         return True
 
 
-async def leave_voice(inter: disnake.Interaction, commands: Commands) -> None:
-    """Leave the voice channel, or raise a UserError. The queue is kept."""
-    player = commands.player(inter.guild_id)
+async def leave_voice(guild: disnake.Guild, commands: Commands) -> None:
+    """Leave the voice channel, or raise a UserError. The queue is kept, and the bot does not come
+    back by itself, whether this fails or not."""
+    tell_leave_wanted(guild.id, commands)
+    if bot_channel(guild) is None:
+        raise UserError(_NOWHERE)
+    player = commands.player(guild.id)
     async with _lock_of(player):
-        await _leave(inter.guild, player)
+        await _leave(guild, player)
 
 
 async def leave_if(guild: disnake.Guild, commands: Commands, is_wanted: Callable[[], bool]) -> bool:
@@ -143,6 +177,12 @@ def tell_leave_wanted(guild_id: int, commands: Commands) -> None:
 
 def _lock_of(player: Player) -> asyncio.Lock:
     return _locks.setdefault(player, asyncio.Lock())
+
+
+def _start_waiting(player: Player) -> None:
+    """Play the queue also if it only has autoplay songs, see Player.attach()."""
+    if player.state is State.IDLE and player.queue.items:
+        player.resume()
 
 
 def _me_in_voice(guild: disnake.Guild) -> bool:
@@ -226,6 +266,10 @@ def text_channel(
     return None
 
 
+def text_channels(guild: disnake.Guild) -> list[disnake.TextChannel]:
+    return sorted(guild.text_channels, key=_place)
+
+
 def chosen_channel(
     bot: disnake.Client, settings: Settings, guild_id: int, key: str
 ) -> disnake.abc.Messageable | None:
@@ -240,6 +284,10 @@ def require_writable(channel: disnake.TextChannel, *, embeds: bool = False) -> N
     """Raise a UserError if text_channel() would refuse `channel`."""
     if right := _missing_right(channel, embeds):
         raise UserError(f"🚫 **{channel_name(channel)}** {_WRITING[right]} iznim yok!")
+
+
+def is_writable(channel: disnake.TextChannel, *, embeds: bool = False) -> bool:
+    return _missing_right(channel, embeds) is None
 
 
 def _missing_right(channel: disnake.abc.GuildChannel, embeds: bool) -> str | None:
@@ -283,10 +331,8 @@ async def _connect(channel, player: Player) -> None:
 
 
 async def _move(channel) -> None:
+    """Whether the bot may leave those who listen where it is, the caller has to know."""
     guild = channel.guild
-    here = guild.me.voice.channel
-    if has_listeners(here) is not False:  # somebody unknown may be a human
-        raise UserError(f"❌ Şu anda **{channel_name(here)}** kanalında çalıyorum, oraya gel!")
     _require_access(channel)
     try:
         async with asyncio.timeout(MOVE_TIMEOUT):
@@ -307,19 +353,33 @@ def has_listeners(channel) -> bool | None:
     return None if None in are_bots else False
 
 
-async def look_up_strangers(channel) -> bool:
-    """Make sure that has_listeners() has an answer. Returns whether that took a request.
+def people_in(channel) -> int:
+    """How many in the voice channel are not bots. Somebody unknown counts as well."""
+    are_bots = [_is_bot(channel.guild, user_id) for user_id in channel.voice_states]
+    return len(are_bots) - are_bots.count(True)
+
+
+def strangers_in(channel) -> list[int]:
+    """The ids of those of whom nobody knows whether they are bots."""
+    return [id for id in channel.voice_states if _is_bot(channel.guild, id) is None]
+
+
+async def look_up_strangers(channel, *, everybody: bool = False) -> bool:
+    """Make sure that has_listeners() has an answer, or with `everybody` that people_in() is
+    right. Returns whether that took a request.
 
     Without the members intent disnake knows nobody who was in the channel before the bot
     started. They are asked for one after another, and each only once.
     """
     asked = False
-    while has_listeners(channel) is None:
-        asked, guild = True, channel.guild
-        user_id = next(id for id in channel.voice_states if _is_bot(guild, id) is None)
+    while (strangers := strangers_in(channel)) and (everybody or has_listeners(channel) is None):
+        asked, user_id = True, strangers[0]
         if user_id not in _asking:
-            _asking[user_id] = asyncio.create_task(_look_up(guild, user_id))
-        await asyncio.wait({_asking[user_id]})
+            _asking[user_id] = asyncio.create_task(_look_up(channel.guild, user_id))
+        answer = _asking[user_id]
+        await asyncio.wait({answer})
+        if answer.cancelled():  # by stop_look_ups()
+            break
     return asked
 
 

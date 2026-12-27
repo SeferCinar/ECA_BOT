@@ -1,6 +1,7 @@
 """What holds for every request and every answer, and reading a request safely."""
 
 import logging
+import re
 from types import UnionType
 from typing import Any
 
@@ -24,6 +25,7 @@ _HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
 }
+_ID = re.compile(r"[0-9]{1,20}")
 _PLAIN_TEXT = "/api/cookies"  # the only address that takes something else than JSON
 
 _STARTED = web.RequestKey("started", web.StreamResponse)  # the answer, once it is being sent
@@ -112,6 +114,13 @@ async def body_of(request: web.Request, **fields: type | UnionType) -> dict[str,
         if name not in body or not _is_a(body[name], kind):
             raise UserError(f"{_BAD_BODY} ({name})")
     return {name: body[name] for name in fields}
+
+
+def id_in(body: dict[str, Any], name: str) -> int:
+    """An id of Discord, which JSON has as text. Raises a UserError if it is none."""
+    if not _ID.fullmatch(body[name]):
+        raise UserError(f"{_BAD_BODY} ({name})")
+    return int(body[name])
 
 
 def _is_a(value: Any, kind: type | UnionType) -> bool:

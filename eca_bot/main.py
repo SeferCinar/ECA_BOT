@@ -178,6 +178,10 @@ class App:
         self.bot.add_listener(self._on_disconnect, "on_disconnect")
         self.bot.add_listener(self._on_guild_available, "on_guild_available")
         self.bot.add_listener(self._on_voice_state_update, "on_voice_state_update")
+        for change in ("join", "remove", "update"):
+            self.bot.add_listener(self._on_guilds_changed, f"on_guild_{change}")
+        for change in ("create", "delete", "update"):
+            self.bot.add_listener(self._on_channels_changed, f"on_guild_channel_{change}")
         self.cog = MusicCog(self.bot, self.commands, settings, self.recorder)
         self.bot.add_cog(self.cog)
         self.returner = Returner(
@@ -199,7 +203,12 @@ class App:
                 self.cog.notices,
             )
         )
-        discord = PanelDiscord(self.bot, lambda: self.ready)
+        discord = PanelDiscord(
+            self.bot,
+            self.commands,
+            lambda: self.ready,
+            lambda guild_id: self._refresh_panel(guild_id, "voice"),
+        )
         catalog = Catalog(history, library)
         parts = Parts(self.commands, settings, discord, catalog, self.youtube, self.health)
         self.web = await serve(parts, config.port)
@@ -307,17 +316,29 @@ class App:
 
     def _set_ready(self, ready: bool) -> None:
         self.ready = ready
-        self.web.app[LIVE].refresh(0, "voice")
+        self._refresh_panel(0, "voice")
+        if ready:
+            self._refresh_panel(0, "guilds")
+
+    def _refresh_panel(self, guild_id: int, part: str) -> None:
+        self.web.app[LIVE].refresh(guild_id, part)
 
     async def _on_guild_available(self, guild: disnake.Guild) -> None:
         self.idle.update(guild)
-        self.web.app[LIVE].refresh(guild.id, "voice")
+        self._refresh_panel(guild.id, "voice")
+        self._refresh_panel(0, "guilds")  # only now it has a name
+
+    async def _on_guilds_changed(self, *guilds: disnake.Guild) -> None:
+        self._refresh_panel(0, "guilds")
+
+    async def _on_channels_changed(self, *channels: disnake.abc.GuildChannel) -> None:
+        self._refresh_panel(channels[0].guild.id, "voice")
 
     async def _on_voice_state_update(
         self, member: disnake.Member, before: disnake.VoiceState, after: disnake.VoiceState
     ) -> None:
         self.idle.update(member.guild)
-        self.web.app[LIVE].refresh(member.guild.id, "voice")
+        self._refresh_panel(member.guild.id, "voice")
 
     # --- Shutdown ---
 

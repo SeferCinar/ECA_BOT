@@ -608,10 +608,12 @@ async def test_web_server_is_up_before_the_bot_is(program):
 
 async def test_open_panel_sees_whether_discord_is_connected(program):
     guild = FakeGuild()
-    guild.name, guild.icon = "Ev", None
 
     class Bot(OfflineBot):
         guilds = [guild]
+
+        def get_guild(self, id):
+            return guild if id == GUILD else None
 
     program.bot = Bot()
     program.start()
@@ -623,16 +625,60 @@ async def test_open_panel_sees_whether_discord_is_connected(program):
         session.ws_connect(f"{url}/api/live?guild={GUILD}", origin=url) as socket,
     ):
 
-        async def connected():
-            while (told := await socket.receive_json())["type"] != "voice":
+        async def next(kind):
+            while (told := await socket.receive_json())["type"] != kind:
                 pass
-            return told["connected"]
+            return told
+
+        async def connected():
+            return (await next("voice"))["connected"]
 
         assert await connected()
+        for change, args in (("create", 1), ("update", 2), ("delete", 1)):
+            guild.channels.pop(70, None)
+            if change != "delete":
+                voice = FakeVoiceChannel(guild, change)
+            program.bot.dispatch(f"guild_channel_{change}", *[voice] * args)
+            names = [channel["name"] for channel in (await next("voice"))["channels"]]
+            assert names == ([change] if change != "delete" else [])
+        for change, args in (("join", 1), ("update", 2), ("remove", 1), ("available", 1)):
+            guild.name = change
+            program.bot.dispatch(f"guild_{change}", *[guild] * args)
+            assert (await next("changed"))["what"] == "guilds"
         program.bot.dispatch("disconnect")
         assert not await connected()
         program.bot.dispatch("resumed")
         assert await connected()
+    assert await program.end() == 0
+
+
+async def test_open_panel_learns_of_the_first_connection(program):
+    """It was opened while Discord was away, and so knows no guild."""
+    connecting = asyncio.get_running_loop().create_future()
+
+    class Bot(OfflineBot):
+        guilds = []
+
+        async def connect(self):
+            await connecting
+            self.guilds = [FakeGuild()]
+            await super().connect()
+
+    program.bot = Bot()
+    program.start()
+    await until(lambda: program.app.web is not None)
+    url = f"http://127.0.0.1:{program.config.port}"
+    async with (
+        asyncio.timeout(5),
+        aiohttp.ClientSession() as session,
+        session.ws_connect(f"{url}/api/live?guild=0", origin=url) as socket,
+    ):
+        while (await socket.receive_json())["type"] != "health":  # the last one at first
+            pass
+        connecting.set_result(None)
+        while (told := await socket.receive_json())["type"] == "event":
+            pass
+        assert told == {"type": "changed", "what": "guilds"}
     assert await program.end() == 0
 
 

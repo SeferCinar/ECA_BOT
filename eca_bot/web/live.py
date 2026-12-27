@@ -17,7 +17,7 @@ from eca_bot.model import QueueItem
 from eca_bot.player.interfaces import State
 from eca_bot.web.guard import guild_of
 from eca_bot.web.interfaces import BUILD, Parts
-from eca_bot.web.views import event_view, item_view, player_view
+from eca_bot.web.views import event_view, item_view, player_view, voice_view
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +28,7 @@ EVENT_LIMIT = 200  # that wait for one panel
 CLOSE_SECONDS = 0.1  # for all panels to take the last message; the shutdown gives little time
 
 _STATE = ("player", "queue", "jobs", "health", "voice")  # in the order a new panel gets it
-_OF_THE_BOT = ("jobs", "health")  # all else is about one guild
+_OF_THE_BOT = ("jobs", "health", "guilds")  # all else is about one guild
 # What the panel has to ask for again after an event of this kind.
 _CHANGES = {
     "playlist_changed": ("playlists",),
@@ -61,6 +61,7 @@ class Live:
         socket = web.WebSocketResponse(heartbeat=HEARTBEAT)
         await socket.prepare(request)
         client = _Client(socket, guild_id, transport)
+        client.seen["guilds"] = self._parts.discord.guilds()
         sending = asyncio.create_task(client.send())
         self._clients.add(client)
         try:
@@ -79,12 +80,14 @@ class Live:
                 self._rest()
             sending.cancel()
             await asyncio.wait([sending])
-            if socket.close_code == WSCloseCode.ABNORMAL_CLOSURE:
-                client.drop()  # else what it never took would keep the connection open
+            client.drop_if_behind()
         return socket
 
     def refresh(self, guild_id: int, part: str) -> None:
-        """Something in this part of the state may be different now; guild 0 means in all."""
+        """Something in this part of the state may be different now; guild 0 means in all.
+
+        `part` can also be "guilds": then the panels are told if there are others now.
+        """
         if self._clients:
             self._stale[guild_id, part] = None
             self._start("send", COLLECT_SECONDS, self._send)
@@ -130,6 +133,7 @@ class Live:
     def _repeat(self) -> None:
         self._start("repeat", REPEAT_SECONDS, self._repeat)
         self.refresh(0, "health")  # not everything it finds out has an event
+        self.refresh(0, "jobs")  # those of a worker that was replaced end without one
         for guild_id in {client.guild_id for client in self._clients} - {0}:
             if self._parts.commands.player(guild_id).state is State.PLAYING:
                 self.refresh(guild_id, "player")
@@ -158,6 +162,8 @@ class Live:
         stale, self._stale = self._stale, {}
         for guild_id, what in stale:
             clients = self._watching(guild_id, what)
+            if what == "guilds":
+                clients = self._unaware_of_guilds(clients)
             if what not in _STATE:
                 for client in clients:
                     client.tell_changed(what)
@@ -175,6 +181,13 @@ class Live:
             for client in self._clients
             if guild_id in (0, client.guild_id) and (client.guild_id or not only_guilds)
         }
+
+    def _unaware_of_guilds(self, clients: set[_Client]) -> set[_Client]:
+        guilds = self._parts.discord.guilds()
+        unaware = {client for client in clients if client.seen["guilds"] != guilds}
+        for client in unaware:
+            client.seen["guilds"] = guilds
+        return unaware
 
     def _update(self, part: str, clients: set[_Client]) -> None:
         """Give them this part of the state, if it is not what they have already."""
@@ -219,7 +232,9 @@ class Live:
                     "cookies": {"present": changed_at is not None, "changed_at": changed_at},
                 }
             case "voice":
-                return {"connected": parts.discord.connected, "channel": None, "channels": []}
+                discord = parts.discord
+                shown = voice_view(discord.voice_channels(guild_id))
+                return {"connected": discord.connected, **shown}
         raise ValueError(f"unknown part: {part!r}")
 
     def _text_of(self, part: str, state: Any) -> str:
@@ -269,7 +284,8 @@ class _Client:
     ) -> None:
         self.socket = socket
         self.guild_id = guild_id
-        self.seen: dict[str, Any] = {}  # by part, the state it was given last
+        # By part, the state it was given last. Also the guilds that it knows.
+        self.seen: dict[str, Any] = {}
         self._transport = transport
         self._parts: dict[str, str] = {}
         self._changed: dict[str, None] = {}
@@ -313,6 +329,11 @@ class _Client:
         """End the connection without waiting for the panel to take anything."""
         if self._transport is not None:
             self._transport.abort()
+
+    def drop_if_behind(self) -> None:
+        """For the end: what it never took would keep the connection open."""
+        if self._transport is not None and self._transport.get_write_buffer_size():
+            self.drop()
 
     def _next(self) -> str | None:
         if self._parts:

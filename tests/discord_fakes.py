@@ -54,6 +54,7 @@ class FakeMember:
 class FakeGuild:
     def __init__(self):
         self.id = GUILD
+        self.name, self.icon = "Ev", None
         self.unavailable = False  # True: a stub, as disnake has it early in a new session
         self.on_voice = lambda guild: None  # called when somebody enters or leaves a channel
         self.members = {}
@@ -78,6 +79,21 @@ class FakeGuild:
             await self.lookup
         return self.members[id]
 
+    def _of_type(self, *types):
+        return [channel for channel in self.channels.values() if channel.type in types]
+
+    @property
+    def voice_channels(self):
+        return self._of_type(disnake.ChannelType.voice)
+
+    @property
+    def stage_channels(self):
+        return self._of_type(disnake.ChannelType.stage_voice)
+
+    @property
+    def text_channels(self):
+        return self._of_type(disnake.ChannelType.text)
+
     def get_channel(self, id):
         return self.channels.get(id)
 
@@ -93,6 +109,7 @@ class FakeGuild:
 class FakeVoiceChannel:
     def __init__(self, guild, name="Genel", id=70, type=disnake.ChannelType.voice):
         self.guild, self.name, self.id, self.type = guild, name, id, type
+        self.category, self.position = None, 0
         self.user_limit = 0
         self.permissions = ALL
         guild.channels[id] = self
@@ -204,6 +221,7 @@ class FakeTextChannel:
 
     def __init__(self, id=80, guild=None, name="sohbet"):
         self.id, self.guild, self.name = id, guild, name
+        self.type, self.category, self.position = disnake.ChannelType.text, None, 0
         self.permissions = WRITE
         if guild is not None:
             guild.channels[id] = self

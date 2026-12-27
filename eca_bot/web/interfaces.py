@@ -19,12 +19,53 @@ class Guild:
     icon: str  # an address, or empty
 
 
+@dataclass(frozen=True, slots=True)
+class VoiceChannel:
+    id: int
+    name: str
+    people: int  # without bots
+    here: bool  # the bot is
+
+
+@dataclass(frozen=True, slots=True)
+class TextChannel:
+    id: int
+    name: str
+    writable: bool
+    embeds: bool  # it also may write those, as the card needs it
+
+
 class Discord(Protocol):
+    """Whatever cannot be done raises a UserError."""
+
     @property
     def connected(self) -> bool: ...
 
     def guilds(self) -> list[Guild]:
         """Those of the last connection while there is none, and none before the first."""
+        ...
+
+    def voice_channels(self, guild_id: int) -> list[VoiceChannel]:
+        """In the order in which Discord shows them, like text_channels()."""
+        ...
+
+    def text_channels(self, guild_id: int) -> list[TextChannel]: ...
+
+    async def join(self, guild_id: int, channel_id: int) -> None:
+        """Play in this voice channel, also if somebody listens where the bot is now."""
+        ...
+
+    async def leave(self, guild_id: int) -> None:
+        """Leave the voice channel, and do not come back by itself."""
+        ...
+
+    async def come(self, guild_id: int) -> bool:
+        """If the bot is in no voice channel, join the only one with people in it. Returns
+        whether the bot is in one now."""
+        ...
+
+    def require_writable(self, guild_id: int, channel_id: int, *, embeds: bool) -> None:
+        """Raise a UserError if the bot may not write in this text channel."""
         ...
 
 

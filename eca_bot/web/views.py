@@ -8,6 +8,7 @@ from eca_bot.core.tracks import is_address, public_address, public_key, raw_titl
 from eca_bot.model import QueueItem, Track
 from eca_bot.player.audio import FILTERS
 from eca_bot.player.player import Player
+from eca_bot.web.interfaces import VoiceChannel
 
 MAX_NUMBER = 2**53 - 1  # JavaScript rounds those above
 
@@ -54,6 +55,22 @@ def player_view(player: Player) -> dict[str, Any]:
         "autoplay": player.autoplay,
         "connected": player.output is not None,
         "waiting": len(player.queue.items),
+    }
+
+
+def voice_view(channels: list[VoiceChannel]) -> dict[str, Any]:
+    here = next((channel for channel in channels if channel.here), None)
+    return {
+        "channel": {"id": str(here.id), "name": here.name} if here is not None else None,
+        "channels": [
+            {
+                "id": str(channel.id),
+                "name": channel.name,
+                "people": channel.people,
+                "here": channel.here,
+            }
+            for channel in channels
+        ],
     }
 
 

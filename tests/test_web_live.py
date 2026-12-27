@@ -63,8 +63,10 @@ class Watcher:
         self.got.remove(message)
         return message
 
-    async def rest(self):
-        """The types of all that came until nothing more is on its way."""
+    async def rest(self, *expected):
+        """The types of all that came until nothing more is on its way. Waits for one message of
+        each of the `expected` types first."""
+        await until(lambda: set(expected) <= set(self.types))
         await asyncio.sleep(5 * PAUSE)
         types = self.types
         self.got.clear()
@@ -110,7 +112,7 @@ class Site:
         """With `fresh` what comes first stays in `got`."""
         self.watchers.append(Watcher(await self.connect(guild)))
         if not fresh:
-            await self.watchers[-1].rest()
+            await self.watchers[-1].rest("voice" if guild else "health")  # comes last
         return self.watchers[-1]
 
     async def end(self):
@@ -165,7 +167,7 @@ async def test_queue_is_sent_only_when_it_changed(site):
     assert await watcher.rest() == []
 
     site.rig.player.add([song("C")])
-    types = await watcher.rest()
+    types = await watcher.rest("event", "player", "queue")
     assert sorted(types) == ["event", "player", "queue"]
 
     b = site.rig.player.queue.items[0]
@@ -179,9 +181,8 @@ async def test_burst_is_one_message(site):
     watcher = await site.watch()
     for volume in range(50):
         site.rig.player.set_volume(volume)
-    await asyncio.sleep(5 * PAUSE)
-    told = watcher.of("player")
-    assert 1 <= len(told) <= 2 and told[-1]["volume"] == 49
+    await until(lambda: watcher.of("player") and watcher.of("player")[-1]["volume"] == 49)
+    assert (await watcher.rest()).count("player") <= 2
 
 
 async def test_position_is_told_again_while_a_song_plays(site, monkeypatch):
@@ -189,11 +190,12 @@ async def test_position_is_told_again_while_a_song_plays(site, monkeypatch):
     watcher = await site.watch()
     assert await watcher.rest() == []
     await site.rig.play(song("A"))
-    await watcher.rest()
+    await watcher.rest("player")
     site.rig.deck.play(60)
     assert (await watcher.next("player"))["position"] == 60
     assert (await watcher.next("player"))["position"] == 60  # also if it stands still
     site.rig.player.pause()
+    await until(lambda: watcher.of("player")[-1:] and watcher.got[-1]["state"] == "paused")
     await watcher.rest()
     assert await watcher.rest() == []
 
@@ -255,6 +257,20 @@ async def test_health_is_sent_when_it_changed(site, monkeypatch):
     assert await watcher.rest() == []
 
 
+async def test_jobs_that_ended_silently_are_taken_away(site, monkeypatch):
+    """As when the worker is replaced while it works."""
+    site.youtube.jobs = [Job("search", time.time(), None)]
+    watcher = await site.watch(fresh=True)
+    assert len((await watcher.next("jobs"))["running"]) == 1
+    monkeypatch.setattr(live_module, "REPEAT_SECONDS", 0.05)
+    site.live._rest()  # so that the next one comes that soon
+    site.live._repeat()
+    site.youtube.jobs = []
+    await until(lambda: watcher.of("jobs") and watcher.of("jobs")[-1]["running"] == [])
+    await watcher.rest()
+    assert await watcher.rest() == []
+
+
 async def test_connection_is_sent_when_it_changed(site):
     here, there = await site.watch(), await site.watch(OTHER)
     site.live.refresh(GUILD, "voice")
@@ -263,6 +279,18 @@ async def test_connection_is_sent_when_it_changed(site):
     site.live.refresh(0, "voice")
     assert (await here.next("voice"))["connected"] is False
     assert (await there.next("voice"))["connected"] is False
+
+
+async def test_guilds_are_told_when_they_changed(site):
+    here, nowhere = await site.watch(), await site.watch(0)
+    site.live.refresh(0, "guilds")
+    assert await here.rest() == await nowhere.rest() == []
+    for change in (lambda guilds: guilds.append(Guild(7, "Yeni", "")), lambda guilds: guilds.pop()):
+        change(site.parts.discord._guilds)
+        site.live.refresh(0, "guilds")
+        for watcher in (here, nowhere):
+            assert await watcher.next("changed") == {"type": "changed", "what": "guilds"}
+            assert await watcher.rest() == []
 
 
 # --- Events ---
@@ -308,7 +336,8 @@ async def test_what_changed_is_named(site):
         site.bus.emit("setting_changed", "x", guild_id=GUILD)
     site.bus.emit("playlist_changed", "x", guild_id=GUILD)
     site.bus.emit("track_saved", "x", guild_id=GUILD)
-    await asyncio.sleep(5 * PAUSE)
+    for watcher in (here, there):
+        await until(lambda watcher=watcher: "library" in [m["what"] for m in watcher.of("changed")])
     assert [told["what"] for told in here.of("changed")] == ["settings", "playlists", "library"]
     assert [told["what"] for told in there.of("changed")] == ["library"]  # all share the folder
 
@@ -316,20 +345,20 @@ async def test_what_changed_is_named(site):
 async def test_other_guild_is_not_shown(site):
     here = await site.watch()
     nowhere = await site.watch(0, fresh=True)
-    assert await nowhere.rest() == ["hello", "jobs", "health"]
+    assert await nowhere.rest("health") == ["hello", "jobs", "health"]
 
     await site.players[OTHER].attach(FakeOutput())
     site.players[OTHER].add([song("X")])
     await settle()
     assert await here.rest() == await nowhere.rest() == []
     await site.rig.play(song("A"))
-    assert "event" in await here.rest()
+    assert "event" in await here.rest("event")
     assert await nowhere.rest() == []
 
     site.bus.emit("worker_restarted", "x")
     site.bus.emit("setting_changed", "x", guild_id=0)
     for watcher in (here, nowhere):
-        await asyncio.sleep(5 * PAUSE)
+        await until(lambda watcher=watcher: len(watcher.of("event")) >= 2)
         assert [e["kind"] for e in watcher.of("event")] == ["worker_restarted", "setting_changed"]
 
 
@@ -423,14 +452,44 @@ async def test_client_that_is_gone_is_dropped(site, monkeypatch):
     writer.close()
 
 
+async def test_client_that_closes_without_reading_is_dropped(site):
+    _, writer = await connect_without_reading(site)
+    (client,) = site.live._clients
+    await flood(site)
+    assert client._transport.get_write_buffer_size() > 0
+    writer.write(b"\x88\x82" + bytes(4) + (1000).to_bytes(2))  # Close, masked with zeros
+    await until(lambda: not site.live._clients)
+    await until(lambda: client._transport.get_write_buffer_size() == 0)
+    writer.close()
+
+
+async def test_compressed_messages(site):
+    """As browsers ask for. Large ones are compressed in a thread."""
+    songs = [song(f"{number} {'ş' * 200}") for number in range(2000)]
+    await site.rig.play(*songs)
+    address = f"{site.url}/api/live?guild={GUILD}"
+    socket = await site.session.ws_connect(address, origin=site.url, compress=15, max_msg_size=0)
+    assert socket.compress == 15
+    site.watchers.append(watcher := Watcher(socket))
+    assert len((await watcher.next("queue"))["items"]) == 1999
+    await watcher.next("voice")
+    for volume in range(20):  # while the next queue is on its way
+        site.rig.player.set_volume(volume)
+        site.rig.player.remove(songs[-1 - volume].id)
+        await asyncio.sleep(PAUSE / 2)
+    await until(lambda: watcher.of("queue") and len(watcher.of("queue")[-1]["items"]) == 1979)
+    await until(lambda: watcher.of("player")[-1]["volume"] == 19)
+    assert not socket.closed
+
+
 async def test_client_that_missed_events_is_told(site):
     watcher = await site.watch()
     for number in range(201):
         site.bus.emit("test", "x", guild_id=GUILD, number=number)
     site.bus.emit("after", "x", guild_id=GUILD)
-    assert await watcher.rest() == ["changed"]
+    assert await watcher.rest("changed") == ["changed"]
     site.bus.emit("later", "x", guild_id=GUILD)
-    assert await watcher.rest() == ["event"]
+    assert await watcher.rest("event") == ["event"]
 
 
 async def test_messages_of_a_client_are_ignored(site):
@@ -461,7 +520,7 @@ async def test_part_that_fails_does_not_hold_the_others(site, monkeypatch, caplo
 
     monkeypatch.setattr(live_module, "player_view", fail)
     site.rig.player.add([song("A")])
-    assert sorted(await watcher.rest()) == ["event", "queue"]
+    assert sorted(await watcher.rest("event", "queue")) == ["event", "queue"]
     assert "boom" in caplog.text
 
 

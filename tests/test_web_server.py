@@ -26,9 +26,16 @@ class FakeDiscord:
     def __init__(self, *guilds, connected=True):
         self.connected = connected
         self._guilds = list(guilds)
+        self.channels = []  # for voice, of every guild
 
     def guilds(self):
-        return self._guilds
+        return list(self._guilds)
+
+    def voice_channels(self, guild_id):
+        return self.channels
+
+    async def come(self, guild_id):
+        return False
 
 
 def healthy():
