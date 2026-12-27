@@ -458,6 +458,15 @@ async def test_show_turns_the_pages_of_a_saved_list(lists):
     view.stop()
 
 
+async def test_open_list_can_be_renamed(lists):
+    await fill(lists, "Yaz", *map(str, range(11)))
+    shown = await use(lists, "show", name="Yaz")
+    await lists.library_cog._playlists.rename(GUILD, "Yaz", "Kış", VELI)
+    turned = await lists.press(shown.last["view"], 1)
+    assert "Kış" in turned.last["embed"].title and "**11.**" in turned.last["embed"].description
+    shown.last["view"].stop()
+
+
 async def test_show_asks_youtube_once_for_a_linked_list(lists):
     await fill(lists, "x", *map(str, range(25)))
     await use(lists, "link", name="Bağlı", url=LIST)

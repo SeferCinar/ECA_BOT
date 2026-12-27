@@ -26,6 +26,7 @@ _HEADERS = {
     "Referrer-Policy": "no-referrer",
 }
 _ID = re.compile(r"[0-9]{1,20}")
+_NUMBER = re.compile(r"[0-9]{1,19}")
 _PLAIN_TEXT = "/api/cookies"  # the only address that takes something else than JSON
 
 _STARTED = web.RequestKey("started", web.StreamResponse)  # the answer, once it is being sent
@@ -136,6 +137,16 @@ def id_in(body: dict[str, Any], name: str) -> int:
     if not isinstance(body[name], str) or not _ID.fullmatch(body[name]):
         raise UserError(f"{_BAD_BODY} ({name})")
     return int(body[name])
+
+
+def number_in(request: web.Request, name: str, most: int) -> int | None:
+    """A number of the query, from 1 to `most`. None if it is not given."""
+    text = request.query.get(name)
+    if not text:
+        return None
+    if not _NUMBER.fullmatch(text) or not 1 <= int(text) <= most:
+        raise UserError(f"❌ Geçersiz sayı! ({name}: 1-{most})")
+    return int(text)
 
 
 def _is_a(value: Any, kind: type | UnionType) -> bool:

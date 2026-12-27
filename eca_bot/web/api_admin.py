@@ -1,6 +1,5 @@
 """The settings, the log and the cookies of YouTube."""
 
-import re
 from typing import Any
 
 from aiohttp import web
@@ -18,7 +17,7 @@ from eca_bot.core.settings import (
 )
 from eca_bot.player.player import MAX_CROSSFADE, MAX_VOLUME
 from eca_bot.storage.recorder import LEVELS
-from eca_bot.web.guard import Refused, actor_of, body_of, guild_of, id_in
+from eca_bot.web.guard import Refused, actor_of, body_of, guild_of, id_in, number_in
 from eca_bot.web.interfaces import PARTS
 from eca_bot.web.views import stored_view
 
@@ -35,8 +34,6 @@ _BOUNDS = {
 }
 _CHANNELS = ("leave_channel", "card_channel", "alert_channel")
 _IDS = (*_CHANNELS, "alert_user")  # as text, like all ids
-
-_NUMBER = re.compile(r"[0-9]{1,19}")
 
 _REST_CHANGED = "Diğer ayarlar değişti."
 _TOO_LARGE = "❌ Dosya çok büyük! (en fazla 1 MB)"
@@ -136,20 +133,10 @@ async def _events(request: web.Request) -> web.Response:
         kinds=[kind for kind in query.getall("kind", []) if kind],
         op=query.get("op") or None,
         query=query.get("q", "").strip(),
-        before=_number_in(request, "before", MAX_ROW),
-        limit=_number_in(request, "limit", MAX_PAGE) or PAGE,
+        before=number_in(request, "before", MAX_ROW),
+        limit=number_in(request, "limit", MAX_PAGE) or PAGE,
     )
     return web.json_response({"events": [stored_view(event) for event in events]})
-
-
-def _number_in(request: web.Request, name: str, most: int) -> int | None:
-    """From 1 to `most`. None if it is not given."""
-    text = request.query.get(name)
-    if not text:
-        return None
-    if not _NUMBER.fullmatch(text) or not 1 <= int(text) <= most:
-        raise UserError(f"❌ Geçersiz sayı! ({name}: 1-{most})")
-    return int(text)
 
 
 # --- The cookies ---

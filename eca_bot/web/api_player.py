@@ -1,6 +1,7 @@
 """Playing, the queue and the voice channel."""
 
 from types import UnionType
+from typing import Any
 
 from aiohttp import web
 
@@ -61,11 +62,10 @@ async def _do(request: web.Request) -> web.Response:
 
 async def _play(request: web.Request) -> web.Response:
     guild_id, text = guild_of(request), (await body_of(request, text=str))["text"]
-    if len(text) > MAX_TEXT:
-        raise UserError(_TOO_LONG)
+    require_short(text)
     voice_error = await call_bot(request)
     added = await request.app[PARTS].commands.play(guild_id, text, actor_of(request))
-    return _added(added, voice_error)
+    return web.json_response(added_view(added, voice_error))
 
 
 async def _queue(request: web.Request) -> web.Response:
@@ -74,15 +74,15 @@ async def _queue(request: web.Request) -> web.Response:
     key = (await body_of(request, key=str))["key"]
 
     async def fetch() -> tuple[None, list[Track]]:
-        return None, [await _track(parts.catalog, key)]
+        return None, [await find_track(parts.catalog, key)]
 
     voice_error = await call_bot(request)
     # Found while it has its place in the line: however long that takes, the order stays.
     added = await parts.commands.add_tracks(guild_id, fetch, actor, action="add_track")
-    return _added(added, voice_error)
+    return web.json_response(added_view(added, voice_error))
 
 
-async def _track(catalog: Catalog, key: str) -> Track:
+async def find_track(catalog: Catalog, key: str) -> Track:
     """Like Catalog.find(), but also gives videos of YouTube that the bot does not know."""
     try:
         return await catalog.find(key)
@@ -99,7 +99,13 @@ async def _save(request: web.Request) -> web.Response:
     return web.json_response({})  # how it ends, an event tells
 
 
-def _added(added: Added, voice_error: str | None) -> web.Response:
+def require_short(text: str) -> None:
+    """Of what is searched or pasted. Raises a UserError."""
+    if len(text) > MAX_TEXT:
+        raise UserError(_TOO_LONG)
+
+
+def added_view(added: Added, voice_error: str | None) -> dict[str, Any]:
     title = added.title  # of the list
     answer = {
         "count": len(added.items),
@@ -110,7 +116,7 @@ def _added(added: Added, voice_error: str | None) -> web.Response:
     }
     if voice_error is not None:
         answer["voice_error"] = voice_error
-    return web.json_response(answer)
+    return answer
 
 
 # --- The voice channel ---

@@ -11,6 +11,8 @@ from eca_bot.model import QueueItem, Track
 from eca_bot.player.audio import FILTERS
 from eca_bot.player.player import Player
 from eca_bot.storage.events import Stored
+from eca_bot.storage.history import Heard
+from eca_bot.storage.playlists import Playlist
 from eca_bot.web.interfaces import VoiceChannel
 
 MAX_NUMBER = 2**53 - 1  # JavaScript rounds those above
@@ -60,6 +62,24 @@ def player_view(player: Player) -> dict[str, Any]:
         "autoplay": player.autoplay,
         "connected": player.output is not None,
         "waiting": len(player.queue.items),
+    }
+
+
+def playlist_view(playlist: Playlist) -> dict[str, Any]:
+    return {
+        "name": playlist.name,
+        "kind": playlist.kind,
+        "link": playlist.ref,
+        "count": playlist.count,
+    }
+
+
+def heard_view(heard: Heard) -> dict[str, Any]:
+    return {
+        "track": track_view(heard.track),
+        "requester": heard.requester_name,
+        "ended_at": heard.ended_at,
+        "times": heard.times,
     }
 
 

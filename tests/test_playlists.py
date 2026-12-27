@@ -9,6 +9,7 @@ from eca_bot.core.commands import COLLECTION_LIMIT, Commands
 from eca_bot.core.errors import UserError
 from eca_bot.core.playlists import Playlists
 from eca_bot.core.settings import Settings
+from eca_bot.core.tracks import public_key
 from eca_bot.model import Actor, Requester, Track
 from eca_bot.storage.db import Database
 from eca_bot.storage.playlists import PlaylistStore
@@ -239,6 +240,153 @@ async def test_deleted_list_is_gone_with_its_songs(rig):
         assert "bir liste yok" in await refused(work)
 
 
+# --- One song of a list ---
+
+
+async def test_order_of_a_list(rig):
+    names = [str(number) for number in range(500)]
+    await rig.fill("Yaz", *names)
+    await rig.lists.move(GUILD, "yaz", "yt:499", "yt:0", ALI)
+    assert await rig.titles("Yaz") == ["499", *names[:-1]]
+    await rig.lists.move(GUILD, "yaz", "yt:499", None, ALI)
+    assert await rig.titles("Yaz") == names
+    await rig.lists.move(GUILD, "yaz", "yt:0", None, ALI)
+    await rig.lists.move(GUILD, "yaz", "yt:250", "yt:100", ALI)
+    moved = [*names[1:100], "250", *names[100:250], *names[251:], "0"]
+    assert await rig.titles("Yaz") == moved
+    assert await rig.places() == list(range(1, 501))
+
+    await asyncio.gather(
+        rig.lists.move(GUILD, "Yaz", "yt:1", None, ALI),
+        rig.lists.move(GUILD, "Yaz", "yt:499", "yt:2", VELI),
+        rig.lists.remove_key(GUILD, "Yaz", "yt:7", VELI),
+    )
+    titles = await rig.titles("Yaz")
+    assert titles[-1] == "1" and titles[:2] == ["499", "2"]
+    assert sorted(titles) == sorted({*names} - {"7"})
+    assert await rig.places() == list(range(1, 500))
+
+
+async def test_move_that_is_not_possible_changes_nothing(rig):
+    await rig.fill("Yaz", "A", "B", "C")
+    for key, before in (("yt:X", None), ("yt:X", "yt:X"), ("yt:A", "yt:X"), ("", None)):
+        assert "artık listede değil" in await refused(
+            rig.lists.move(GUILD, "Yaz", key, before, ALI)
+        )
+    assert "bir liste yok" in await refused(rig.lists.move(GUILD, "Kış", "yt:A", None, ALI))
+    assert {event.data["action"] for event in rig.events} == {"playlist_move"}
+    rig.events.clear()
+    for before in ("yt:A", "yt:B"):  # there it is already
+        await rig.lists.move(GUILD, "Yaz", "yt:A", before, ALI)
+    await rig.lists.move(GUILD, "Yaz", "yt:C", None, ALI)
+    assert await rig.titles("Yaz") == ["A", "B", "C"] and await rig.places() == [1, 2, 3]
+    assert rig.events == []
+
+
+async def test_song_is_removed_by_key(rig):
+    await rig.fill("Yaz", "A", "B", "C")
+    await rig.lists.add_track(GUILD, "Yaz", tracks("D")[0], VELI)
+    await rig.lists.move(GUILD, "Yaz", "yt:D", "yt:A", VELI)  # B is third now
+    assert await rig.lists.remove_key(GUILD, "yaz", "yt:B", ALI) == ("Yaz", tracks("B")[0])
+    assert await rig.titles("Yaz") == ["D", "A", "C"] and await rig.places() == [1, 2, 3]
+    assert "artık listede değil" in await refused(rig.lists.remove_key(GUILD, "Yaz", "yt:B", ALI))
+    assert await rig.titles("Yaz") == ["D", "A", "C"]
+
+
+async def test_song_is_found_by_the_key_that_everybody_may_see(rig):
+    address = "https://x.example/a.mp3?sig=geheim"
+    signed = Track(f"url:{address}", address, url=address)
+    await rig.fill("Yaz", "A")
+    assert await rig.lists.add_track(GUILD, "yaz", signed, ALI) == "Yaz"
+    key = public_key(signed.key)
+    assert key != signed.key
+    await rig.lists.move(GUILD, "Yaz", key, "yt:A", ALI)
+    await rig.lists.move(GUILD, "Yaz", "yt:A", key, ALI)
+    assert await rig.lists.remove_key(GUILD, "Yaz", key, ALI) == ("Yaz", signed)
+    assert await rig.titles("Yaz") == ["A"]
+    assert len(rig.events) == 4
+    assert all("geheim" not in e.message and "x.example" in e.message for e in rig.events[:2])
+
+
+async def test_adding_a_known_song(rig):
+    await rig.fill("Yaz", *map(str, range(499)))
+    assert await rig.lists.add_track(GUILD, "yaz", tracks("A")[0], ALI) == "Yaz"
+    (event,) = rig.events
+    assert (event.data["change"], event.data["count"]) == ("add", 1) and "A" in event.message
+    assert "zaten listede" in await refused(rig.lists.add_track(GUILD, "Yaz", tracks("A")[0], ALI))
+    assert "500" in await refused(rig.lists.add_track(GUILD, "Yaz", tracks("B")[0], ALI))
+    assert "bir liste yok" in await refused(rig.lists.add_track(GUILD, "x", tracks("B")[0], ALI))
+    assert rig.youtube.calls == [] and len(await rig.titles("Yaz")) == 500
+
+
+# --- Another name ---
+
+
+async def test_rename(rig):
+    await rig.fill("pop", "A", "B")
+    await rig.fill("Rock", "C")
+    assert "zaten" in await refused(rig.lists.rename(GUILD, "pop", "ROCK", ALI))
+    assert "1-60" in await refused(rig.lists.rename(GUILD, "pop", " ", ALI))
+    assert "bir liste yok" in await refused(rig.lists.rename(GUILD, "yok", "x", ALI))
+    rig.events.clear()
+    assert await rig.lists.rename(GUILD, "POP", " Pop ", ALI) == "Pop"
+    assert await rig.lists.rename(GUILD, "pop", "Pop", ALI) == "Pop"  # as it is called already
+    (event,) = rig.events
+    assert (event.data["change"], event.data["playlist"]) == ("rename", "Pop")
+    assert await rig.lists.rename(GUILD, "Pop", "Yaz", VELI) == "Yaz"
+    event = rig.events[-1]
+    assert (event.data["playlist"], event.data["old_name"]) == ("Yaz", "Pop")
+    assert "Yaz" in event.message and "Veli" in event.message
+    assert [found.name for found in await rig.lists.all(GUILD)] == ["Rock", "Yaz"]
+    assert await rig.titles("yaz") == ["A", "B"]
+    await rig.lists.create(GUILD, "pop", ALI)  # the old name is free
+    assert await rig.lists.all(6) == []
+
+
+async def test_linked_list_can_be_renamed(rig):
+    rig.youtube.lists["PL1"] = ("", tracks("A"))
+    await rig.lists.link(GUILD, "Bağlı", LIST, ALI)
+    assert await rig.lists.rename(GUILD, "Bağlı", "Yeni", ALI) == "Yeni"
+    (found,) = await rig.lists.all(GUILD)
+    assert (found.name, found.kind, found.ref) == ("Yeni", "linked", LIST)
+    assert await rig.titles("Yeni") == ["A"]
+
+
+@pytest.mark.parametrize("change", ["add", "import"])
+async def test_list_that_is_renamed_while_youtube_is_asked(rig, change):
+    await rig.fill("Yaz", "A")
+    rig.youtube.asked.clear()
+    held = asyncio.get_running_loop().create_future()
+    if change == "add":
+        rig.youtube.found = held
+        work, answer = rig.lists.add(GUILD, "Yaz", "b", ALI), tracks("B")
+    else:
+        rig.youtube.lists["PL1"] = held
+        work, answer = rig.lists.import_(GUILD, "Yaz", LIST, ALI), ("", tracks("B"))
+    changing = asyncio.create_task(work)
+    await until_asked(rig)
+    await rig.lists.rename(GUILD, "Yaz", "Kış", VELI)
+    await rig.lists.create(GUILD, "Yaz", VELI)  # another one
+    held.set_result(answer)
+    await changing
+    assert await rig.titles("Kış") == ["A", "B"] and await rig.titles("Yaz") == []
+    assert rig.events[-1].data["playlist"] == "Kış"
+
+
+async def test_new_list_is_not_taken_for_a_deleted_one(rig):
+    """SQLite gives the new one the same id."""
+    await rig.fill("Yaz", "A")
+    rig.youtube.asked.clear()
+    found = rig.youtube.found = asyncio.get_running_loop().create_future()
+    adding = asyncio.create_task(rig.lists.add(GUILD, "Yaz", "b", ALI))
+    await until_asked(rig)
+    await rig.lists.delete(GUILD, "Yaz", VELI)
+    await rig.lists.create(GUILD, "Kış", VELI)
+    found.set_result(tracks("B"))
+    assert "bir liste yok" in await refused(adding)
+    assert await rig.titles("Kış") == []
+
+
 # --- Import ---
 
 
@@ -362,6 +510,9 @@ async def test_linked_list_cannot_be_edited(rig):
     for work in (
         rig.lists.add(GUILD, "Bağlı", "b", ALI),
         rig.lists.remove(GUILD, "Bağlı", 1, ALI),
+        rig.lists.add_track(GUILD, "Bağlı", tracks("B")[0], ALI),
+        rig.lists.remove_key(GUILD, "Bağlı", "yt:A", ALI),
+        rig.lists.move(GUILD, "Bağlı", "yt:A", None, ALI),
         rig.lists.import_(GUILD, "Bağlı", LIST, ALI),
     ):
         text = await refused(work)

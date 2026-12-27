@@ -90,6 +90,11 @@ class Library:
         """The file called `name`, with or without its ending. None also if it is no audio."""
         return await asyncio.to_thread(self._find, name)
 
+    async def names(self, query: str = "") -> list[str]:
+        """The names of the files that have every word of `query`, sorted. No file is opened, so
+        it is not known whether they are audio."""
+        return await asyncio.to_thread(self._names_with, fold(query).split())
+
     def path(self, track: Track) -> Path | None:
         """The file of a track that find() gave, perhaps long ago. Reads the folder, so not for
         the event loop."""
@@ -229,6 +234,10 @@ class Library:
                 if file is not None:
                     return self._describe(hit, file)
         return None
+
+    def _names_with(self, words: list[str]) -> list[str]:
+        names = sorted((fold(name), name) for name in self._names())
+        return [name for folded, name in names if all(word in folded for word in words)]
 
     def _names(self) -> list[str]:
         names = names_in(self._folder)

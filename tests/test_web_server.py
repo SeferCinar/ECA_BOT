@@ -55,7 +55,8 @@ def healthy():
 def parts_of(*guilds, connected=True):
     discord = FakeDiscord(*guilds, connected=connected)
     commands = SimpleNamespace(bus=EventBus())
-    return Parts(commands, None, discord, catalog=None, youtube=None, health=healthy(), events=None)
+    rest = dict.fromkeys(("catalog", "youtube", "events", "playlists", "history", "library"))
+    return Parts(commands, None, discord, health=healthy(), **rest)
 
 
 async def get(port, path="/health"):

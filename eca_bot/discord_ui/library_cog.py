@@ -185,7 +185,7 @@ class LibraryCog(
             # YouTube is asked only once for a linked list. A saved one is read again: its places
             # are for /playlist remove, so they have to be right.
             if opened is None or opened[0].kind == "saved":
-                opened = await self._songs_of(inter, name)
+                opened = await self._songs_of(inter, name if opened is None else opened[0])
             playlist, tracks, cut = opened
             pages = -(-len(tracks) // PAGE)
             number = min(number, pages - 1)
@@ -197,7 +197,7 @@ class LibraryCog(
         await answer(inter, embed=first.embed, view=TracksView(inter, first, load, self._choose))
 
     async def _songs_of(
-        self, inter: disnake.ApplicationCommandInteraction, name: str
+        self, inter: disnake.ApplicationCommandInteraction, name: str | Playlist
     ) -> tuple[Playlist, list[Track], bool]:
         """What Playlists.content() gives, with at least one song, or a UserError."""
         guild_id, actor = inter.guild_id, actor_of(inter)

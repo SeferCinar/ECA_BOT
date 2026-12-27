@@ -73,6 +73,9 @@ class Site:
             youtube,
             self.health,
             Events(self.db, self.recorder),
+            playlists=None,
+            history=None,
+            library=None,
         )
         self.client = TestClient(TestServer(make_app(self.parts, folder / "none")))
         await self.client.start_server()

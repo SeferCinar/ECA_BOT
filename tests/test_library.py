@@ -281,6 +281,36 @@ async def test_missing_folder_is_an_empty_one(tmp_path, caplog):
     assert not caplog.records
 
 
+# --- All names ---
+
+
+async def test_names_are_filtered_and_sorted(music, library):
+    for name in ("Zil.mp3", "Şarkı 2.MP3", "sarki 1.ogg", "çok.flac", "notlar.txt"):
+        put(music, name)
+    assert await library.names() == ["çok.flac", "sarki 1.ogg", "Şarkı 2.MP3", "Zil.mp3"]
+    assert await library.names(" 2  ŞARKI ") == ["Şarkı 2.MP3"]
+    assert await library.names("yok") == []
+
+
+async def test_names_do_not_open_files(music, library):
+    put(music.parent, "eca.mp3")
+    for number in range(300):
+        put(music, f"{number}.mp3")
+    (music / "probes").touch()
+    assert len(await library.names()) == 300
+    assert len(await library.names("29")) == 13
+    assert (music / "probes").read_text() == ""
+    await library.find("1")
+    assert (music / "probes").read_text() != ""  # so it would have been noticed
+
+
+async def test_names_of_a_folder_that_is_missing_or_unreadable(tmp_path, library, lock):
+    assert await Library(tmp_path / "none").names() == []
+    lock()
+    with pytest.raises(PermissionError):
+        await library.names()
+
+
 # --- What FFmpeg tells ---
 
 

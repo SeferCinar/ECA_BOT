@@ -194,6 +194,7 @@ class App:
         self.presence = Presence(self.bot, self.commands)
         self.presence.start()
         history = History(self.database)
+        playlists = Playlists(self.commands, PlaylistStore(self.database), self.youtube, library)
         self.bot.add_cog(SettingsCog(self.commands, settings, self.health))
         self.bot.add_cog(
             LibraryCog(
@@ -201,7 +202,7 @@ class App:
                 settings,
                 history,
                 Stats(self.database),
-                Playlists(self.commands, PlaylistStore(self.database), self.youtube, library),
+                playlists,
                 self.cog.cards,
                 self.cog.notices,
             )
@@ -221,6 +222,9 @@ class App:
             self.youtube,
             self.health,
             events,
+            playlists,
+            history,
+            library,
         )
         self.web = await serve(parts, config.port)
         await self.bot.login(config.token)

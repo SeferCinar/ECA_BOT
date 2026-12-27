@@ -36,7 +36,16 @@ class Panel:
         self.discord = PanelDiscord(rig.bot, rig.commands, lambda: self.connected, self._refresh)
         catalog = Catalog(history=None, library=None)
         self.parts = Parts(
-            rig.commands, rig.settings, self.discord, catalog, rig.youtube, healthy(), events=None
+            rig.commands,
+            rig.settings,
+            self.discord,
+            catalog,
+            rig.youtube,
+            healthy(),
+            events=None,
+            playlists=None,
+            history=None,
+            library=None,
         )
 
     def _refresh(self, guild_id):

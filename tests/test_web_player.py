@@ -62,7 +62,18 @@ async def panel(tmp_path, library):  # noqa: F811
     db = await Database.open(tmp_path / "bot.db")
     catalog = Catalog(History(db), library)
     discord = FakeDiscord(Guild(GUILD, "Ev", ""))
-    parts = Parts(commands, settings, discord, catalog, rig.youtube, healthy(), events=None)
+    parts = Parts(
+        commands,
+        settings,
+        discord,
+        catalog,
+        rig.youtube,
+        healthy(),
+        events=None,
+        playlists=None,
+        history=None,
+        library=None,
+    )
     async with TestClient(TestServer(make_app(parts, tmp_path / "none"))) as client:
         yield Panel(rig, store, catalog, db, client)
     await commands.close()

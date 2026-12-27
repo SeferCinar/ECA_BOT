@@ -93,7 +93,16 @@ class Site:
         self.health = healthy()
         self.catalog = Catalog(history=None, library=None)
         self.parts = Parts(
-            self.commands, settings, discord, self.catalog, self.youtube, self.health, events=None
+            self.commands,
+            settings,
+            discord,
+            self.catalog,
+            self.youtube,
+            self.health,
+            events=None,
+            playlists=None,
+            history=None,
+            library=None,
         )
         self.watchers = []
 
