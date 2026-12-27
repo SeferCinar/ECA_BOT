@@ -18,6 +18,7 @@ from yarl import URL
 from eca_bot.core.commands import Commands
 from eca_bot.core.events import Event
 from eca_bot.core.settings import BOT, SETTINGS, Settings
+from eca_bot.logs import hide_requests
 from eca_bot.model import Actor, QueueItem, Requester, Track
 from eca_bot.player.audio import DeckError
 from eca_bot.storage.db import Database
@@ -26,7 +27,7 @@ from eca_bot.storage.meta import Meta
 from eca_bot.storage.recorder import Recorder
 from eca_bot.storage.settings import SettingsStore
 from eca_bot.web.interfaces import Guild, Parts, TextChannel
-from eca_bot.web.server import make_app
+from eca_bot.web.server import make_app, serve
 from eca_bot.web.views import event_view, stored_view, track_view
 from eca_bot.youtube.health import Health
 
@@ -64,7 +65,7 @@ class Site:
         self.youtube, self.cookies = CheckedYouTube(), folder / "cookies.txt"
         self.health = Health(self.youtube, self.bus, Meta(self.db), self.cookies)
         await self.health.load()
-        parts = Parts(
+        self.parts = Parts(
             self.commands,
             self.settings,
             self.discord,
@@ -73,7 +74,7 @@ class Site:
             self.health,
             Events(self.db, self.recorder),
         )
-        self.client = TestClient(TestServer(make_app(parts, folder / "none")))
+        self.client = TestClient(TestServer(make_app(self.parts, folder / "none")))
         await self.client.start_server()
 
     async def end(self):
@@ -508,8 +509,65 @@ async def test_uploads_come_from_the_panel_only(site):
     assert not site.cookies.exists()
 
 
+HEAD = b"POST /api/cookies HTTP/1.1\r\nHost: x\r\nOrigin: http://x\r\n"
+CHUNKED = HEAD + b"Transfer-Encoding: chunked\r\n\r\n"
+
+
+async def send_raw(port, *parts):
+    """The answer, or nothing if there is none within a moment."""
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    for part in parts:
+        writer.write(part)
+        await asyncio.sleep(0.03)
+    try:
+        return await asyncio.wait_for(reader.read(), 0.3)
+    except TimeoutError:
+        return b""
+    finally:
+        writer.close()
+
+
+@pytest.mark.parametrize("path", [b"/api/cookies", b"/health"])
+async def test_what_is_no_http_is_not_quoted(site, caplog, path):
+    """Neither these errors nor their answers come from the guard."""
+    caplog.set_level(logging.DEBUG)
+    hide_requests()
+    runner = await serve(site.parts, 0, "127.0.0.1")
+    port, new = runner.addresses[0][1], NEW.encode()
+    broken = {
+        "not chunked": [CHUNKED + new],
+        "one chunk": [CHUNKED + b"5\r\n12345\r\n" + new],
+        "too short": [HEAD + b"Content-Length: 5\r\n\r\n" + new],
+        "a header": [HEAD + new + b"\r\n\r\n"],
+        "nothing else": [new + b"\r\n\r\n"],
+    }
+    for name, parts in broken.items():
+        answer = await send_raw(port, *(part.replace(b"/api/cookies", path) for part in parts))
+        head, _, body = answer.rpartition(b"\r\n\r\n")
+        assert b" 400 " in head.splitlines()[0], name
+        assert json.loads(body) == {"error": "❌ Geçersiz istek!"}, name
+    await runner.cleanup()
+    assert "BadHttpM" in caplog.text
+    assert "GIZLI123" not in caplog.text + str(site.rig.events) and "Traceback" not in caplog.text
+    assert not site.cookies.exists()
+
+
+@pytest.mark.parametrize("head", [CHUNKED, HEAD + b"Content-Length: 5000\r\n\r\n"])
+async def test_upload_that_is_cut_off(site, caplog, head):
+    """Not with the server of aiohttp's tests, which ends requests in another way."""
+    caplog.set_level(logging.DEBUG)
+    hide_requests()
+    runner = await serve(site.parts, 0, "127.0.0.1")
+    await send_raw(runner.addresses[0][1], head, NEW.encode())
+    await until(lambda: "/api/cookies was not received: Connection" in caplog.text)
+    await runner.cleanup()
+    assert "GIZLI123" not in caplog.text and "Traceback" not in caplog.text
+    assert not site.cookies.exists() and site.youtube.calls == []
+
+
 async def test_cookie_text_never_leaves(site, caplog, tmp_path):
     caplog.set_level(logging.DEBUG)
+    hide_requests()
     broken = NEW.replace(".youtube.com\tTRUE", ".youtube.com\tFALSE")
     attempts = [
         (NEW, {}),
@@ -528,6 +586,7 @@ async def test_cookie_text_never_leaves(site, caplog, tmp_path):
     await until(lambda: len(site.of_kind("command")) >= 5 * 6)
     told.append(await site.log())
     told.append(await site.upload(NEW.encode(), **{"Content-Encoding": "gzip"}))  # which it is not
+    assert told[-1] == (400, {"error": "❌ Geçersiz istek!"})
     seen = json.dumps(told) + caplog.text + str(site.rig.events)
     assert "GIZLI123" not in seen
     stored = b"".join(file.read_bytes() for file in tmp_path.glob("bot.db*"))

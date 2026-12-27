@@ -3,6 +3,9 @@
 import logging
 import sys
 
+from aiohttp import web
+from aiohttp.http_exceptions import HttpProcessingError
+
 from eca_bot.core.events import Event, EventBus
 from eca_bot.core.redact import redact
 
@@ -46,6 +49,25 @@ def set_up_logging(*secrets: str) -> None:
     logging.captureWarnings(True)
     for name in _QUIET:
         logging.getLogger(name).setLevel(logging.WARNING)
+    hide_requests()
+
+
+def hide_requests() -> None:
+    """aiohttp quotes in its errors what it could not read, which can be anything that somebody
+    sends: cookies too."""
+    logging.getLogger("aiohttp.server").addFilter(_without_request)
+
+
+def _without_request(record: logging.LogRecord) -> bool:
+    """Leaves only the kind of such an error."""
+    error = record.exc_info[1] if record.exc_info else None
+    while error is not None:
+        if isinstance(error, (HttpProcessingError, web.RequestPayloadError)):
+            record.msg = f"{record.getMessage()}: {type(error).__name__}"
+            record.args = record.exc_info = record.exc_text = None
+            break
+        error = error.__cause__ or error.__context__
+    return True
 
 
 def log_events(bus: EventBus) -> None:

@@ -1,27 +1,64 @@
 """The web server: `/health` for Docker and Coolify, the API, and the panel that uses it."""
 
 import hashlib
+from collections.abc import Callable
 from pathlib import Path
 
 from aiohttp import web
+from aiohttp.http_exceptions import HttpProcessingError
 
 from eca_bot.core.errors import UserError
 from eca_bot.player.audio import FILTERS
 from eca_bot.player.player import MAX_CROSSFADE, MAX_VOLUME
 from eca_bot.player.queue import LOOP_MODES
 from eca_bot.web import api_admin, api_player
-from eca_bot.web.guard import add_headers, guard
+from eca_bot.web.guard import add_headers, bad_request, guard
 from eca_bot.web.interfaces import BUILD, PARTS, Parts
 from eca_bot.web.live import LIVE, Live
 
 STATIC = Path(__file__).with_name("static")  # the built panel
 
 
+class _Connection(web.RequestHandler):
+    """Answers what is no HTTP without quoting it. The guard never sees that."""
+
+    __slots__ = ()
+
+    def handle_error(
+        self,
+        request: web.BaseRequest,
+        status: int = 500,
+        exc: BaseException | None = None,
+        message: str | None = None,
+    ) -> web.StreamResponse:
+        answer = super().handle_error(request, status, exc, message)  # logs it, see logs.py
+        if isinstance(exc, HttpProcessingError):
+            answer = bad_request()
+            answer.force_close()
+        return answer
+
+
+class _Runner(web.AppRunner):
+    @property
+    def server(self) -> Callable[[], web.RequestHandler] | None:
+        """What the site calls for every connection. aiohttp has no option for its class."""
+        make = super().server
+        if make is None:
+            return None
+
+        def connection() -> web.RequestHandler:
+            made = make()
+            made.__class__ = _Connection
+            return made
+
+        return connection
+
+
 async def serve(
     parts: Parts, port: int, host: str = "0.0.0.0", *, static: Path = STATIC
 ) -> web.AppRunner:
     """Answer requests from now on. End it with cleanup()."""
-    runner = web.AppRunner(make_app(parts, static), access_log=None, shutdown_timeout=0.2)
+    runner = _Runner(make_app(parts, static), access_log=None, shutdown_timeout=0.2)
     await runner.setup()
     try:
         await web.TCPSite(runner, host, port).start()

@@ -65,6 +65,11 @@ async def guard(request: web.Request, handler: Any) -> web.StreamResponse:
 def _answer_to(request: web.Request, error: Exception) -> web.Response:
     if isinstance(error, UserError):
         return _failure(error.status if isinstance(error, Refused) else 400, str(error))
+    if _is_of_the_sender(request, error):  # the text of the error can quote the body
+        logger.info(
+            "%s %s was not received: %s", request.method, request.path, type(error).__name__
+        )
+        return bad_request()
     if isinstance(error, web.HTTPException):
         answer = _failure(error.status, _TEXTS.get(error.status, _BAD_BODY))
         if "Allow" in error.headers:
@@ -72,6 +77,16 @@ def _answer_to(request: web.Request, error: Exception) -> web.Response:
         return answer
     logger.error("%s %s failed", request.method, request.path, exc_info=error)
     return _failure(500, UNEXPECTED)
+
+
+def bad_request() -> web.Response:
+    return _failure(400, _BAD_BODY)
+
+
+def _is_of_the_sender(request: web.Request, error: Exception) -> bool:
+    """Whether the body could not be read: it is broken, or the connection was lost."""
+    lost = isinstance(error, OSError) and request.transport is None
+    return lost or isinstance(error, web.RequestPayloadError)
 
 
 async def add_headers(request: web.Request, response: web.StreamResponse) -> None:

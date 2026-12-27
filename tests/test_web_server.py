@@ -237,6 +237,14 @@ async def test_body_has_to_be_json(site):
     assert (await site.post(json={"a": 1})).status == 200
 
 
+async def test_body_that_cannot_be_read_is_the_mistake_of_the_sender(site, caplog):
+    caplog.set_level(logging.INFO)
+    headers = {"Content-Type": "application/json", "Content-Encoding": "gzip"}
+    answer = await site.post("/api/body", data=b'{"text": "GIZLI123"}', headers=headers)
+    assert (answer.status, await answer.json()) == (400, {"error": "❌ Geçersiz istek!"})
+    assert not [r for r in caplog.records if r.name == "eca_bot.web.guard" and r.exc_info]
+
+
 async def test_fields_of_a_body(site):
     good = {"text": "a", "level": 3, "on": True}
     answer = await site.post("/api/body", json=good | {"more": 1})

@@ -200,6 +200,32 @@ def test_set_aside_moves_the_log_too(tmp_path):
     ]
 
 
+def test_errors_of_the_web_server_do_not_quote_requests():
+    code = """
+import logging
+from aiohttp import web
+from aiohttp.http_exceptions import BadStatusLine
+from eca_bot.logs import set_up_logging
+
+set_up_logging()
+log = logging.getLogger("aiohttp.server")
+for error in (BadStatusLine("GIZLI"), RuntimeError("bug")):
+    try:
+        try:
+            raise error
+        finally:
+            if isinstance(error, BadStatusLine):
+                raise web.RequestPayloadError("GIZLI")
+    except Exception as caught:
+        log.exception("Error from %s", "::1", exc_info=caught)
+"""
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, encoding="utf-8")
+    first, *rest = done.stdout.splitlines()
+    assert first.endswith("ERROR aiohttp.server: Error from ::1: RequestPayloadError")
+    assert "GIZLI" not in done.stdout + done.stderr
+    assert "Traceback" in done.stdout and rest[-1] == "RuntimeError: bug"
+
+
 # --- The whole program ---
 
 
