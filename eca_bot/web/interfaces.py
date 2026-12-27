@@ -8,6 +8,8 @@ from aiohttp import web
 from eca_bot.core.commands import Commands
 from eca_bot.core.settings import Settings
 from eca_bot.web.catalog import Catalog
+from eca_bot.youtube.client import YouTube
+from eca_bot.youtube.health import Health
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +34,8 @@ class Parts:
     settings: Settings
     discord: Discord
     catalog: Catalog
+    youtube: YouTube
+    health: Health
 
 
 # Here and not in server.py, which imports the modules that need them.

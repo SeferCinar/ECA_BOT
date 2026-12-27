@@ -3,10 +3,10 @@
 import json
 from dataclasses import dataclass
 
+from eca_bot.core.plain import storable
 from eca_bot.core.texts import fold
 from eca_bot.model import Track
 from eca_bot.storage.db import Database
-from eca_bot.storage.recorder import storable
 
 # What failed before anything was heard was not played.
 HEARD = "NOT (reason = 'failed' AND listened <= 0)"

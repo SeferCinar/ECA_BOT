@@ -1,15 +1,13 @@
 """Writes the events of the bus and the plays among them into the database."""
 
 import asyncio
-import dataclasses
 import json
 import logging
-import math
 import sqlite3
 import time
 
 from eca_bot.core.events import Event, EventBus
-from eca_bot.core.redact import redact
+from eca_bot.core.plain import plain, storable
 from eca_bot.model import Track
 from eca_bot.storage.db import Database
 
@@ -44,11 +42,6 @@ _BAD_ROW = (
     sqlite3.ProgrammingError,
     sqlite3.IntegrityError,
     sqlite3.DataError,
-)
-
-# Fields whose value is never stored, whatever it looks like.
-_SECRET_NAMES = frozenset(
-    "cookie cookies authorization token password secret signature headers".split()
 )
 
 
@@ -219,11 +212,11 @@ def _to_rows(batch: list[Event]) -> tuple[list[tuple], list[tuple[tuple, tuple]]
     events, plays = [], []
     for event in batch:
         try:
-            data = json.dumps(_plain(event.data), ensure_ascii=False)
+            data = json.dumps(plain(event.data), ensure_ascii=False)
         except Exception:
             logger.exception("could not store the data of a %s event", event.kind)
             data = "{}"
-        message = _plain(event.message)
+        message = plain(event.message)
         events.append((event.ts, event.level, event.kind, event.guild_id, event.op, message, data))
         if event.kind == "play_ended":
             try:
@@ -269,34 +262,3 @@ def _track_row(track: Track) -> tuple:
         storable(track.thumbnail),
         storable(track.source),
     )
-
-
-def storable(value: str) -> str:
-    """A lone surrogate, as broken titles have them, cannot be stored."""
-    return value.encode("utf-8", "replace").decode()
-
-
-def _plain(value):
-    """`value` as JSON can hold it, with secrets removed from every string."""
-    if value is None or isinstance(value, int):
-        return value
-    if isinstance(value, float) and math.isfinite(value):
-        return value
-    if isinstance(value, str):
-        return storable(redact(value))
-    if isinstance(value, dict):
-        return {_plain(str(key)): _plain_field(str(key), item) for key, item in value.items()}
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return [_plain(item) for item in value]
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        # repr=False marks fields that must never reach logs.
-        return {
-            field.name: _plain_field(field.name, getattr(value, field.name))
-            for field in dataclasses.fields(value)
-            if field.repr
-        }
-    return _plain(str(value))
-
-
-def _plain_field(name: str, value):
-    return "..." if name.lower() in _SECRET_NAMES else _plain(value)

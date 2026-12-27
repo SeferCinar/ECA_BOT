@@ -606,6 +606,36 @@ async def test_web_server_is_up_before_the_bot_is(program):
     assert await program.shown_connected()
 
 
+async def test_open_panel_sees_whether_discord_is_connected(program):
+    guild = FakeGuild()
+    guild.name, guild.icon = "Ev", None
+
+    class Bot(OfflineBot):
+        guilds = [guild]
+
+    program.bot = Bot()
+    program.start()
+    await program.ready()
+    url = f"http://127.0.0.1:{program.config.port}"
+    async with (
+        asyncio.timeout(5),
+        aiohttp.ClientSession() as session,
+        session.ws_connect(f"{url}/api/live?guild={GUILD}", origin=url) as socket,
+    ):
+
+        async def connected():
+            while (told := await socket.receive_json())["type"] != "voice":
+                pass
+            return told["connected"]
+
+        assert await connected()
+        program.bot.dispatch("disconnect")
+        assert not await connected()
+        program.bot.dispatch("resumed")
+        assert await connected()
+    assert await program.end() == 0
+
+
 async def test_order_of_closing(program, monkeypatch):
     program.start()
     await program.ready()
@@ -748,6 +778,13 @@ async def test_start_waits_for_discord(program, pauses, caplog):
     assert TOKEN not in caplog.text and "Traceback" not in caplog.text
     assert "a whole page" not in caplog.text
     assert await program.end() == 0
+    # The log in the panel shows them too.
+    rows = program.rows(
+        "SELECT level, guild_id, message, data FROM events WHERE kind = 'discord_unreachable'"
+    )
+    assert [row[:2] for row in rows] == [("warning", None)] * 2
+    assert "no network" in rows[0][2] and "HTTP 503" in rows[1][2]
+    assert [json.loads(row[3])["seconds"] for row in rows] == [5, 10]
 
 
 async def test_wrong_token_is_not_tried_again(program, pauses):
@@ -769,6 +806,29 @@ async def test_stopping_while_discord_is_away(program, pauses):
     assert await program.end() == 0
     assert time.monotonic() - began < 2
     assert pauses.end.cancelled() and program.bot.logins == 0
+
+
+async def test_stopping_while_the_gateway_is_away(program, pauses):
+    """After the login, when the shutdown still wants to use the gateway."""
+
+    class Bot(OfflineBot):
+        connect = bot_module.Bot.connect
+
+        def __init__(self):
+            super().__init__()
+            self.http.get_bot_gateway = self._no_gateway
+
+        async def _no_gateway(self, **options):
+            raise disnake.GatewayNotFound from answer_of_discord(503)
+
+    program.bot = Bot()
+    program.start()
+    await until(lambda: pauses)
+    assert program.bot.logins == 1
+    began = time.monotonic()
+    assert await program.end() == 0
+    assert time.monotonic() - began < 2
+    assert pauses.end.cancelled() and pauses == [5]
 
 
 @pytest.mark.parametrize(

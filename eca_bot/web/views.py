@@ -2,10 +2,14 @@
 
 from typing import Any
 
+from eca_bot.core.events import Event
+from eca_bot.core.plain import plain
 from eca_bot.core.tracks import is_address, public_address, public_key, raw_title
 from eca_bot.model import QueueItem, Track
 from eca_bot.player.audio import FILTERS
 from eca_bot.player.player import Player
+
+MAX_NUMBER = 2**53 - 1  # JavaScript rounds those above
 
 
 def track_view(track: Track) -> dict[str, Any]:
@@ -51,6 +55,27 @@ def player_view(player: Player) -> dict[str, Any]:
         "connected": player.output is not None,
         "waiting": len(player.queue.items),
     }
+
+
+def event_view(event: Event) -> dict[str, Any]:
+    data = event.data
+    songs = {name: track_view(value) for name, value in data.items() if isinstance(value, Track)}
+    others = plain({name: value for name, value in data.items() if name not in songs})
+    return {
+        "ts": event.ts,
+        "level": event.level,
+        "kind": event.kind,
+        "op": event.op,
+        "message": plain(event.message),
+        "data": songs | {name: _with_id_as_text(name, value) for name, value in others.items()},
+    }
+
+
+def _with_id_as_text(name: str, value: Any) -> Any:
+    """Ids of Discord are also in the values of settings, where only their size tells."""
+    if not isinstance(value, int) or isinstance(value, bool):
+        return value
+    return str(value) if name.endswith("_id") or value > MAX_NUMBER else value
 
 
 def _link(address: str) -> str:

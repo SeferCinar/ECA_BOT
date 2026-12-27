@@ -1,6 +1,8 @@
 import asyncio
 import hashlib
 import logging
+import os
+from types import SimpleNamespace
 
 import aiohttp
 import pytest
@@ -8,6 +10,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from eca_bot.core.errors import UserError
+from eca_bot.core.events import EventBus
 from eca_bot.core.texts import UNEXPECTED
 from eca_bot.model import Requester
 from eca_bot.player.audio import FILTERS
@@ -28,9 +31,15 @@ class FakeDiscord:
         return self._guilds
 
 
+def healthy():
+    """Health without a problem, with a cookie file."""
+    return SimpleNamespace(problem=None, since=None, text=None, cookies_changed_at=1000.0)
+
+
 def parts_of(*guilds, connected=True):
     discord = FakeDiscord(*guilds, connected=connected)
-    return Parts(commands=None, settings=None, discord=discord, catalog=None)
+    commands = SimpleNamespace(bus=EventBus())
+    return Parts(commands, None, discord, catalog=None, youtube=None, health=healthy())
 
 
 async def get(port, path="/health"):
@@ -68,6 +77,7 @@ class Site:
         self.app.router.add_post("/api/cookies", self._act)
         self.app.router.add_post("/api/body", self._body)
         self.app.router.add_get("/api/fail/{kind}", self._fail)
+        self.app.router.add_get("/api/late/{kind}", self._fail_late)
         self.app.router.add_get("/api/guilds/{guild_id}/id", self._guild)
         self.app.router.add_get("/api/some", self._guild_or_none)
 
@@ -80,6 +90,12 @@ class Site:
 
     async def _fail(self, request):
         raise UserError("x") if request.match_info["kind"] == "user" else RuntimeError("gizli")
+
+    async def _fail_late(self, request):
+        answer = web.StreamResponse()
+        await answer.prepare(request)
+        await answer.write(b"begun")
+        await self._fail(request)
 
     async def _guild(self, request):
         return web.json_response(str(guild_of(request)))
@@ -286,6 +302,15 @@ async def test_errors_are_json(site, caplog):
     assert answer.status == 413 and list(await answer.json()) == ["error"]
 
 
+@pytest.mark.parametrize("kind", ["user", "other"])
+async def test_failure_after_the_start_adds_no_second_answer(site, caplog, kind):
+    """The browser would take it for more of the first one."""
+    raw = await raw_answer(site.client.port, f"/api/late/{kind}", close=False)
+    assert raw.startswith(b"HTTP/1.1 200") and raw.count(b"HTTP/1.1") == 1
+    assert b"begun" in raw and b"error" not in raw
+    assert f"/api/late/{kind} failed" in caplog.text and "Traceback" in caplog.text
+
+
 async def test_every_answer_has_the_headers(site):
     answers = [
         await site.client.get(path)
@@ -307,12 +332,19 @@ async def test_every_answer_has_the_headers(site):
 # --- The panel itself ---
 
 
+async def raw_answer(port, path, *, close=True):
+    """All that comes until the server closes the connection, which `close` asks for."""
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    header = "Connection: close\r\n" if close else ""
+    writer.write(f"GET {path} HTTP/1.1\r\nHost: a\r\n{header}\r\n".encode())
+    answer = await asyncio.wait_for(reader.read(), 5)
+    writer.close()
+    return answer
+
+
 async def raw_status(port, path):
     """aiohttp's client would tidy the path up before it sends it."""
-    reader, writer = await asyncio.open_connection("127.0.0.1", port)
-    writer.write(f"GET {path} HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n".encode())
-    answer = await reader.read()
-    writer.close()
+    answer = await raw_answer(port, path)
     assert b"s3cret" not in answer
     return int(answer.split()[1])
 
@@ -339,6 +371,11 @@ async def test_static_files(site):
         "/server.py",
     ):
         assert await raw_status(site.client.port, path) == 404, path
+
+
+@pytest.mark.skipif(os.name == "nt", reason="aiohttp fails at such a path on Windows")
+async def test_path_that_no_file_can_have(site):
+    assert await raw_status(site.client.port, "/assets/%00") == 404
 
 
 async def test_without_a_built_panel(tmp_path):

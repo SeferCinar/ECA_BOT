@@ -5,10 +5,11 @@ import sqlite3
 import time
 from dataclasses import dataclass
 
+from eca_bot.core.plain import storable
 from eca_bot.core.texts import fold, without_unseen
 from eca_bot.model import Track
 from eca_bot.storage.db import Database
-from eca_bot.storage.recorder import storable, upsert_track
+from eca_bot.storage.recorder import upsert_track
 
 _LISTS = """SELECT id, name, kind, ref, CASE kind WHEN 'saved' THEN
         (SELECT count(*) FROM playlist_items WHERE playlist_id = playlists.id) END

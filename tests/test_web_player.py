@@ -6,7 +6,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from fakes import FakeLibrary, MemoryStore, Rig, settle, song, stream_of
 from test_commands import FakeYouTube
 from test_library import library, music, put  # noqa: F401 (fixtures)
-from test_web_server import FakeDiscord
+from test_web_server import FakeDiscord, healthy
 
 from eca_bot.core.commands import ACTIONS, Commands
 from eca_bot.core.errors import UserError
@@ -61,7 +61,8 @@ async def panel(tmp_path, library):  # noqa: F811
     commands.player(GUILD)
     db = await Database.open(tmp_path / "bot.db")
     catalog = Catalog(History(db), library)
-    parts = Parts(commands, settings, FakeDiscord(Guild(GUILD, "Ev", "")), catalog)
+    discord = FakeDiscord(Guild(GUILD, "Ev", ""))
+    parts = Parts(commands, settings, discord, catalog, rig.youtube, healthy())
     async with TestClient(TestServer(make_app(parts, tmp_path / "none"))) as client:
         yield Panel(rig, store, catalog, db, client)
     await commands.close()

@@ -32,6 +32,7 @@ class FakeYouTube(FakeResolver):
         self.found = []
         self.lists = {}
         self.asked = []
+        self.jobs = []
 
     async def search(self, query, limit=5):
         self.asked.append(query)

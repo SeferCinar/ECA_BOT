@@ -20,6 +20,7 @@ from eca_bot.core.redact import redact
         "next=https%253a%252f%252fa%252fLSig%252fSECRET%252fx",
         "/sig/A%2FSECRET/index.m3u8",
         "proxy http://user:SECRET@proxy:8080 failed",
+        "proxy http://user:a@SECRET@proxy:8080 failed",
         "Cookie: SID=SECRET; HSID=SECRET",
         "first\nauthorization: Bearer SECRET\nlast",
     ],

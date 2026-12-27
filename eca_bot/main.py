@@ -20,6 +20,7 @@ from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
 from eca_bot.core.keeper import Keeper
 from eca_bot.core.playlists import Playlists
+from eca_bot.core.redact import redact
 from eca_bot.core.settings import Settings
 from eca_bot.core.sources import Sources
 from eca_bot.discord_ui.bot import Bot
@@ -48,6 +49,7 @@ from eca_bot.storage.stats import Stats
 from eca_bot.storage.v1_import import SHOWN, import_v1
 from eca_bot.web.catalog import Catalog
 from eca_bot.web.interfaces import Parts
+from eca_bot.web.live import LIVE
 from eca_bot.web.server import serve
 from eca_bot.youtube.client import YouTube
 from eca_bot.youtube.health import Health
@@ -170,6 +172,7 @@ class App:
         self._ticking = asyncio.create_task(ticker.run())
 
         self.bot = self._make_bot()
+        self.bot.add_listener(self._on_unreachable, "on_unreachable")
         self.bot.add_listener(self._on_ready, "on_ready")
         self.bot.add_listener(self._on_resumed, "on_resumed")
         self.bot.add_listener(self._on_disconnect, "on_disconnect")
@@ -197,7 +200,8 @@ class App:
             )
         )
         discord = PanelDiscord(self.bot, lambda: self.ready)
-        parts = Parts(self.commands, settings, discord, Catalog(history, library))
+        catalog = Catalog(history, library)
+        parts = Parts(self.commands, settings, discord, catalog, self.youtube, self.health)
         self.web = await serve(parts, config.port)
         await self.bot.login(config.token)
         self._connecting = True
@@ -265,8 +269,19 @@ class App:
         channel = bot_channel(guild) if guild is not None else None
         return channel.id if channel is not None else None
 
+    async def _on_unreachable(self, reason: str, seconds: int) -> None:
+        """At the start only, see Bot."""
+        reason = redact(reason)
+        self.bus.emit(
+            "discord_unreachable",
+            f"🔌 Discord'a ulaşılamıyor, {seconds} saniye sonra yeniden denenecek: {reason}",
+            level="warning",
+            error=reason,
+            seconds=seconds,
+        )
+
     async def _on_ready(self) -> None:
-        self.ready = True
+        self._set_ready(True)
         self._was_ready.set()
         logger.info("✅ Discord'a bağlanıldı: %s, %d sunucu", self.bot.user, len(self.bot.guilds))
         self.idle.on_connected()
@@ -275,7 +290,7 @@ class App:
         await self.returner.on_ready()
 
     async def _on_resumed(self) -> None:
-        self.ready = True
+        self._set_ready(True)
         logger.info("✅ Discord bağlantısı geri geldi.")
         self.returner.on_resumed()
         self.idle.on_connected()
@@ -285,18 +300,24 @@ class App:
     async def _on_disconnect(self) -> None:
         if self.ready:
             logger.info("🔌 Discord bağlantısı koptu, yeniden bağlanılıyor.")
-        self.ready = False
+        self._set_ready(False)
         self.returner.on_disconnect()
         self.idle.on_disconnect()
         self.presence.on_disconnect()
 
+    def _set_ready(self, ready: bool) -> None:
+        self.ready = ready
+        self.web.app[LIVE].refresh(0, "voice")
+
     async def _on_guild_available(self, guild: disnake.Guild) -> None:
         self.idle.update(guild)
+        self.web.app[LIVE].refresh(guild.id, "voice")
 
     async def _on_voice_state_update(
         self, member: disnake.Member, before: disnake.VoiceState, after: disnake.VoiceState
     ) -> None:
         self.idle.update(member.guild)
+        self.web.app[LIVE].refresh(member.guild.id, "voice")
 
     # --- Shutdown ---
 

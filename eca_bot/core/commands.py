@@ -104,6 +104,11 @@ class Commands:
         """Those that exist already."""
         return list(self._players.values())
 
+    @property
+    def saving(self) -> list[QueueItem]:
+        """The song that is being saved in the music folder, then those that wait for it."""
+        return self._saves.items
+
     def player(self, guild_id: int) -> Player:
         if guild_id not in self._players:
             player = self._make_player(guild_id)

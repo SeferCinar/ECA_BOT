@@ -5,7 +5,7 @@ import re
 _SECRETS = (
     (re.compile(r"((?:cookies?|authorization)[\"']?\s*[:=]).*", re.IGNORECASE), r"\1 ..."),
     (re.compile(r"(://[^\s?#]*)[?#]\S*"), r"\1"),
-    (re.compile(r"://[^\s/@]*@"), "://"),  # proxy user and password
+    (re.compile(r"://[^\s/]*@"), "://"),  # proxy user and password
     # HLS addresses carry their signature in the path. An address that is itself a parameter
     # is percent-encoded once or more; the value ends at the next separator of that level.
     (

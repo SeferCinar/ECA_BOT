@@ -12,6 +12,7 @@ from eca_bot.player.queue import LOOP_MODES
 from eca_bot.web import api_player
 from eca_bot.web.guard import add_headers, guard
 from eca_bot.web.interfaces import BUILD, PARTS, Parts
+from eca_bot.web.live import LIVE, Live
 
 STATIC = Path(__file__).with_name("static")  # the built panel
 
@@ -37,8 +38,15 @@ def make_app(parts: Parts, static: Path) -> web.Application:
     app.router.add_get("/health", _health)
     app.router.add_get("/api/bootstrap", _bootstrap)
     api_player.add_routes(app)
+    live = app[LIVE] = Live(parts)
+    app.router.add_get("/api/live", live.handle)
+    app.on_shutdown.append(_close_live)
     _add_panel(app, static)
     return app
+
+
+async def _close_live(app: web.Application) -> None:
+    await app[LIVE].close()
 
 
 async def _health(request: web.Request) -> web.Response:

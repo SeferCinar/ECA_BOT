@@ -37,6 +37,11 @@ class Saves:
         self._task: asyncio.Task | None = None
         self._stopped = False
 
+    @property
+    def items(self) -> list[QueueItem]:
+        """The one being saved, then those that wait."""
+        return [save.item for save in self._waiting]
+
     def add(self, player: Player, item: QueueItem) -> None:
         self._waiting.append(_Save(player, item))
         if not self._stopped and (self._task is None or self._task.done()):

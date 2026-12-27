@@ -406,6 +406,24 @@ async def test_bot_check_asks_for_what_is_missing(rig, content):
     assert ("çerez yok" in text) == (not content)
 
 
+async def test_what_the_panel_shows(rig):
+    rig.path.unlink()
+    await rig.start()
+    assert (rig.health.text, rig.health.cookies_changed_at) == (None, None)
+    await rig.ran_into("bot_check")
+    assert "kullanabileceğim çerez yok" in rig.health.text
+
+    rig.write(LINE.format("x"))
+    await rig.turns(4)
+    assert rig.health.cookies_changed_at == pytest.approx(rig.path.stat().st_mtime)
+    assert "bot doğrulaması istiyor, şarkılar" in rig.health.text
+    rig.youtube.answer = None
+    await rig.later(7 * HOUR)
+    assert rig.health.text is None
+    await rig.end()
+    assert rig.health.cookies_changed_at is None
+
+
 @pytest.mark.parametrize("problem", ["bot_check", "blocked"])
 async def test_recovery_is_told(rig, problem):
     await rig.start()

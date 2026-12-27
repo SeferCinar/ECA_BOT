@@ -26,6 +26,8 @@ _HEADERS = {
 }
 _PLAIN_TEXT = "/api/cookies"  # the only address that takes something else than JSON
 
+_STARTED = web.RequestKey("started", web.StreamResponse)  # the answer, once it is being sent
+
 _FOREIGN = "❌ Bu istek panelin kendi adresinden gelmedi!"
 _NOT_JSON = "❌ İstek JSON olmalı!"
 _BAD_BODY = "❌ Geçersiz istek!"
@@ -48,20 +50,31 @@ async def guard(request: web.Request, handler: Any) -> web.StreamResponse:
     try:
         _check(request)
         return await handler(request)
-    except UserError as error:
+    except Exception as error:
+        started = request.get(_STARTED)
+        if started is None:
+            return _answer_to(request, error)
+        # A second answer would arrive as a part of the first one.
+        logger.exception("%s %s failed after it was answered", request.method, request.path)
+        started.force_close()
+        return started
+
+
+def _answer_to(request: web.Request, error: Exception) -> web.Response:
+    if isinstance(error, UserError):
         return _failure(error.status if isinstance(error, Refused) else 400, str(error))
-    except web.HTTPException as error:
+    if isinstance(error, web.HTTPException):
         answer = _failure(error.status, _TEXTS.get(error.status, _BAD_BODY))
         if "Allow" in error.headers:
             answer.headers["Allow"] = error.headers["Allow"]
         return answer
-    except Exception:
-        logger.exception("%s %s failed", request.method, request.path)
-        return _failure(500, UNEXPECTED)
+    logger.error("%s %s failed", request.method, request.path, exc_info=error)
+    return _failure(500, UNEXPECTED)
 
 
 async def add_headers(request: web.Request, response: web.StreamResponse) -> None:
     """For on_response_prepare, which sees every answer: errors, files and WebSockets too."""
+    request[_STARTED] = response
     response.headers.update(_HEADERS)
     if request.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"

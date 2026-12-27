@@ -3,10 +3,11 @@
 import time
 from dataclasses import dataclass
 
+from eca_bot.core.plain import storable
 from eca_bot.model import QueueItem, Requester, Track
 from eca_bot.player.player import Snapshot
 from eca_bot.storage.db import Database
-from eca_bot.storage.recorder import storable, upsert_track
+from eca_bot.storage.recorder import upsert_track
 
 _SAVE_STATE = """INSERT OR REPLACE INTO player_state (guild_id, channel_id, active, saved_at)
     VALUES (?, ?, ?, ?)"""

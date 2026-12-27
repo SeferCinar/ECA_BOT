@@ -152,6 +152,19 @@ class Health:
     def since(self) -> float | None:
         return self._state.since if self._state else None
 
+    @property
+    def text(self) -> str | None:
+        """What to tell people about the problem."""
+        if self.problem == "bot_check" and self.cookies_changed_at is None:
+            return _BOT_CHECK_WITHOUT_COOKIES
+        return _ALERTS.get(self.problem)
+
+    @property
+    def cookies_changed_at(self) -> float | None:
+        """When the cookie file in use was written. None if there is none, or before run()."""
+        file = self._state.file if self._state else None
+        return file[1] / 1e9 if file is not None else None
+
     async def run(self) -> None:
         """Until it is cancelled. Nothing else ends it."""
         storing = asyncio.create_task(self._store_changes())

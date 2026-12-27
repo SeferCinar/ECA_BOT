@@ -1,15 +1,12 @@
 """The connection to Discord, which waits at the start until Discord can be reached."""
 
 import asyncio
-import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 import aiohttp
 import disnake
 from disnake.ext import commands as ext
-
-logger = logging.getLogger(__name__)
 
 FIRST_PAUSE = 5  # seconds; doubled after each try
 LONGEST_PAUSE = 60
@@ -18,7 +15,11 @@ pause = asyncio.sleep
 
 
 class _PatientClient(disnake.Client):
-    """Tries again while Discord cannot be reached. Once connected, disnake does that itself."""
+    """Tries again while Discord cannot be reached. Once connected, disnake does that itself.
+
+    Each failed try is the event "unreachable" for listeners, with the reason and the seconds
+    until the next one.
+    """
 
     async def login(self, token: str) -> None:
         log_in = super().login
@@ -28,33 +29,28 @@ class _PatientClient(disnake.Client):
             await self.http.close()
             await log_in(token)
 
-        await _outlast(attempt)
+        await self._outlast(attempt)
 
     async def connect(self, **options: Any) -> None:
         connect = super().connect
-        await _outlast(lambda: connect(**options))
+        await self._outlast(lambda: connect(**options))
+
+    async def _outlast(self, attempt: Callable[[], Awaitable[None]]) -> None:
+        seconds = FIRST_PAUSE
+        while True:
+            try:
+                return await attempt()
+            except Exception as error:
+                if not _is_away(error):
+                    raise
+                self.dispatch("unreachable", _reason(error), seconds)
+            await pause(seconds)
+            seconds = min(2 * seconds, LONGEST_PAUSE)
 
 
 class Bot(ext.InteractionBot, _PatientClient):
     """In this order the login of InteractionBot runs once, around all tries of _PatientClient.
     It prepares sending the commands to Discord, which must not happen once per try."""
-
-
-async def _outlast(attempt: Callable[[], Awaitable[None]]) -> None:
-    seconds = FIRST_PAUSE
-    while True:
-        try:
-            return await attempt()
-        except Exception as error:
-            if not _is_away(error):
-                raise
-            logger.warning(
-                "🔌 Discord'a ulaşılamıyor, %d saniye sonra yeniden denenecek: %s",
-                seconds,
-                _reason(error),
-            )
-        await pause(seconds)
-        seconds = min(2 * seconds, LONGEST_PAUSE)
 
 
 def _is_away(error: BaseException | None) -> bool:

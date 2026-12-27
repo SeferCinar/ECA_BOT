@@ -20,13 +20,14 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
+from eca_bot.core.plain import storable
 from eca_bot.core.playlists import LIMIT, MAX_NAME
 from eca_bot.core.texts import without_unseen
 from eca_bot.model import Track
 from eca_bot.storage.db import Database
 from eca_bot.storage.library import KEY_PREFIX, Library, names_in
 from eca_bot.storage.playlists import folded
-from eca_bot.storage.recorder import storable, upsert_track
+from eca_bot.storage.recorder import upsert_track
 from eca_bot.youtube import links
 
 logger = logging.getLogger(__name__)
