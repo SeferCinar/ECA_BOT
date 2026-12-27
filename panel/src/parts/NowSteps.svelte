@@ -29,15 +29,16 @@
   const current = $derived(player?.current ?? null);
   const isIdle = $derived(player?.state === "idle" && !current);
 
-  // The song that failed last. The panel can have been opened after that.
+  // The song that failed last. That can have been before the panel was opened, or without a
+  // connection.
   const isEnd = ({ kind }: LiveEvent) => kind === "play_ended";
   const heardEnd = $derived(live.events.findLast(isEnd) ?? null);
   $effect(() => {
-    if (!isIdle || heardEnd) return;
+    if (!isIdle) return;
     const query = new URLSearchParams({ kind: "play_ended", limit: "1" });
     lastEnd.ask(live.guild, () => askLog(query), live.changes.events);
   });
-  const failed = $derived(failureIn(player, heardEnd ?? lastEnd.answer?.[0] ?? null));
+  const failed = $derived(failureIn(player, heardEnd, lastEnd.answer?.[0] ?? null));
   const day = $derived(failed && dayOf(failed.ts * 1000, now.today));
 
   const op = $derived(current?.id ?? failed?.op ?? null);

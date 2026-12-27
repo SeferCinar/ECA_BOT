@@ -167,6 +167,7 @@ export class Logbook {
       if (this.isLoaded) this.#missGap(page);
       else this.failure = page;
     } else {
+      this.failure = null; // it can be that of the last connection
       this.#release();
       if (!this.#join(page, limit)) {
         this.#hasGap = true;

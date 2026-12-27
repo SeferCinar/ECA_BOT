@@ -1,4 +1,6 @@
-import { needsClock, untilTomorrow } from "./clock";
+import { untrack } from "svelte";
+import { createSubscriber } from "svelte/reactivity";
+import { eachDay, needsClock } from "./clock";
 import { live } from "./live.svelte";
 
 const TICK = 250; // ms
@@ -6,10 +8,16 @@ const TICK = 250; // ms
 let moment = $state(Date.now());
 let isSeen = $state(true);
 const today = $derived(new Date(moment + live.ahead).setHours(0, 0, 0, 0));
+let isDayShown = $state(false);
+/** Called where the page reads the day: isDayShown is true as long as it does. */
+const showDay = createSubscriber(() => {
+  isDayShown = true;
+  return () => (isDayShown = false);
+});
 
 /** The only clock of the page. `now.moment` is Date.now(), and moves only while something needs it
- * (needsClock()) and somebody can see it, when the page is looked at again, and when a day begins.
- * Do not count its ticks: a tab that sleeps gets none. */
+ * (needsClock()) and somebody can see it, when the page is looked at again, and when a day begins
+ * that the page shows. Do not count its ticks: a tab that sleeps gets none. */
 export const now = {
   get moment() {
     return moment;
@@ -20,6 +28,7 @@ export const now = {
   },
   /** The day it is for the bot, for dayOf() and whenOf(). It changes once a day only. */
   get today() {
+    showDay();
     return today;
   },
 };
@@ -37,12 +46,9 @@ export function runClock(): void {
   });
   // What says "bugün" is wrong from then on.
   $effect(() => {
-    void today;
-    const timer = setTimeout(
-      () => (moment = Date.now()),
-      untilTomorrow(Date.now() + live.ahead) + TICK, // rather too late than too early
-    );
-    return () => clearTimeout(timer);
+    if (!isSeen || !isDayShown) return;
+    const { ahead } = live;
+    return untrack(() => eachDay(() => (moment = Date.now()), ahead));
   });
   const isRunning = $derived(isSeen && needsClock(live.status, live.player, live.jobs));
   $effect(() => {

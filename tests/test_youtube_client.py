@@ -944,6 +944,19 @@ def test_every_job_has_a_name():
     assert set(re.findall(r'self\._run\(\s*"(\w+)"', source)) == client.JOB_NAMES.keys()
 
 
+async def test_a_job_without_a_name_comes_to_an_end(start):
+    youtube = start(slots=1)
+    answer = await asyncio.wait_for(youtube._run("odd", {"query": "ok"}, dict), 5)
+    assert answer and youtube.jobs == []
+    with pytest.raises(YouTubeError):
+        await asyncio.wait_for(youtube._run("odd", {"query": "error:x"}, dict), 5)
+    assert await pid(youtube)  # its place is free again
+    texts = [event.message for event in youtube.seen]
+    assert texts[0] == "YouTube işi başladı: odd"
+    assert texts[1].startswith("YouTube işi bitti: odd (")
+    assert texts[3].startswith("YouTube işi başarısız: odd: ")
+
+
 async def test_the_log_calls_a_job_by_its_name(start):
     youtube = start()
     await youtube.search("ok")

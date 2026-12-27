@@ -14,7 +14,6 @@ const NAMES: Record<string, string> = {
   listened: "Dinlenen",
   position: "Kaldığı yer",
   youtube: "YouTube'a soruldu",
-  song: "Şarkının anahtarı",
   via: "Nereden",
   user_name: "Kim",
   requester_name: "Ekleyen",
@@ -35,8 +34,8 @@ const NAMES: Record<string, string> = {
   about: "Konu",
   told: "Haber verildi",
 };
-/** Numbers of people, and what the message says already, in better words. */
-const HIDDEN = ["requester_id", "user_id", "by_id", "action", "name", "key", "value"];
+/** Numbers and keys that say nothing to people, and what the message has in better words. */
+const HIDDEN = ["requester_id", "user_id", "by_id", "song", "action", "name", "key", "value"];
 
 const PROBLEMS = {
   cookies: "çerezler geçersiz",

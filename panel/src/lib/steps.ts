@@ -45,11 +45,16 @@ export function stepsOf(events: Entry[], asked: string, isOver: boolean): Step[]
   });
 }
 
-/** If nothing plays because the last song could not be played: the event that told its end. `end`
- * is that of the last song. */
-export function failureIn<T extends LiveEvent>(player: PlayerView | null, end: T | null): T | null {
-  const isIdle = player?.state === "idle" && !player.current;
-  return isIdle && end?.data.reason === "failed" ? end : null;
+/** If nothing plays because the last song could not be played: the event that told its end. The
+ * last one is either the last that was `heard` or, after a lost connection, the last `stored`. */
+export function failureIn(
+  player: PlayerView | null,
+  heard: LiveEvent | null,
+  stored: LiveEvent | null,
+): LiveEvent | null {
+  if (player?.state !== "idle" || player.current) return null;
+  const end = heard && stored && stored.ts > heard.ts ? stored : (heard ?? stored);
+  return end?.data.reason === "failed" ? end : null;
 }
 
 /** What a song that is being prepared waits for, and since when (in seconds, null if unknown).

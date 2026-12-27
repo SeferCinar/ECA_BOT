@@ -44,7 +44,7 @@ test("details are words, without what is empty and without the song", () => {
 
 test("details are in Turkish, without numbers of people and what the message says", () => {
   const ids = { requester_id: 1, user_id: 2, by_id: 3 };
-  const said = { action: "skip", name: "resolve", key: "volume", value: 65 };
+  const said = { action: "skip", name: "resolve", key: "volume", value: 65, song: "yt:a" };
   const words = (data: object) =>
     detailsOf(eventOf({ data: { ...ids, ...said, ...data } })).slice(1);
   expect(words({ reason: "skipped", via: "card", by_name: "Ali" })).toEqual([

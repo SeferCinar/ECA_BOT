@@ -24,11 +24,12 @@
   const content = $derived(songs.answer);
   const name = $derived(opened.name);
   // Before its songs are there, and if YouTube does not give them, what the page of all lists has
-  // tells what kind of list it is. It can be deleted then too.
+  // tells what kind of list it is. It can be deleted then too. And it tells if a list that was
+  // deleted is there again.
   const known = $derived(knownList(name));
   const list = $derived(content ?? known);
   $effect(() => {
-    if (songs.failure !== null) openLists();
+    if (songs.failure !== null || opened.isGone) openLists();
   });
   $effect(endQuestions);
 </script>

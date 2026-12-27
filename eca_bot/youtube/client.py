@@ -94,6 +94,11 @@ class _Call:
         return (self.priority, self.id) < (other.priority, other.id)
 
     @property
+    def title(self) -> str:
+        """What the log calls it."""
+        return JOB_NAMES.get(self.name, self.name)
+
+    @property
     def asks_youtube(self) -> bool:
         """Songs can also be from other sites."""
         return self.key is None or self.key.startswith("yt:")
@@ -384,7 +389,7 @@ class YouTube:
             call.started = time.time()
             self._bus.emit(
                 "youtube_job_started",
-                f"YouTube işi başladı: {JOB_NAMES[call.name]}",
+                f"YouTube işi başladı: {call.title}",
                 op=call.op,
                 name=call.name,
             )
@@ -425,7 +430,7 @@ class YouTube:
             call.timer.cancel()
             self._bus.emit(
                 "youtube_job_finished",
-                f"YouTube işi bitti: {JOB_NAMES[call.name]} ({call.seconds:.1f} sn)",
+                f"YouTube işi bitti: {call.title} ({call.seconds:.1f} sn)",
                 op=call.op,
                 name=call.name,
                 seconds=call.seconds,
@@ -440,7 +445,7 @@ class YouTube:
             call.timer.cancel()
         self._bus.emit(
             "youtube_job_failed",
-            _clean(f"YouTube işi başarısız: {JOB_NAMES[call.name]}: {error.message}"),
+            _clean(f"YouTube işi başarısız: {call.title}: {error.message}"),
             level="warning",
             op=call.op,
             name=call.name,

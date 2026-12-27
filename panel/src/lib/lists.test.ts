@@ -27,7 +27,7 @@ function event(change: string, playlist: string, more: object = {}): LiveEvent {
 function look() {
   lists.watchList();
   lists.openList(route.query.get("name") ?? "");
-  if (lists.songs.failure !== null) lists.openLists();
+  if (lists.songs.failure !== null || lists.opened.isGone) lists.openLists();
   lists.endQuestions();
 }
 
@@ -246,6 +246,23 @@ test("when the list is gone, so are the questions about it", () => {
   expect(lists.opened.name).toBe(NAME);
 });
 
+test("a list that is only called otherwise now is not gone, also if its songs are not there", async () => {
+  all = [{ name: "Yeni", kind: "linked", link: "https://x", count: null }];
+  answer = (address) =>
+    address.includes("/songs?") ? json({ error: "Olmadı" }, 400) : json({ playlists: all });
+  await open("Yeni");
+  await settle();
+  look();
+  const rename = (asks.rename = { name: "Yeni" });
+  all = [{ name: "Yeni 2", kind: "linked", link: "https://x", count: null }];
+  change(event("rename", "Yeni 2", { old_name: "Yeni" }));
+  expect(asks.rename).toBe(rename);
+  await settle();
+  look();
+  expect(asks.rename).toBe(rename);
+  expect(lists.opened.name).toBe("Yeni 2");
+});
+
 test("also if nothing but a refusal tells it", async () => {
   asks.drop = { name: NAME, details: "" };
   answer = (address) =>
@@ -257,18 +274,79 @@ test("also if nothing but a refusal tells it", async () => {
   expect(asks.drop).toBeNull();
 });
 
-test("a list that is made again under the name of the deleted one is shown", async () => {
-  const good = answer;
-  answer = () => json({ error: "Yok" }, 400);
+/** The open list is deleted. */
+async function removed() {
+  all = [];
   change(event("delete", NAME));
   await settle();
-  expect(lists.opened.isGone).toBe(true);
-  answer = good;
+  look();
+}
+
+/** Somebody links a list under the same name. */
+async function linkedAgain() {
   kind = "linked";
+  all = [{ name: NAME, kind, link: "https://x", count: null }];
   change(event("link", NAME));
   await settle();
+  look();
+}
+
+/** There is a connection again. */
+function connect() {
+  for (const what of ["playlists", "settings", "library", "events"] as const) live.changes[what]++;
+  look();
+}
+
+test("a list that is made again under the name of the deleted one is shown", async () => {
+  const good = answer;
+  await removed();
+  expect(lists.opened.isGone).toBe(true);
+  answer = good;
+  await linkedAgain();
   expect(lists.opened.isGone).toBe(false);
+  await settle();
   expect(lists.songs.answer?.kind).toBe("linked");
+  expect(opened()).toEqual([NAME, NAME]);
+});
+
+test("YouTube is asked for it once, however often other lists change", async () => {
+  const good = answer;
+  await removed();
+  for (const other of ["x", "y"]) change(event("create", other));
+  expect(opened()).toEqual([NAME]);
+  let release = (_: Response) => {};
+  answer = (address) => good(address);
+  fetch.mockImplementation((address) =>
+    address.includes("/songs?")
+      ? new Promise((resolve) => (release = resolve))
+      : Promise.resolve(good(address)),
+  );
+  await linkedAgain();
+  expect(lists.songs.isOpen).toBe(true); // not the songs of the deleted one
+  for (const other of ["x", "y"]) change(event("create", other));
+  expect(opened()).toEqual([NAME, NAME]);
+  release(json({ error: "YouTube yanıt vermedi" }, 400));
+  await settle();
+  look();
+  for (const other of ["x", "y"]) {
+    change(event("create", other));
+    await settle();
+  }
+  expect(opened()).toEqual([NAME, NAME]);
+  // The page can say why, and has the button.
+  expect([lists.opened.isGone, lists.songs.failure]).toEqual([false, "YouTube yanıt vermedi"]);
+  fetch.mockImplementation(async (address: string) => answer(address));
+});
+
+test("a list that came back while there was no connection is shown too", async () => {
+  await removed();
+  all = [{ name: NAME, kind: "saved", link: null, count: 3 }];
+  connect();
+  await settle();
+  look();
+  await settle();
+  expect(lists.opened.isGone).toBe(false);
+  expect(keys()).toBe("abc");
 });
 
 test("a list that was made here is loaded once", async () => {
@@ -281,6 +359,47 @@ test("a list that was made here is loaded once", async () => {
   expect(opened()).toEqual([NAME, "Yaz"]);
   change(event("add", "Yaz"));
   expect(opened()).toEqual([NAME, "Yaz", "Yaz"]);
+});
+
+test("but not if there was no connection between the event and the news of it", async () => {
+  const good = answer;
+  answer = (address) => (address.includes("/songs?") ? good(address) : json({ name: "Yaz" }));
+  await createList((asks.create = {}), "Yaz");
+  look();
+  await settle();
+  live.events = [...live.events, event("create", "Yaz")];
+  look();
+  connect(); // what somebody else did meanwhile, nothing tells
+  await settle();
+  expect(opened()).toEqual([NAME, "Yaz", "Yaz"]);
+});
+
+test("nor if its first load failed", async () => {
+  const good = answer;
+  let isDown = true;
+  answer = (address) => {
+    if (address.includes("/songs?")) return isDown ? json({ error: "Olmadı" }, 500) : good(address);
+    return address.endsWith("/playlists") ? json({ playlists: all }) : json({ name: "Yaz" });
+  };
+  for (const isLate of [false, true]) {
+    [isDown, all] = [true, []];
+    await createList((asks.create = {}), "Yaz");
+    look();
+    if (!isLate) await settle();
+    all = [{ name: "Yaz", kind: "saved", link: null, count: 0 }];
+    change(event("create", "Yaz"));
+    isDown = isLate; // else it fails only after the news
+    await settle();
+    isDown = false;
+    for (let turn = 0; turn < 3; turn++) {
+      look();
+      await settle();
+    }
+    expect([lists.songs.failure, keys()]).toEqual([null, "abc"]);
+    go(hrefOf("playlist", { name: NAME }));
+    look();
+    await settle();
+  }
 });
 
 test("so is a copy, but not if something else changed too", async () => {

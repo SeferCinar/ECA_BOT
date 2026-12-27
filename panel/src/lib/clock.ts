@@ -41,6 +41,21 @@ export function untilTomorrow(now: number): number {
   return new Date(now).setHours(24, 0, 0, 0) - now;
 }
 
+const LATE = 250; // ms: rather too late than too early
+
+/** Calls `tell` now and whenever a day begins, by a clock that is `ahead` milliseconds of the one
+ * of this device, until the function that it gives is called. */
+export function eachDay(tell: () => void, ahead: number): () => void {
+  let timer: ReturnType<typeof setTimeout>;
+  // Anew each time: when it is over, it can still be the same day, as clocks are set.
+  const look = () => {
+    tell();
+    timer = setTimeout(look, untilTomorrow(Date.now() + ahead) + LATE);
+  };
+  look();
+  return () => clearTimeout(timer);
+}
+
 /** Milliseconds that this many seconds of a song take. */
 function toWait(seconds: number, player: PlayerView): number {
   return (seconds / player.rate) * 1000;

@@ -24,15 +24,18 @@ interface Made {
   name: string;
   /** The last event before it was asked for. */
   since: LiveEvent | undefined;
+  /** The state of live.changes.events then: another one means that events can be missing. */
+  connection: number;
 }
 
 let guild = ""; // whose lists were asked for
 let place = ""; // the server and the step in the history for which the list was opened
 let name = ""; // of the open list, by now
+let about = ""; // the same, and another one after the list was made again
 let loaded = 0; // the state of live.changes for which its songs were asked for
 let seen: LiveEvent | undefined; // the last event that was looked at
 let made: Made | null = null;
-let isGone = $state(false);
+let gone = $state<string | null>(null); // the name of the open list, once it is deleted
 
 export const opened = {
   /** The last name that is known of the open list. */
@@ -41,7 +44,7 @@ export const opened = {
   },
   /** Whether somebody has deleted the list since it was opened. */
   get isGone() {
-    return isGone;
+    return gone !== null;
   },
 };
 
@@ -61,25 +64,29 @@ export function openLists(): void {
 }
 
 /** YouTube is asked rarely. So the songs are only loaded again if the list is known to be a saved
- * one, or was deleted: then there can be another one with its name. As long as nobody knows what
- * it is, the first answer is waited for. */
+ * one, or if it was deleted and all lists have one with its name again. The first answer is waited
+ * for in any case. */
 export function openList(wanted: string): void {
   const [now, state] = [placeNow(), live.changes.playlists];
   const kind = songs.answer?.kind ?? knownList(wanted)?.kind;
   name = wanted;
   if (now !== place) {
-    place = now;
+    place = about = now;
     seen = untrack(() => live.events).at(-1);
-    isGone = false;
+    gone = null;
+  } else if (gone !== null) {
+    if (!knownList(gone)) return;
+    gone = null;
+    about = `${now} ${state}`; // it is another list, so nothing of the old one stays
   } else {
-    if (state === loaded || (kind !== "saved" && !isGone)) return;
-    if (isOwnNews()) {
+    if (state === loaded || kind !== "saved" || songs.isOpen) return;
+    if (isOwnNews() && songs.failure === null) {
       loaded = state;
       return;
     }
   }
   loaded = state;
-  songs.ask(now, fetchSongs, state);
+  songs.ask(about, fetchSongs, state);
 }
 
 /** For the button after a failure. */
@@ -89,20 +96,21 @@ export function openAgain(): void {
 }
 
 async function fetchSongs(): Promise<PlaylistSongs> {
-  const [asked, wasGone] = [name, isGone];
+  const asked = name;
   const query = new URLSearchParams({ name });
   const list = await get<PlaylistSongs>(live.path(`/playlists/songs?${query}`));
-  if (wasGone) isGone = false; // it is there again
   return asked === name ? list : { ...list, name }; // it was renamed meanwhile
 }
 
 /** Call it before a list is made. What it gives opens the page of the list once it is there. */
 export function making(change: "create" | "import"): (name: string) => void {
-  const [since, state] = [live.events.at(-1), live.changes.playlists];
+  const since = live.events.at(-1);
+  const { playlists: state, events: connection } = live.changes;
   return (name) => {
     go(hrefOf("playlist", { name }));
     // Else the page is told already, and will not be once more.
-    if (live.changes.playlists === state) made = { place: placeNow(), change, name, since };
+    if (live.changes.playlists !== state) return;
+    made = { place: placeNow(), change, name, since, connection };
   };
 }
 
@@ -112,6 +120,7 @@ function isOwnNews(): boolean {
   const [own, events] = [made, untrack(() => live.events)];
   made = null;
   if (own?.place !== place) return false;
+  if (own.connection !== untrack(() => live.changes.events)) return false;
   const [first, ...others] = after(own.since, events);
   const isOwn = first?.data.change === own.change && first.data.playlist === own.name;
   return isOwn && !others.length;
@@ -133,7 +142,10 @@ export function watchList(): void {
   for (const { data } of news) {
     // The address can have the name in another spelling than the server.
     const known = untrack(() => songs.answer)?.name ?? name;
-    if (data.change === "delete" && data.playlist === known) isGone = true;
+    if (data.change === "delete" && data.playlist === known) {
+      gone = known;
+      amendLists((all) => all.filter((list) => list.name !== known));
+    }
     if (data.change === "rename" && data.old_name === known) followTo(`${data.playlist}`);
   }
 }
@@ -141,15 +153,22 @@ export function watchList(): void {
 /** When the list is gone nothing is left to ask about it. */
 export function endQuestions(): void {
   const isLost = songs.failure !== null && !knownList(opened.name);
-  if (isGone || isLost) asks.rename = asks.drop = null;
+  if (gone !== null || isLost) asks.rename = asks.drop = null;
 }
 
 /** The open list is called otherwise now. */
 export function followTo(newName: string): void {
   if (newName === name) return;
+  const old = opened.name;
   name = newName;
+  amendLists((all) => all.map((list) => (list.name === old ? { ...list, name: newName } : list)));
   songs.amend((list) => ({ ...list, name: newName }), true);
   rename(hrefOf("playlist", { name: newName }));
+}
+
+/** Show a change of the open list among all of them, before they are loaded again. */
+function amendLists(change: (all: Playlist[]) => Playlist[]): void {
+  if (guild === live.guild) lists.amend(({ playlists }) => ({ playlists: change(playlists) }));
 }
 
 /** Show a change of the open list, unless another one is open by now. */

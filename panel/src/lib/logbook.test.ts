@@ -243,6 +243,18 @@ test("coming back to the page asks nothing and misses nothing", async () => {
   expect(asked).toHaveLength(2);
 });
 
+test("a log that comes with the next connection has no failure any more", async () => {
+  isDown = true;
+  await open();
+  isDown = false;
+  log.open(ALL, 1); // connected again
+  await settle();
+  expect([log.isLoaded, log.failure]).toEqual([true, null]);
+  log.older();
+  await settle();
+  expect(log.entries).toHaveLength(200);
+});
+
 test("a gap that cannot be filled is tried once more, then told", async () => {
   await open();
   vi.useFakeTimers();

@@ -57,13 +57,25 @@ test("saving the song has the same jobs, which are no steps of one that plays", 
 test("the song that failed last is told while nothing plays", () => {
   const failed = at(9, "play_ended", { reason: "failed" });
   const idle = { state: "idle", current: null } as const;
-  expect(failureIn(playerOf(idle), failed)).toBe(failed); // it was the only one
-  expect(failureIn(playerOf({ ...idle, waiting: 3 }), failed)).toBe(failed);
-  expect(failureIn(playerOf(), failed)).toBeNull();
-  expect(failureIn(playerOf({ state: "preparing" }), failed)).toBeNull();
-  expect(failureIn(playerOf(idle), at(9, "play_ended", { reason: "stopped" }))).toBeNull();
-  expect(failureIn(playerOf(idle), null)).toBeNull();
-  expect(failureIn(null, failed)).toBeNull();
+  expect(failureIn(playerOf(idle), failed, null)).toBe(failed); // it was the only one
+  expect(failureIn(playerOf({ ...idle, waiting: 3 }), failed, null)).toBe(failed);
+  expect(failureIn(playerOf(), failed, null)).toBeNull();
+  expect(failureIn(playerOf({ state: "preparing" }), failed, null)).toBeNull();
+  expect(failureIn(playerOf(idle), at(9, "play_ended", { reason: "stopped" }), null)).toBeNull();
+  expect(failureIn(playerOf(idle), null, null)).toBeNull();
+  expect(failureIn(null, failed, null)).toBeNull();
+});
+
+test("the song that failed last can have been heard or be in the log only", () => {
+  const idle = playerOf({ state: "idle", current: null });
+  const [old, next] = [5, 9].map((ts) => at(ts, "play_ended", { reason: "failed" }));
+  const stopped = at(7, "play_ended", { reason: "stopped" });
+  expect(failureIn(idle, null, old!)).toBe(old);
+  // While there was no connection another one failed, or it was heard after the log was asked.
+  expect(failureIn(idle, old!, next!)).toBe(next);
+  expect(failureIn(idle, next!, old!)).toBe(next);
+  expect(failureIn(idle, old!, stopped)).toBeNull();
+  expect(failureIn(idle, stopped, next!)).toBe(next);
 });
 
 test("what a song waits for, and since when", () => {
