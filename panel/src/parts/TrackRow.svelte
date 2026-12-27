@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { lengthOf } from "../lib/format";
+  import { addedBy, lengthOf } from "../lib/format";
   import { addSong, songEntries } from "../lib/songs";
   import type { Note, Track } from "../lib/types";
   import Cover from "./Cover.svelte";
@@ -35,7 +35,7 @@
   {#if note}
     <span class="note mute">
       <span class="line digits">{note.when}</span>
-      {#if note.who}<span class="line" dir="auto">ekleyen <bdi>{note.who}</bdi></span>{/if}
+      {#if note.who}<span class="line"><bdi>{addedBy(note.who)}</bdi></span>{/if}
     </span>
   {/if}
   {#if track.duration !== null}

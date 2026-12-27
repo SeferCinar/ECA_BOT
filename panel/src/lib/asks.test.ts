@@ -25,20 +25,28 @@ function openAfter(change: () => void) {
   asks.drop = { name: "Yol", details: "" };
   change();
   asks.arrive();
-  const { list: song, name, voice, create, source, rename, drop } = asks;
-  return [song, name, voice, create, source, rename, drop].filter(Boolean).length;
+  const kinds = ["list", "name", "voice", "create", "source", "rename", "drop"] as const;
+  return kinds.filter((kind) => asks[kind] !== null);
 }
 
-test("another page or list ends all questions", () => {
-  expect(openAfter(() => go(hrefOf("collection", { ref: "PL2" })))).toBe(0);
+test("another page or list ends the questions about it, the voice channel is not", () => {
+  expect(openAfter(() => go(hrefOf("collection", { ref: "PL2" })))).toEqual(["voice"]);
 });
 
 test("another server ends all questions", () => {
-  expect(openAfter(() => (live.guild = "2"))).toBe(0);
+  expect(openAfter(() => (live.guild = "2"))).toEqual([]);
+});
+
+test("another server ends them also together with another page", () => {
+  const change = () => {
+    go(hrefOf("play"));
+    live.guild = "2";
+  };
+  expect(openAfter(change)).toEqual([]);
 });
 
 test("nothing else does", () => {
-  expect(openAfter(() => live.changes.playlists++)).toBe(7);
+  expect(openAfter(() => live.changes.playlists++)).toHaveLength(7);
 });
 
 test("only the question that was answered ends", () => {

@@ -106,6 +106,9 @@ test("what was typed is not searched any more after stop", () => {
   typing.stop();
   vi.advanceTimersByTime(1000);
   expect(search).not.toHaveBeenCalled();
+  typing.typed("tarkan k"); // somebody goes on
+  vi.advanceTimersByTime(400);
+  expect(search.mock.calls).toEqual([["tarkan k"]]);
 });
 
 test("a field that filters waits for a pause, and also takes one letter or nothing", () => {

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { lengthOf, timeOf } from "../lib/format";
+  import { addedBy, lengthOf, timeOf } from "../lib/format";
   import type { Item } from "../lib/types";
   import Cover from "./Cover.svelte";
   import Grip from "./Grip.svelte";
@@ -15,7 +15,7 @@
   let { item, start, entries }: Props = $props();
 
   const track = $derived(item.track);
-  const from = $derived(item.autoplay ? "autoplay" : `ekleyen ${item.requester}`);
+  const from = $derived(addedBy(item.requester, item.autoplay));
 </script>
 
 <Grip />

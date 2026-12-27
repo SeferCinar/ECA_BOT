@@ -56,6 +56,13 @@
     go(hrefOf("explore", kind === "songs" ? { q } : { q, kind }), instead);
   }
 
+  /** Somebody turned to something else, or a dialog opened: a search that comes now would take the
+   * page away from under it. The text stays for Enter. */
+  function leave() {
+    typing.stop();
+    isDraft = false;
+  }
+
   async function submit(event: SubmitEvent) {
     event.preventDefault();
     typing.stop();
@@ -90,7 +97,7 @@
     spellcheck="false"
     enterkeyhint={kind === "text" ? "search" : "go"}
     oninput={() => typing.typed(text)}
-    onblur={() => (isDraft = false)}
+    onblur={leave}
   />
   {#if kind === "text"}
     <button class="icon" aria-label="Ara" title="Ara"><Icon name="search" /></button>

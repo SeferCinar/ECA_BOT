@@ -11,6 +11,12 @@ export function lengthOf(seconds: number): string {
   return `${Math.floor(minutes / 60)}:${two(minutes % 60)}:${two(whole % 60)}`;
 }
 
+/** Who added a song. The history knows autoplay only by its name, REQUESTER in
+ * eca_bot/player/autoplay.py. */
+export function addedBy(requester: string, isAutoplay = requester === "Autoplay"): string {
+  return isAutoplay ? "autoplay" : `ekleyen ${requester}`;
+}
+
 /** The time of day, "22:43", where this browser is. `moment` is Date.now(). */
 export function timeOf(moment: number): string {
   return TIME.format(moment);

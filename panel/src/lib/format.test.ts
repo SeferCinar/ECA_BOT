@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { lengthOf, timeOf, whenOf } from "./format";
+import { addedBy, lengthOf, timeOf, whenOf } from "./format";
 
 test("lengths", () => {
   expect(lengthOf(0)).toBe("0:00");
@@ -21,4 +21,11 @@ test("when something was: a day that is near by its name", () => {
   expect(whenOf(new Date(2025, 11, 31, 9, 0).getTime(), now)).toBe("31 Ara 2025 09:00");
   // The clock of the bot may be a little ahead.
   expect(whenOf(new Date(2026, 11, 28, 0, 1).getTime(), now)).toBe("28 Ara 00:01");
+});
+
+test("who added a song", () => {
+  expect(addedBy("Ayşe")).toBe("ekleyen Ayşe");
+  expect(addedBy("Autoplay", false)).toBe("ekleyen Autoplay"); // somebody of that name
+  expect(addedBy("Autoplay", true)).toBe("autoplay");
+  expect(addedBy("Autoplay")).toBe("autoplay"); // the history has only the name
 });

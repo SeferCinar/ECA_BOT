@@ -59,19 +59,28 @@ class Asks {
   }
 
   clear(): void {
-    this.list = this.name = this.voice = null;
+    this.voice = null;
+    this.#clearPage();
+  }
+
+  #clearPage(): void {
+    this.list = this.name = null;
     this.create = this.source = this.rename = this.drop = null;
   }
 
   // Not for the page, like what Question remembers.
-  #place = "";
+  #guild = "";
+  #entry = 0;
 
-  /** Tell which place of the panel is open. Another page, list or server ends all questions:
-   * they were about what was there before. */
+  /** Tell which place of the panel is open. Another server ends all questions, another page or
+   * list those that were about what was there before. The bot needs its channel on every page. */
   arrive(): void {
-    const place = `${live.guild} ${route.entry}`;
-    if (place !== this.#place) this.clear();
-    this.#place = place;
+    const { guild } = live;
+    const { entry } = route;
+    if (guild !== this.#guild) this.clear();
+    else if (entry !== this.#entry) this.#clearPage();
+    this.#guild = guild;
+    this.#entry = entry;
   }
 }
 
