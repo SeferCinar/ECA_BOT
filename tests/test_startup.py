@@ -9,10 +9,13 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
+import aiohttp
 import disnake
 import pytest
 from aiohttp import web
+from aiohttp.test_utils import TestServer
 from discord_fakes import FakeGuild, FakeMember, FakeVoiceChannel
 from disnake.ext import commands as ext
 from fakes import FakeOutput, Rig, settle, song
@@ -23,7 +26,9 @@ from eca_bot import main as main_module
 from eca_bot.config import Config
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
+from eca_bot.discord_ui import bot as bot_module
 from eca_bot.discord_ui import presence
+from eca_bot.discord_ui.bot import Bot
 from eca_bot.logs import LineFormatter, log_events
 from eca_bot.main import App, stop_on_signals
 from eca_bot.model import Actor, Requester
@@ -195,19 +200,32 @@ def test_set_aside_moves_the_log_too(tmp_path):
 # --- The whole program ---
 
 
-class OfflineBot(ext.InteractionBot):
-    """The real bot, only without Discord behind it."""
+ME = {"id": "99", "username": "ECA", "discriminator": "0", "avatar": None}
+
+
+class OfflineBot(Bot):
+    """The real bot, only without Discord behind it. `failures` are used up by the logins."""
 
     def __init__(self):
         flags = ext.CommandSyncFlags.none()
         super().__init__(intents=disnake.Intents.none(), command_sync_flags=flags)
-        self.failure = None
+        self.owner_id = 1  # else it would be looked up
+        self.http.static_login = self._static_login
+        self.failures = []
+        self.refusal = None  # of the gateway
+        self.logins = 0  # that worked
         self.token = None
 
-    async def start(self, token):
+    async def _static_login(self, token):
         self.token = token
-        if self.failure:
-            raise self.failure
+        if self.failures:
+            raise self.failures.pop(0)
+        self.logins += 1
+        return ME
+
+    async def connect(self):
+        if self.refusal:
+            raise self.refusal
         self.dispatch("ready")
         await asyncio.get_running_loop().create_future()
 
@@ -572,13 +590,13 @@ async def test_unreadable_queue_does_not_stop_the_start(program, monkeypatch, ca
 async def test_web_server_is_up_before_the_bot_is(program):
     program.bot = OfflineBot()
     held = asyncio.Event()
-    start = program.bot.start
+    connect = program.bot.connect
 
-    async def slow_start(token):
+    async def slow_connect():
         await held.wait()
-        await start(token)
+        await connect()
 
-    program.bot.start = slow_start
+    program.bot.connect = slow_connect
     program.start()
     await until(lambda: program.app.web is not None)
     assert await program.health() == (200, "ok")
@@ -666,7 +684,7 @@ def test_limits_fit_into_the_total():
     assert sum(main_module.LIMITS.values()) < main_module.SHUTDOWN_SECONDS <= 8
 
 
-@pytest.mark.parametrize("moment", ["at once", "database", "login"])
+@pytest.mark.parametrize("moment", ["at once", "database", "login", "connect"])
 async def test_stopping_during_startup(program, monkeypatch, moment):
     entered = asyncio.Event()
 
@@ -680,22 +698,175 @@ async def test_stopping_during_startup(program, monkeypatch, moment):
         monkeypatch.setattr(Database, "open", hang)
     else:
         program.bot = OfflineBot()
-        program.bot.start = hang
+        setattr(program.bot, moment, hang)
     program.start()
     await asyncio.wait_for(entered.wait(), 5)
     assert await program.end() == 0
 
 
+WRONG_TOKEN = disnake.LoginFailure("Improper token has been passed.")
+
+
+def answer_of_discord(status, kind=disnake.HTTPException):
+    return kind(SimpleNamespace(status=status, reason="Reason"), "<html>a whole page</html>")
+
+
+class Pauses(list):
+    """Those before the next try to reach Discord. Each ends when the test says so."""
+
+    async def __call__(self, seconds):
+        self.append(seconds)
+        self.end = asyncio.get_running_loop().create_future()
+        await self.end
+
+
+@pytest.fixture
+def pauses(monkeypatch):
+    pauses = Pauses()
+    monkeypatch.setattr(bot_module, "pause", pauses)
+    return pauses
+
+
+async def test_start_waits_for_discord(program, pauses, caplog):
+    program.bot = OfflineBot()
+    program.bot.failures = [
+        OSError(1, "no network"),
+        answer_of_discord(503, disnake.DiscordServerError),
+    ]
+    program.start()
+    for tries in (1, 2):
+        await until(lambda tries=tries: len(pauses) == tries)
+        assert await program.health() == (200, "ok")
+        assert not await program.shown_connected()
+        pauses.end.set_result(None)
+    await program.ready()
+    assert await program.shown_connected()
+    assert program.bot.logins == 1 and pauses == [5, 10]
+    waits = [r for r in caplog.records if "ulaşılamıyor" in r.message]
+    assert [r.levelname for r in waits] == ["WARNING"] * 2
+    assert "no network" in waits[0].message and "503" in waits[1].message
+    assert TOKEN not in caplog.text and "Traceback" not in caplog.text
+    assert "a whole page" not in caplog.text
+    assert await program.end() == 0
+
+
+async def test_wrong_token_is_not_tried_again(program, pauses):
+    program.bot = OfflineBot()
+    program.bot.failures = [OSError(1, "no network"), WRONG_TOKEN]
+    program.start()
+    await until(lambda: pauses)
+    pauses.end.set_result(None)
+    assert await asyncio.wait_for(program.task, 8) == 1
+    assert pauses == [5] and program.bot.failures == []
+
+
+async def test_stopping_while_discord_is_away(program, pauses):
+    program.bot = OfflineBot()
+    program.bot.failures = [OSError(1, "no network")]
+    program.start()
+    await until(lambda: pauses)
+    began = time.monotonic()
+    assert await program.end() == 0
+    assert time.monotonic() - began < 2
+    assert pauses.end.cancelled() and program.bot.logins == 0
+
+
+@pytest.mark.parametrize(
+    ("failure", "is_away"),
+    [
+        (aiohttp.ClientConnectionError("x"), True),
+        (TimeoutError(), True),
+        (answer_of_discord(429), True),
+        (answer_of_discord(500, disnake.DiscordServerError), True),
+        (answer_of_discord(403, disnake.Forbidden), False),
+        (WRONG_TOKEN, False),
+        (RuntimeError("boom"), False),
+    ],
+)
+async def test_only_an_unreachable_discord_is_waited_for(pauses, failure, is_away):
+    bot = OfflineBot()
+    bot.failures = [failure]
+    login = asyncio.create_task(bot.login(TOKEN))
+    await until(lambda: pauses or login.done())
+    assert bool(pauses) is is_away
+    if is_away:
+        pauses.end.set_result(None)
+        await login
+    else:
+        assert login.exception() is failure
+    await bot.close()
+
+
+async def test_pauses_grow_up_to_a_minute(monkeypatch):
+    seen = []
+
+    async def pause(seconds):
+        seen.append(seconds)
+
+    monkeypatch.setattr(bot_module, "pause", pause)
+    bot = OfflineBot()
+    bot.failures = [TimeoutError() for _ in range(6)]
+    await bot.login(TOKEN)
+    assert seen == [5, 10, 20, 40, 60, 60]
+    await bot.close()
+
+
+async def test_tries_leave_nothing_behind(monkeypatch, caplog):
+    """Against a server in place of Discord: it is out of order for two logins and for the first
+    look-up of the gateway, whose second one ends the test."""
+    asked = {"@me": [503, 503, 200], "bot": [503, 403]}
+
+    async def answer(request):
+        status = asked[request.path.rpartition("/")[2]].pop(0)
+        body, kind = (
+            json.dumps(ME).encode(),
+            {"Content-Type": "application/json"},
+        )
+        return web.Response(body=body, status=status, headers=kind)
+
+    app = web.Application()
+    app.router.add_get("/{rest:.*}", answer)
+    bot, sessions = make_real_bot(), []
+
+    async def pause(seconds):
+        sessions.append(bot.http._HTTPClient__session)
+
+    monkeypatch.setattr(bot_module, "pause", pause)
+    async with TestServer(app) as server:
+        monkeypatch.setattr(disnake.http.Route, "BASE", str(server.make_url("/api")))
+        await bot.login(TOKEN)
+        current = bot.http._HTTPClient__session
+        assert [session.closed for session in (*sessions, current)] == [True, True, False]
+        with pytest.raises(disnake.GatewayNotFound):
+            await bot.connect()
+        assert sessions[2] is current  # one login is enough
+        # Each of these would send all commands to Discord after the first connection.
+        names = [task.get_name() for task in asyncio.all_tasks()]
+        assert names.count("disnake: app_command_preparation") == 1
+        await bot.close()
+    assert current.closed and asked == {"@me": [], "bot": []}
+    assert "Unclosed" not in caplog.text
+
+
+def make_real_bot():
+    bot = main_module.make_bot()
+    bot.owner_id = 1  # else it would be looked up
+    return bot
+
+
 @pytest.mark.parametrize(
     ("failure", "text"),
     [
-        (disnake.LoginFailure("Improper token has been passed."), "DISCORD_TOKEN"),
-        (OSError(1, "no network"), "Discord'a bağlanılamadı"),
+        (WRONG_TOKEN, "DISCORD_TOKEN"),
+        (disnake.PrivilegedIntentsRequired(None), "Discord'a bağlanılamadı"),
     ],
 )
 async def test_failed_login_is_one_line(program, caplog, failure, text):
     program.bot = OfflineBot()
-    program.bot.failure = failure
+    if failure is WRONG_TOKEN:
+        program.bot.failures = [failure]
+    else:
+        program.bot.refusal = failure
     program.start()
     assert await asyncio.wait_for(program.task, 8) == 1
     (record,) = [r for r in caplog.records if r.levelno >= logging.ERROR]
@@ -705,7 +876,7 @@ async def test_failed_login_is_one_line(program, caplog, failure, text):
 
 async def test_unexpected_failure_has_a_traceback(program, caplog):
     program.bot = OfflineBot()
-    program.bot.failure = RuntimeError("boom")
+    program.bot.failures = [RuntimeError("boom")]
     program.start()
     assert await asyncio.wait_for(program.task, 8) == 1
     assert "Traceback" in caplog.text

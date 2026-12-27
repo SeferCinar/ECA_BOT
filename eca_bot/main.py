@@ -22,6 +22,7 @@ from eca_bot.core.keeper import Keeper
 from eca_bot.core.playlists import Playlists
 from eca_bot.core.settings import Settings
 from eca_bot.core.sources import Sources
+from eca_bot.discord_ui.bot import Bot
 from eca_bot.discord_ui.channels import bot_channel, stop_look_ups
 from eca_bot.discord_ui.cog import MusicCog
 from eca_bot.discord_ui.idle import IdleWatcher
@@ -71,7 +72,7 @@ def make_bot() -> ext.InteractionBot:
     intents = disnake.Intents.none()
     intents.guilds = True
     intents.voice_states = True
-    return ext.InteractionBot(intents=intents)  # syncs its commands globally
+    return Bot(intents=intents)  # syncs its commands globally
 
 
 class App:
@@ -195,8 +196,9 @@ class App:
         )
         discord = PanelDiscord(self.bot, lambda: self.ready)
         self.web = await serve(Parts(self.commands, settings, discord), config.port)
+        await self.bot.login(config.token)
         self._connecting = True
-        await self.bot.start(config.token)
+        await self.bot.connect()
 
     async def _watch_youtube(self) -> None:
         await self._was_ready.wait()  # before that nobody could be told anything
