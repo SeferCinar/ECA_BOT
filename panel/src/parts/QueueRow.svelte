@@ -2,7 +2,7 @@
   import { lengthOf, timeOf } from "../lib/format";
   import type { Item } from "../lib/types";
   import Cover from "./Cover.svelte";
-  import Icon from "./Icon.svelte";
+  import Grip from "./Grip.svelte";
   import Menu, { type MenuEntry } from "./Menu.svelte";
 
   interface Props {
@@ -18,7 +18,7 @@
   const from = $derived(item.autoplay ? "autoplay" : `ekleyen ${item.requester}`);
 </script>
 
-<span class="grip" data-grip aria-hidden="true"><Icon name="grip" /></span>
+<Grip />
 <span class="cover"><Cover src={track.thumbnail} lazy /></span>
 <span class="song">
   <b class="line" dir="auto" title={track.title}>{track.title}</b>
@@ -60,23 +60,5 @@
   .length {
     color: var(--mute);
     font-size: var(--tiny);
-  }
-
-  /* A mouse takes the row anywhere, a finger needs a place that does not scroll. */
-  .grip {
-    display: none;
-    flex: none;
-    place-items: center;
-    width: 32px;
-    height: var(--touch);
-    margin-inline: -8px -4px;
-    color: var(--mute);
-    touch-action: none;
-  }
-
-  @media (any-pointer: coarse) {
-    .grip {
-      display: grid;
-    }
   }
 </style>

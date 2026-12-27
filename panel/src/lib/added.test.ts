@@ -57,3 +57,15 @@ test("songs that were copied into a list", () => {
     "Yol listesine 40 şarkı aktarıldı. Kaynak daha uzun, hepsi sığmadı.",
   );
 });
+
+test("songs of a list that did not come along", () => {
+  const list = added({ count: 25, title: "Yol" });
+  const start = "Yol listesinden 25 şarkı kuyruğa eklendi.";
+  expect(shown(addedText({ ...list, missing: 0, cut: false }, true))).toBe(start);
+  expect(shown(addedText({ ...list, missing: 2 }, true))).toBe(
+    `${start} 2 şarkının dosyası artık yok, atlandı.`,
+  );
+  expect(shown(addedText({ ...list, cut: true }, true))).toBe(
+    `${start} Liste daha uzun, gerisi alınmadı.`,
+  );
+});

@@ -55,12 +55,31 @@ function listOf(link: URL): string | null {
   return list !== undefined && ID.test(list) ? list : null;
 }
 
+/** Tells what a field has once somebody pauses typing in it. */
+export class Pause {
+  #timer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(readonly find: (text: string) => void) {}
+
+  /** `text` is what the field has now. */
+  typed(text: string): void {
+    this.stop();
+    this.#timer = setTimeout(() => this.find(text.trim()), PAUSE);
+  }
+
+  stop(): void {
+    clearTimeout(this.#timer);
+  }
+}
+
 /** Searches while somebody types: once after each pause, and never for a link, which has to be
  * sent on purpose. */
 export class Typing {
-  #timer: ReturnType<typeof setTimeout> | undefined;
+  readonly #pause: Pause;
 
-  constructor(readonly search: (text: string) => void) {}
+  constructor(search: (text: string) => void) {
+    this.#pause = new Pause(search);
+  }
 
   /** `text` is what the box has now. */
   typed(text: string): void {
@@ -68,11 +87,11 @@ export class Typing {
     const wanted = text.trim();
     if (kindOf(wanted) !== "text" || isUnfinishedLink(wanted)) return;
     if ([...wanted].length < LEAST) return;
-    this.#timer = setTimeout(() => this.search(wanted), PAUSE);
+    this.#pause.typed(wanted);
   }
 
   stop(): void {
-    clearTimeout(this.#timer);
+    this.#pause.stop();
   }
 }
 

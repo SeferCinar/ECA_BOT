@@ -35,6 +35,7 @@ export function hrefOf(page: Page, query: Record<string, string> = {}): string {
 let last = 0; // number of an entry
 let current = $state.raw<Route>(parse(globalThis.location?.hash ?? ""));
 let entry = $state(globalThis.window ? entryNow() : 0);
+let visit = $state(0);
 
 export const route = {
   get page() {
@@ -47,6 +48,10 @@ export const route = {
   get entry() {
     return entry;
   },
+  /** Goes up each time the browser goes somewhere, also if that is `instead` of this step. */
+  get visit() {
+    return visit;
+  },
 };
 
 /** Go to an address of hrefOf() without a link. `instead`: "back" will not lead here again. */
@@ -56,9 +61,16 @@ export function go(href: string, instead = false): void {
   arrive(); // nothing else tells of it
 }
 
+/** What the open page is about is called otherwise now. Nobody goes anywhere. */
+export function rename(href: string): void {
+  history.replaceState(history.state, "", href);
+  current = parse(location.hash);
+}
+
 function arrive(): void {
   current = parse(location.hash);
   entry = entryNow();
+  visit++;
 }
 
 function entryNow(): number {

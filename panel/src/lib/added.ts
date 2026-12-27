@@ -15,6 +15,10 @@ export interface Added {
   paused: boolean;
   /** Why the bot could not come. The songs are queued all the same. */
   voice_error?: string;
+  /** Only of a list of this server: songs left out because their files are gone. */
+  missing?: number;
+  /** Likewise: it has more songs than are taken. */
+  cut?: boolean;
 }
 
 /** The answer of /playlists/import. */
@@ -41,6 +45,8 @@ export function addedText(added: Added, isList = false): string {
   let text: string;
   if (isList) {
     text = `${title ? `${nameIn(title)} listesinden` : "Listeden"} ${count} şarkı kuyruğa eklendi.`;
+    if (added.missing) text += ` ${added.missing} şarkının dosyası artık yok, atlandı.`;
+    if (added.cut) text += " Liste daha uzun, gerisi alınmadı.";
   } else {
     // Of a link that was not looked up yet only the address is known.
     const name = /^https?:\/\//.test(title) ? "Şarkı" : nameIn(title);

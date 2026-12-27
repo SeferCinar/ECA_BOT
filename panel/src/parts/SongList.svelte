@@ -1,20 +1,22 @@
 <script lang="ts">
-  import type { Track } from "../lib/types";
+  import type { Note, Track } from "../lib/types";
   import TrackRow from "./TrackRow.svelte";
 
   interface Props {
     songs: Track[];
     /** One of several groups on a page: in columns, and on a phone to be pushed sideways. */
     isShelf?: boolean;
+    /** One for each song. Then every song comes only once. */
+    notes?: Note[];
   }
 
-  let { songs, isShelf = false }: Props = $props();
+  let { songs, isShelf = false, notes }: Props = $props();
 </script>
 
-<!-- The same song can come twice, so its key is none for the list. -->
+<!-- Mostly the same song can come twice, so its key is none for the list. -->
 <ul class={{ shelf: isShelf }}>
-  {#each songs as track, index (index)}
-    <li><TrackRow {track} /></li>
+  {#each songs as track, index (notes ? track.key : index)}
+    <li><TrackRow {track} note={notes?.[index]} /></li>
   {/each}
 </ul>
 

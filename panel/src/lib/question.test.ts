@@ -80,3 +80,58 @@ test("whoever opens the page after a failure asks anew", async () => {
   await settle();
   expect(question.answer).toBe("of a");
 });
+
+test("when something changed it asks again, and shows what it has until then", async () => {
+  const question = new Question<string>();
+  const next = later<string>();
+  question.ask("a", async () => "old", 1);
+  await settle();
+  question.ask("a", next.fetch, 2);
+  expect(question.answer).toBe("old");
+  expect(question.isOpen).toBe(false);
+  next.resolve("new");
+  await settle();
+  expect(question.answer).toBe("new");
+});
+
+test("what it has stays if it cannot be asked again, but not if the bot refuses", async () => {
+  const question = new Question<string>();
+  question.ask("a", async () => "old", 1);
+  await settle();
+  question.ask("a", async () => Promise.reject(new ApiError("Ulaşılamıyor")), 2);
+  await settle();
+  expect(question.answer).toBe("old");
+  expect(question.failure).toBeNull();
+  question.ask("a", async () => Promise.reject(new ApiError("Yok", true)), 3);
+  await settle();
+  expect(question.answer).toBeNull();
+  expect(question.failure).toBe("Yok");
+});
+
+test("an own change is seen at once and needs no answer", async () => {
+  const question = new Question<string>();
+  const fetch = vi.fn(async () => "a");
+  question.ask("a", fetch);
+  await settle();
+  question.amend((answer) => `${answer}b`);
+  expect(question.answer).toBe("ab");
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+test("an answer that may be older than the own change is asked for again", async () => {
+  const question = new Question<string>();
+  const [old, young] = [later<string>(), later<string>()];
+  question.ask("a", async () => "a", 1);
+  await settle();
+  const answers = [old, young];
+  const fetch = vi.fn(async () => answers.shift()!.fetch());
+  question.ask("a", fetch, 2);
+  question.amend((answer) => `${answer}b`);
+  old.resolve("a");
+  await settle();
+  expect(question.answer).toBe("ab");
+  young.resolve("ab, again");
+  await settle();
+  expect(question.answer).toBe("ab, again");
+  expect(fetch).toHaveBeenCalledTimes(2);
+});

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { kindOf, listIn, Typing } from "./input";
+import { kindOf, listIn, Pause, Typing } from "./input";
 
 // The same examples as in tests/test_links.py: the panel has to see in a text what the bot sees.
 const V = "dQw4w9WgXcQ";
@@ -106,4 +106,23 @@ test("what was typed is not searched any more after stop", () => {
   typing.stop();
   vi.advanceTimersByTime(1000);
   expect(search).not.toHaveBeenCalled();
+});
+
+test("a field that filters waits for a pause, and also takes one letter or nothing", () => {
+  vi.useFakeTimers();
+  const find = vi.fn();
+  const pause = new Pause(find);
+  pause.typed("a");
+  vi.advanceTimersByTime(300);
+  pause.typed("ab ");
+  vi.advanceTimersByTime(300);
+  expect(find).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(100);
+  pause.typed("");
+  vi.advanceTimersByTime(400);
+  pause.typed("x");
+  pause.stop();
+  vi.advanceTimersByTime(400);
+  expect(find.mock.calls).toEqual([["ab"], [""]]);
+  vi.useRealTimers();
 });

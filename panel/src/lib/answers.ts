@@ -3,8 +3,17 @@
 
 import { importedText, nameIn, type Imported } from "./added";
 import { send } from "./api";
-import { asks, type AskList, type AskName, type AskVoice } from "./asks.svelte";
+import {
+  asks,
+  type AskDrop,
+  type AskList,
+  type AskName,
+  type AskRename,
+  type AskVoice,
+} from "./asks.svelte";
+import { followTo } from "./lists.svelte";
 import { live } from "./live.svelte";
+import { go, hrefOf, route } from "./route.svelte";
 import { fail, say } from "./toasts.svelte";
 import type { VoiceChannel } from "./types";
 
@@ -24,14 +33,78 @@ export async function addToList(ask: AskList, name: string, create: boolean): Pr
 
 /** Keep a list of YouTube under a name of its own. */
 export async function keepList(ask: AskName, name: string): Promise<boolean> {
-  const body = { name, url: ask.list.link };
+  const { way, list } = ask;
+  const kept = await keep(way === "link" ? "link" : "import", list.link, name);
+  if (kept === null) return false;
+  // Whoever wants a copy wants to change it.
+  if (way === "copy" && asks.name === ask) go(hrefOf("playlist", { name: kept }));
+  asks.end(ask);
+  return true;
+}
+
+/** Keep the list of YouTube that `link` leads to. */
+export async function keepSource(
+  ask: object,
+  way: "link" | "import",
+  link: string,
+  name: string,
+): Promise<boolean> {
+  const kept = await keep(way, link, name);
+  if (kept !== null) asks.end(ask);
+  return kept !== null;
+}
+
+/** Returns the name of the list, or null if it did not work. */
+async function keep(way: "link" | "import", url: string, name: string): Promise<string | null> {
   try {
-    if (ask.way === "link") {
-      const done = await send<{ name: string }>(live.path("/playlists/link"), body);
+    const done = await send<{ name: string }>(live.path(`/playlists/${way}`), { name, url });
+    if (way === "link") {
       say(`${nameIn(done.name)} bağlandı. Çalınca YouTube'daki güncel şarkılar gelir.`);
     } else {
-      say(importedText(await send<Imported>(live.path("/playlists/import"), body)));
+      say(importedText(done as Imported));
     }
+    return done.name;
+  } catch (error) {
+    fail(error);
+    return null;
+  }
+}
+
+/** Make an empty list and open it. */
+export async function createList(ask: object, name: string): Promise<boolean> {
+  try {
+    const done = await send<{ name: string }>(live.path("/playlists/create"), { name });
+    say(`${nameIn(done.name)} oluşturuldu.`);
+    if (asks.create === ask) go(hrefOf("playlist", { name: done.name }));
+    asks.end(ask);
+    return true;
+  } catch (error) {
+    fail(error);
+    return false;
+  }
+}
+
+/** Rename the list whose page is open. The page goes along. */
+export async function renameList(ask: AskRename, newName: string): Promise<boolean> {
+  const { entry } = route;
+  try {
+    const body = { name: ask.name, new_name: newName };
+    const done = await send<{ name: string }>(live.path("/playlists/rename"), body);
+    if (route.entry === entry) followTo(done.name);
+    asks.end(ask);
+    return true;
+  } catch (error) {
+    fail(error);
+    return false;
+  }
+}
+
+/** Delete the list whose page is open, and go to the others. */
+export async function deleteList(ask: AskDrop): Promise<boolean> {
+  try {
+    const done = await send<{ name: string }>(live.path("/playlists/delete"), { name: ask.name });
+    say(`${nameIn(done.name)} silindi.`);
+    if (asks.drop === ask) go(hrefOf("playlists"), true); // "back" would lead to nothing
     asks.end(ask);
     return true;
   } catch (error) {

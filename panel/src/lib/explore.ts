@@ -53,8 +53,8 @@ export function openCollection(ref: string): void {
 }
 
 /** The first files as songs. Only their names are known. */
-export function songsOf(names: string[]): Track[] {
-  return names.slice(0, MOST_FILES).map((name) => ({
+export function songsOf(names: string[], most = MOST_FILES): Track[] {
+  return names.slice(0, most).map((name) => ({
     key: `file:${name}`,
     title: name.replace(/\.[^.]+$/, "") || name,
     artist: "",

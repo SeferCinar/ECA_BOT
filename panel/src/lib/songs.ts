@@ -19,6 +19,11 @@ export function addLink(link: string, isList = false): Promise<boolean> {
   return add("/play", { text: link }, isList);
 }
 
+/** Queue a list of this server. */
+export function playList(name: string): Promise<boolean> {
+  return add("/playlists/play", { name }, true);
+}
+
 async function add(path: string, body: object, isList: boolean): Promise<boolean> {
   const { guild } = live;
   try {

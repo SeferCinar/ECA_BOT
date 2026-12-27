@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { go, hrefOf, parse, route } from "./route.svelte";
+import { go, hrefOf, parse, rename, route } from "./route.svelte";
+import { stubHistory } from "./testing";
 
 afterEach(() => void vi.unstubAllGlobals());
 
@@ -49,4 +50,15 @@ test("going somewhere shows it at once, as a new entry or instead of this one", 
   go(hrefOf("collection", { ref: "PL" }));
   expect(route.entry).not.toBe(entry);
   expect(entries).toHaveLength(3);
+});
+
+test("another name of the open page is neither a step nor a visit", () => {
+  stubHistory();
+  go(hrefOf("playlist", { name: "Yol" }));
+  const { entry, visit } = route;
+  rename(hrefOf("playlist", { name: "Yaz" }));
+  expect(route.query.get("name")).toBe("Yaz");
+  expect([route.entry, route.visit]).toEqual([entry, visit]);
+  go(hrefOf("playlist", { name: "Kış" }), true);
+  expect(route.visit).toBeGreaterThan(visit);
 });

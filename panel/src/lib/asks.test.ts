@@ -2,27 +2,12 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { asks } from "./asks.svelte";
 import { live } from "./live.svelte";
 import { go, hrefOf } from "./route.svelte";
-import { itemOf } from "./testing";
+import { itemOf, stubHistory } from "./testing";
 
 const list = { ref: "PL1", title: "Yol", link: "https://x", cut: false, songs: [] };
 
 beforeEach(() => {
-  let state: unknown = null;
-  const location = { hash: "" };
-  vi.stubGlobal("location", location);
-  vi.stubGlobal("history", {
-    get state() {
-      return state;
-    },
-    pushState: (next: unknown, _: string, hash: string) => {
-      state = next;
-      location.hash = hash;
-    },
-    replaceState: (next: unknown, _: string, hash = location.hash) => {
-      state = next;
-      location.hash = hash;
-    },
-  });
+  stubHistory();
   live.guild = "1";
   asks.clear();
   return () => vi.unstubAllGlobals();
@@ -34,9 +19,14 @@ function openAfter(change: () => void) {
   asks.list = { track: itemOf("a").track };
   asks.name = { list, way: "link" };
   asks.voice = { why: "" };
+  asks.create = {};
+  asks.source = {};
+  asks.rename = { name: "Yol" };
+  asks.drop = { name: "Yol", details: "" };
   change();
   asks.arrive();
-  return [asks.list, asks.name, asks.voice].filter(Boolean).length;
+  const { list: song, name, voice, create, source, rename, drop } = asks;
+  return [song, name, voice, create, source, rename, drop].filter(Boolean).length;
 }
 
 test("another page or list ends all questions", () => {
@@ -48,7 +38,7 @@ test("another server ends all questions", () => {
 });
 
 test("nothing else does", () => {
-  expect(openAfter(() => live.changes.playlists++)).toBe(3);
+  expect(openAfter(() => live.changes.playlists++)).toBe(7);
 });
 
 test("only the question that was answered ends", () => {

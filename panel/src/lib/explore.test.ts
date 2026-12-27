@@ -46,6 +46,7 @@ test("at most five files, by their names without the ending", () => {
   const songs = explore.songsOf(["a.b.mp3", "c", ".mp3", "d.flac", "e.mp3", "f.mp3"]);
   expect(songs.map((song) => song.title)).toEqual(["a.b", "c", ".mp3", "d", "e"]);
   expect(songs[0]!.key).toBe("file:a.b.mp3");
+  expect(explore.songsOf(Array(9).fill("x"), 7)).toHaveLength(7);
 });
 
 test("an unknown kind in the address means songs", () => {

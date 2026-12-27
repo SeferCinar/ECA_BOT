@@ -11,13 +11,24 @@ export interface AskList {
 }
 
 export interface AskName {
-  list: Collection;
-  way: "link" | "import";
+  list: Pick<Collection, "title" | "link">;
+  /** "copy": of a linked list of this server. */
+  way: "link" | "import" | "copy";
 }
 
 export interface AskVoice {
   /** Why the bot could not come by itself, or "". */
   why: string;
+}
+
+/** About the list whose page is open. Its name can change while the question is. */
+export interface AskRename {
+  readonly name: string;
+}
+
+export interface AskDrop extends AskRename {
+  /** What goes away with it. */
+  details: string;
 }
 
 class Asks {
@@ -27,16 +38,29 @@ class Asks {
   name = $state.raw<AskName | null>(null);
   /** Into which voice channel the bot goes. */
   voice = $state.raw<AskVoice | null>(null);
+  /** How a new list is called. */
+  create = $state.raw<object | null>(null);
+  /** Which list of YouTube is wanted, and under which name. */
+  source = $state.raw<object | null>(null);
+  /** How the list is called from now on. */
+  rename = $state.raw<AskRename | null>(null);
+  /** Whether the list may be deleted. */
+  drop = $state.raw<AskDrop | null>(null);
 
   /** Close the dialog of this question, if it is still open. */
-  end(ask: AskList | AskName | AskVoice): void {
+  end(ask: object): void {
     if (this.list === ask) this.list = null;
     if (this.name === ask) this.name = null;
     if (this.voice === ask) this.voice = null;
+    if (this.create === ask) this.create = null;
+    if (this.source === ask) this.source = null;
+    if (this.rename === ask) this.rename = null;
+    if (this.drop === ask) this.drop = null;
   }
 
   clear(): void {
     this.list = this.name = this.voice = null;
+    this.create = this.source = this.rename = this.drop = null;
   }
 
   // Not for the page, like what Question remembers.

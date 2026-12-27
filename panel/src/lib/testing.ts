@@ -1,5 +1,6 @@
 // Songs and answers for the tests.
 
+import { vi } from "vitest";
 import type { Item, PlayerView } from "./types";
 
 export function itemOf(id: string, duration: number | null = 200): Item {
@@ -46,4 +47,24 @@ export function redirect(): Response {
   const response = Response.error();
   Object.defineProperty(response, "type", { value: "opaqueredirect" });
   return response;
+}
+
+/** The address and the history of the browser, of which only the current step is kept. */
+export function stubHistory(): void {
+  let state: unknown = null;
+  const location = { hash: "" };
+  vi.stubGlobal("location", location);
+  vi.stubGlobal("history", {
+    get state() {
+      return state;
+    },
+    pushState: (next: unknown, _: string, hash: string) => {
+      state = next;
+      location.hash = hash;
+    },
+    replaceState: (next: unknown, _: string, hash = location.hash) => {
+      state = next;
+      location.hash = hash;
+    },
+  });
 }

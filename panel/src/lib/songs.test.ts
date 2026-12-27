@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Added } from "./added";
 import { asks } from "./asks.svelte";
 import { live } from "./live.svelte";
-import { addLink, addSong, saveSong, songEntries } from "./songs";
+import { addLink, addSong, playList, saveSong, songEntries } from "./songs";
 import { itemOf, json } from "./testing";
 import { dismiss, toasts } from "./toasts.svelte";
 
@@ -68,4 +68,12 @@ test("only songs of the queue can be saved", async () => {
   answer = () => json({});
   await saveSong(itemOf("a"));
   expect(sent()).toEqual([["/api/guilds/1/save", { item_id: "a" }]]);
+});
+
+test("a whole list is queued by its name", async () => {
+  answer = () => json({ ...ADDED, count: 3, connected: false, missing: 1, cut: false });
+  await playList("a/b%2F?#");
+  expect(sent()).toEqual([["/api/guilds/1/playlists/play", { name: "a/b%2F?#" }]]);
+  expect(toasts.shown[0]!.text).toMatch(/1 şarkının dosyası/);
+  expect(asks.voice).toEqual({ why: "" });
 });

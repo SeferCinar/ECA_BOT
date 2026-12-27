@@ -129,6 +129,29 @@ export interface Playlist {
   count: number | null;
 }
 
+/** The page of such a list. */
+export interface PlaylistSongs extends Playlist {
+  /** It has more songs than these. */
+  cut: boolean;
+  songs: Track[];
+}
+
+/** A song that was played, once, however often that was. */
+export interface Heard {
+  track: Track;
+  /** Who added it the last time, or "". */
+  requester: string;
+  /** In seconds, the last time. */
+  ended_at: number;
+  times: number;
+}
+
+/** When a song was played and who added it, for its row. */
+export interface Note {
+  when: string;
+  who: string;
+}
+
 /** What a page has to ask for again when it changed. */
 export type Change = "playlists" | "settings" | "library" | "events";
 

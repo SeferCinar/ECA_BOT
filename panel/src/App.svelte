@@ -7,8 +7,11 @@
   import { screen } from "./lib/screen.svelte";
   import Collection from "./pages/Collection.svelte";
   import Explore from "./pages/Explore.svelte";
+  import History from "./pages/History.svelte";
   import More from "./pages/More.svelte";
   import Play from "./pages/Play.svelte";
+  import Playlist from "./pages/Playlist.svelte";
+  import Playlists from "./pages/Playlists.svelte";
   import Soon from "./pages/Soon.svelte";
   import Alerts from "./parts/Alerts.svelte";
   import Asks from "./parts/Asks.svelte";
@@ -25,9 +28,9 @@
     play: Play,
     explore: Explore,
     collection: Collection,
-    playlists: Soon,
-    playlist: Soon,
-    history: Soon,
+    playlists: Playlists,
+    playlist: Playlist,
+    history: History,
     logs: Soon,
     settings: Soon,
     more: More,
@@ -48,7 +51,7 @@
     shown = entry;
   });
   $effect(() => {
-    void route.query; // the same page can be about something else by now
+    void route.visit; // the same page can be about something else by now
     const { entry } = route;
     main.scrollTop = places.get(entry) ?? 0;
     places.delete(entry);

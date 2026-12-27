@@ -1,7 +1,15 @@
 // Requests to the bot. All addresses are under /api.
 
 /** The message says in Turkish what went wrong, in the words of the bot if it answered. */
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    /** The bot itself said no, so asking the same again leads to the same. */
+    readonly isRefusal = false,
+  ) {
+    super(message);
+  }
+}
 
 /** Cloudflare wants a new login. Only loading the page again leads there. */
 export class SessionExpired extends Error {}
@@ -43,7 +51,7 @@ async function ask<T>(path: string, options: RequestInit): Promise<T> {
   }
   // Without JSON it was not the bot that answered, but the proxy in front of it.
   if (answer === undefined) throw new ApiError(UNREACHABLE);
-  if (!response.ok) throw new ApiError(errorIn(answer) ?? UNREACHABLE);
+  if (!response.ok) throw new ApiError(errorIn(answer) ?? UNREACHABLE, response.status < 500);
   return answer as T;
 }
 
