@@ -1,27 +1,88 @@
-"""Playlists, the history and the music folder."""
+"""Playlists, the history, the music folder and YouTube Music."""
 
-from collections.abc import Awaitable, Callable
+import asyncio
+import time
+from collections.abc import Awaitable, Callable, Hashable
 from types import UnionType
 from typing import Any
 
 from aiohttp import web
 
+from eca_bot.core.commands import COLLECTION_LIMIT
 from eca_bot.core.errors import UserError
+from eca_bot.core.plain import storable
+from eca_bot.core.playlists import list_address
+from eca_bot.core.texts import without_unseen
 from eca_bot.core.tracks import raw_title
-from eca_bot.model import Actor, Track
+from eca_bot.model import Actor, Priority, Track
+from eca_bot.storage.playlists import folded
 from eca_bot.web.api_player import added_view, call_bot, find_track, require_short
 from eca_bot.web.guard import actor_of, body_of, guild_of, number_in
 from eca_bot.web.interfaces import PARTS, Parts
-from eca_bot.web.views import heard_view, playlist_view, track_view
+from eca_bot.web.views import card_view, heard_view, playlist_view, track_view
+from eca_bot.youtube import links
+from eca_bot.youtube.client import Card
 from eca_bot.youtube.errors import TEXTS
 
 MAX_QUERY = 200  # characters, as for /history
 MAX_PAGE = 1_000_000  # so that SQLite can count the songs before it
+KINDS = ("songs", "albums", "playlists")  # what YouTube Music is searched for
+# How many seconds the answers of YouTube Music are kept, and how many searches.
+HOME_SECONDS = 3600
+SEARCH_SECONDS = 600
+MAX_SEARCHES = 50
 
 _LONG_QUERY = f"❌ Arama en fazla {MAX_QUERY} karakter olabilir!"
+_NO_QUERY = "❌ Aramak için bir şey yaz!"
+_BAD_KIND = "❌ Yalnızca şarkı, albüm ve liste aranabilir!"
+_BAD_REF = "❌ Bu bir liste ya da albüm değil!"
+
+
+class Answers:
+    """The last answers to some questions, so that YouTube is asked rarely.
+
+    The same question at the same time is asked once, and goes on if nobody waits for it any more.
+    Failures are not kept.
+    """
+
+    def __init__(self, seconds: float, most: int) -> None:
+        self._seconds = seconds
+        self._most = most
+        self._kept: dict[Hashable, tuple[float, Any]] = {}  # with their end, the oldest first
+        self._asking: dict[Hashable, asyncio.Task] = {}
+
+    async def get(self, question: Hashable, ask: Callable[[], Awaitable[Any]]) -> Any:
+        end, answer = self._kept.get(question, (0.0, None))
+        if time.monotonic() < end:
+            return answer
+        task = self._asking.get(question)
+        if task is None:
+            task = self._asking[question] = asyncio.create_task(self._ask(question, ask))
+            # A failure is no news if nobody waits for it any more.
+            task.add_done_callback(lambda task: task.cancelled() or task.exception())
+        return await asyncio.shield(task)
+
+    async def _ask(self, question: Hashable, ask: Callable[[], Awaitable[Any]]) -> Any:
+        try:
+            answer = await ask()
+        finally:
+            del self._asking[question]
+        now = time.monotonic()
+        self._kept.pop(question, None)
+        self._kept = {key: kept for key, kept in self._kept.items() if now < kept[0]}
+        while len(self._kept) >= self._most:
+            del self._kept[next(iter(self._kept))]
+        self._kept[question] = now + self._seconds, answer
+        return answer
+
+
+_HOME = web.AppKey("home", Answers)
+_SEARCHES = web.AppKey("searches", Answers)
 
 
 def add_routes(app: web.Application) -> None:
+    app[_HOME] = Answers(HOME_SECONDS, 1)
+    app[_SEARCHES] = Answers(SEARCH_SECONDS, MAX_SEARCHES)
     guild = "/api/guilds/{guild_id}"
     app.router.add_get(f"{guild}/playlists", _playlists)
     # The name of a list is never in the path: it can have any character.
@@ -32,6 +93,9 @@ def add_routes(app: web.Application) -> None:
         app.router.add_post(f"{guild}/playlists/{action}", _handler(change, fields))
     app.router.add_get(f"{guild}/history", _history)
     app.router.add_get(f"{guild}/library", _library)
+    app.router.add_get(f"{guild}/explore/home", _home)
+    app.router.add_get(f"{guild}/explore/search", _search)
+    app.router.add_get(f"{guild}/explore/collection", _collection)
 
 
 # --- Reading the playlists ---
@@ -191,3 +255,64 @@ def _query_of(request: web.Request) -> str:
     if len(query) > MAX_QUERY:
         raise UserError(_LONG_QUERY)
     return query
+
+
+# --- YouTube Music ---
+
+
+async def _home(request: web.Request) -> web.Response:
+    parts, guild_id, actor = request.app[PARTS], guild_of(request), actor_of(request)
+    with parts.commands.recorded("explore_home", guild_id, actor, only_failure=True):
+        sections = await request.app[_HOME].get("home", parts.youtube.home)
+    return web.json_response(
+        {
+            "sections": [
+                {"title": section.title, "cards": _shown(parts, section.cards)}
+                for section in sections
+            ]
+        }
+    )
+
+
+async def _search(request: web.Request) -> web.Response:
+    parts, guild_id, actor = request.app[PARTS], guild_of(request), actor_of(request)
+    query, kind = _query_of(request), request.query.get("kind", "songs")
+    query = " ".join(without_unseen(storable(query), keep_looks=True).split())
+    if not folded(query):
+        raise UserError(_NO_QUERY)
+    if kind not in KINDS:
+        raise UserError(_BAD_KIND)
+
+    def ask() -> Awaitable[list[Card]]:
+        return parts.youtube.find(query, kind)
+
+    with parts.commands.recorded("explore_search", guild_id, actor, only_failure=True):
+        cards = await request.app[_SEARCHES].get((folded(query), kind), ask)
+    return web.json_response({"cards": _shown(parts, cards)})
+
+
+def _shown(parts: Parts, cards: list[Card]) -> list[dict[str, Any]]:
+    """Also for kept answers: the catalog may have forgotten their songs since."""
+    parts.catalog.remember(card.track for card in cards if card.track is not None)
+    return [card_view(card) for card in cards]
+
+
+async def _collection(request: web.Request) -> web.Response:
+    """The songs of an album or a playlist, by the `ref` of its card."""
+    parts, guild_id, actor = request.app[PARTS], guild_of(request), actor_of(request)
+    ref = request.query.get("ref", "").removeprefix("VL")
+    if not links.is_list_id(ref):
+        raise UserError(_BAD_REF)
+    with parts.commands.recorded("explore_collection", guild_id, actor, only_failure=True):
+        title, tracks = await parts.youtube.collection(ref, COLLECTION_LIMIT + 1, Priority.BROWSE)
+    shown = tracks[:COLLECTION_LIMIT]
+    parts.catalog.remember(shown)
+    return web.json_response(
+        {
+            "ref": ref,
+            "title": title,
+            "link": list_address(ref),  # for whatever takes a link: /play, link, import
+            "cut": len(tracks) > len(shown),  # it has more songs than these
+            "songs": [track_view(track) for track in shown],
+        }
+    )

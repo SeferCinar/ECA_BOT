@@ -31,6 +31,7 @@ SOCKET_TIMEOUT = 15
 TEXT_LIMIT = 500
 MIX_LIMIT = 50  # mixes never end
 ADDRESS_TRIES = 4  # how often YouTube is asked for an address that works
+HOME_ROWS = 6  # YouTube Music gives three at once
 OPENING_LIMIT = 8  # seconds to wait for an address that opens later
 COOKIE_HEADER = "# Netscape HTTP Cookie File"
 # With LOGIN_INFO and one of these yt-dlp takes cookies for those of an account.
@@ -189,6 +190,51 @@ def track_from_music(item: dict, cover: list[dict] | None = None) -> dict | None
             item.get("thumbnails") or item.get("thumbnail") or cover, video_id
         ),
     }
+
+
+def card_from_music(item: dict) -> dict | None:
+    """A song, album or playlist of YouTube Music; None for all else, like artists."""
+    if not isinstance(item, dict):
+        return None
+    title, page = item.get("title"), item.get("browseId") or ""
+    if not isinstance(title, str) or not title.strip():
+        return None
+    if item.get("videoId"):
+        track = track_from_music(item)
+        return {"kind": "song", "track": track} if track else None
+    if page.startswith("MPRE"):
+        kind, ref = "album", page
+        details = [item.get("type"), _names(item.get("artists")), item.get("year")]
+    else:
+        kind = "playlist"
+        ref = item.get("playlistId") or (page.removeprefix("VL") if page.startswith("VL") else "")
+        author, count = item.get("author"), item.get("itemCount")
+        # The home page only has all details in one text.
+        details = [item.get("description") or author, f"{count} şarkı" if count else None]
+    if not links.is_list_id(ref):
+        return None
+    return {
+        "kind": kind,
+        "ref": ref,
+        "title": title,
+        # The type of an album can be the name of its artist.
+        "subtitle": " · ".join(dict.fromkeys(filter(None, details))),
+        "thumbnail": thumbnail_of(item.get("thumbnails")),
+    }
+
+
+def cards_from_music(items: Iterable[dict]) -> list[dict]:
+    """What is not as expected about an item only costs its own card."""
+    cards = []
+    for item in items:
+        try:
+            card = card_from_music(item)
+        except Exception as error:
+            print(f"left out a card of YouTube Music: {error_text(error)}", file=sys.stderr)
+            continue
+        if card:
+            cards.append(card)
+    return cards
 
 
 def track_from_entry(entry: dict | None) -> dict | None:
@@ -483,6 +529,25 @@ class Service:
             title, tracks = self._flat(_playlist_url(ref), log, limit, cookies=True)
         return {"title": title, "tracks": tracks}
 
+    def home(self, log: Log) -> dict:
+        """The rows of the home page of YouTube Music that have a card."""
+        rows = self._browse(lambda music: music.get_home(limit=HOME_ROWS))
+        sections = [
+            {"title": row["title"] or "", "cards": cards}
+            for row in rows
+            if (cards := cards_from_music(row["contents"]))
+        ]
+        if not sections:  # there always are some
+            raise LookupError("no card on the home page of YouTube Music")
+        return {"sections": sections}
+
+    def find(self, log: Log, query: str, kind: str, limit: int) -> dict:
+        """`kind` is "songs", "albums" or "playlists"."""
+        found = self._browse(lambda music: music.search(query, filter=kind, limit=limit))
+        # Above them there can be a best match of any kind.
+        cards = [card for card in cards_from_music(found) if f"{card['kind']}s" == kind]
+        return {"cards": cards[:limit]}
+
     def check(self, log: Log) -> dict:
         """What is wrong with our access to YouTube, if anything, and whether the cookies are those
         of an account. An error if the first stays open.
@@ -578,6 +643,14 @@ class Service:
         tracks = _tracks(map(track_from_entry, info.get("entries") or []), limit)
         return info.get("title") or "", tracks
 
+    def _browse(self, ask: Callable) -> list[dict]:
+        """yt-dlp cannot do this, so what goes wrong is an error."""
+        try:
+            return ask(self.music())
+        except LookupError as error:
+            # ytmusicapi quotes the whole page. A title there could be taken for a problem.
+            raise LookupError(str(error).partition(" on ")[0]) from None
+
     @staticmethod
     def _or_none(ask_ytmusicapi: Callable):
         """ytmusicapi breaks in many ways when YouTube changes; yt-dlp is asked then."""
@@ -590,7 +663,7 @@ class Service:
 
 # --- Protocol ---
 
-OPERATIONS = ("resolve", "search", "collection", "related", "check")
+OPERATIONS = ("resolve", "search", "collection", "related", "home", "find", "check")
 
 
 def _take_protocol() -> tuple[TextIO, TextIO]:

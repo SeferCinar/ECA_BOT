@@ -7,8 +7,12 @@ import sys
 import threading
 import urllib.error
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from types import SimpleNamespace
 
 import pytest
+from ytmusicapi.navigation import nav
+from ytmusicapi.parsers.browsing import parse_mixed_content
+from ytmusicapi.parsers.search import parse_search_results
 
 from eca_bot.youtube import worker
 from eca_bot.youtube.errors import classify
@@ -17,6 +21,7 @@ from eca_bot.youtube.worker import (
     accepted_format,
     artist_of,
     candidates,
+    card_from_music,
     clean_cookies,
     error_text,
     expires_at,
@@ -469,6 +474,242 @@ def test_yt_dlp_is_the_fallback():
 def test_related_leaves_out_the_song_itself():
     service, _ = build(get_watch_playlist={"tracks": SONGS})
     assert keys(service.related(None, video_id="a", limit=5)) == ["yt:b"]
+
+
+# --- Browsing YouTube Music ---
+
+
+def runs(*texts, **first):
+    """Texts as YouTube sends them; `first` has more about the first one."""
+    found = [{"text": text} for text in texts]
+    return {"runs": [found[0] | first, *found[1:]]}
+
+
+def browse(browse_id, page_type):
+    page = {"browseEndpointContextMusicConfig": {"pageType": f"MUSIC_PAGE_TYPE_{page_type}"}}
+    endpoint = {"browseId": browse_id, "browseEndpointContextSupportedConfigs": page}
+    return {"navigationEndpoint": {"browseEndpoint": endpoint}}
+
+
+def picture(name, renderer):
+    sizes = [{"url": f"https://lh3.googleusercontent.com/{name}=w226-h226-l90-rj", "width": 226}]
+    return {renderer: {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": sizes}}}}
+
+
+def tile(title, subtitle, page=None, **more):
+    """A card of a row on the home page."""
+    found = {"title": runs(title, **(page or {})), "subtitle": subtitle}
+    return {"musicTwoRowItemRenderer": found | picture(title, "thumbnailRenderer") | more}
+
+
+def shown_picture(name):
+    return f"https://lh3.googleusercontent.com/{name}=w544-h544-l90-rj"
+
+
+def carousel(title, *contents):
+    header = {"musicCarouselShelfBasicHeaderRenderer": {"title": runs(title)}}
+    return {"musicCarouselShelfRenderer": {"header": header, "contents": list(contents)}}
+
+
+# Put together by hand from what the parser of ytmusicapi looks for, not saved from YouTube.
+HOME = [
+    carousel(
+        "Quick <b>picks</b>",
+        tile(
+            "Song",
+            runs("Singer", " • ", "10M views", **browse("UCx", "ARTIST")),
+            navigationEndpoint={"watchEndpoint": {"videoId": "dQw4w9WgXcQ"}},
+        ),
+        tile("Album", runs("Album", " • ", "Singer"), browse("MPREb_x", "ALBUM")),
+        tile("List", runs("Someone", " • ", "161 songs"), browse("VLPLx", "PLAYLIST")),
+        tile("Singer", runs("374 subscribers"), browse("UCx", "ARTIST")),
+        tile(
+            "Mix",
+            runs("Singer"),
+            navigationEndpoint={"watchPlaylistEndpoint": {"playlistId": "RDAMPLx"}},
+        ),
+    ),
+    carousel("Only singers", tile("Singer", runs("1 subscriber"), browse("UCx", "ARTIST"))),
+    {"musicDescriptionShelfRenderer": {"header": runs("About"), "description": runs("Text")}},
+]
+SONG_CARD = {
+    "kind": "song",
+    "track": {
+        "key": "yt:dQw4w9WgXcQ",
+        "title": "Song",
+        "artist": "Singer",
+        "duration": None,
+        "url": "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+        "thumbnail": shown_picture("Song"),
+    },
+}
+
+
+def other_card(kind, ref, title, subtitle):
+    return {
+        "kind": kind,
+        "ref": ref,
+        "title": title,
+        "subtitle": subtitle,
+        "thumbnail": shown_picture(title),
+    }
+
+
+def test_cards_of_the_home_page(capsys):
+    service, library = build(get_home=parse_mixed_content(HOME))
+    assert service.home(None) == {
+        "sections": [
+            {
+                "title": "Quick <b>picks</b>",
+                "cards": [
+                    SONG_CARD,
+                    other_card("album", "MPREb_x", "Album", "Album"),
+                    other_card("playlist", "PLx", "List", "Someone • 161 songs"),
+                    other_card("playlist", "RDAMPLx", "Mix", ""),
+                ],
+            }
+        ]
+    }
+    assert library.calls == [("get_home", (), {"limit": worker.HOME_ROWS})]
+    assert capsys.readouterr().err == "" and not service.asked
+
+
+def row(title, details, **more):
+    """A search result."""
+    columns = [
+        {"musicResponsiveListItemFlexColumnRenderer": {"text": text}}
+        for text in (runs(title), details)
+    ]
+    found = {"flexColumns": columns} | picture(title, "thumbnail") | more
+    return {"musicResponsiveListItemRenderer": found}
+
+
+def test_cards_of_search_results():
+    play = {"playNavigationEndpoint": {"watchEndpoint": {"videoId": "dQw4w9WgXcQ"}}}
+    overlay = {"musicItemThumbnailOverlayRenderer": {"content": {"musicPlayButtonRenderer": play}}}
+    song = row("Song", runs("Singer", " • ", "3:20", **browse("UCx", "ARTIST")), overlay=overlay)
+    album = row("Album", runs("EP", " • ", "Singer", " • ", "2020"), **browse("MPREb_x", "ALBUM"))
+    playlist = row("List", runs("Someone", " • ", "50 songs"), **browse("VLPLx", "PLAYLIST"))
+    service, library = build()
+
+    def found(raw, kind):
+        library.answers["search"] = parse_search_results([raw], kind.removesuffix("s"))
+        return service.find(None, query="q", kind=kind, limit=20)["cards"]
+
+    assert found(song, "songs") == [
+        SONG_CARD | {"track": SONG_CARD["track"] | {"duration": 200}},
+    ]
+    assert found(album, "albums") == [other_card("album", "MPREb_x", "Album", "EP · Singer · 2020")]
+    assert found(playlist, "playlists") == [
+        other_card("playlist", "PLx", "List", "Someone · 50 şarkı")
+    ]
+
+
+ALBUM = {"title": "Album", "browseId": "MPREb_x", "thumbnails": None}
+FOUND_SONG = {"title": "Song", "videoId": "a", "artists": [{"name": "A"}], "duration_seconds": 9}
+
+
+def test_details_of_cards():
+    album = ALBUM | {"type": "Single", "artists": [{"name": "A"}, {"name": "B"}], "year": "2020"}
+    assert card_from_music(album) == {
+        "kind": "album",
+        "ref": "MPREb_x",
+        "title": "Album",
+        "subtitle": "Single · A, B · 2020",
+        "thumbnail": "",
+    }
+    # On the home page the name of the artist can be where the type is expected.
+    assert card_from_music(album | {"type": "A, B"})["subtitle"] == "A, B · 2020"
+    # An album also has a list of its songs.
+    assert card_from_music(album | {"playlistId": "OLAK5uy_x"})["kind"] == "album"
+    found = {"title": "List", "browseId": "VLPLx", "itemCount": 50, "author": "Someone"}
+    card = card_from_music(found)
+    assert (card["kind"], card["ref"]) == ("playlist", "PLx")
+    assert card["subtitle"] == "Someone · 50 şarkı"
+    assert card_from_music(found | {"itemCount": None, "author": None})["subtitle"] == ""
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        None,
+        "text",
+        {},
+        ALBUM | {"title": None},
+        ALBUM | {"title": " "},
+        ALBUM | {"title": {"runs": []}},
+        ALBUM | {"browseId": "UCx"},
+        ALBUM | {"browseId": "MPSPPLx"},  # a podcast
+        ALBUM | {"browseId": None},
+        ALBUM | {"browseId": 5},
+        ALBUM | {"browseId": "MPRE/../x"},
+        ALBUM | {"browseId": "MPRE" + "x" * 100},
+        ALBUM | {"artists": [None]},
+        ALBUM | {"artists": 5},
+        ALBUM | {"year": {}, "type": ["x"]},
+        ALBUM | {"thumbnails": [5]},
+        ALBUM | {"browseId": "VL"},
+        {"title": "List", "playlistId": "PL?x=1"},
+        {"title": "List", "playlistId": ["PLx"]},
+        FOUND_SONG | {"isAvailable": False},
+        FOUND_SONG | {"title": None},
+        FOUND_SONG | {"artists": [{"name": 5}]},
+        FOUND_SONG | {"duration_seconds": [9]},
+    ],
+)
+def test_unknown_cards_are_left_out(item):
+    """Whatever is odd about one card, the others are shown."""
+    page = [{"title": None, "contents": [item, ALBUM, item]}, {"title": "Odd", "contents": [item]}]
+    service, _ = build(get_home=page, search=[item, ALBUM])
+    (section,) = service.home(None)["sections"]
+    assert (section["title"], [card["ref"] for card in section["cards"]]) == ("", ["MPREb_x"])
+    found = service.find(None, query="q", kind="albums", limit=20)
+    assert [card["ref"] for card in found["cards"]] == ["MPREb_x"]
+
+
+def test_home_page_without_a_card_is_a_failure():
+    """YouTube has changed something then: it must not be shown as an empty page."""
+    for page in ([], [{"title": "Odd", "contents": [{"title": "Singer", "browseId": "UCx"}]}]):
+        service, _ = build(get_home=page)
+        with pytest.raises(LookupError, match="no card"):
+            service.home(None)
+
+
+def test_find_gives_one_kind():
+    playlist = {"title": "List", "browseId": "VLPLx"}
+    everything = [ALBUM, FOUND_SONG, playlist, FOUND_SONG | {"videoId": "b"}]
+    service, library = build(search=everything)
+
+    def found(kind, limit=20):
+        cards = service.find(None, query="q", kind=kind, limit=limit)["cards"]
+        return [card.get("ref") or card["track"]["key"] for card in cards]
+
+    assert found("songs") == ["yt:a", "yt:b"]
+    assert found("songs", limit=1) == ["yt:a"]
+    assert (found("albums"), found("playlists")) == (["MPREb_x"], ["PLx"])
+    assert library.calls[0] == ("search", ("q",), {"filter": "songs", "limit": 20})
+    assert [call[2]["filter"] for call in library.calls[2:]] == ["albums", "playlists"]
+
+
+def test_failure_of_browsing_quotes_no_page():
+    """A title in it could be taken for a problem with YouTube."""
+
+    def broken(*args, **options):
+        nav({"title": "Please sign in"}, ["contents", 0])
+
+    service, _ = build()
+    service.music = lambda: SimpleNamespace(get_home=broken, search=broken)
+    for ask in (service.home, lambda log: service.find(log, query="q", kind="songs", limit=20)):
+        with pytest.raises(LookupError) as caught:
+            ask(None)
+        text = error_text(caught.value)
+        assert "'contents'" in text and "sign in" not in text
+        assert classify(text) == "other"
+    assert not service.asked  # yt-dlp cannot browse
+
+
+def test_browsing_is_part_of_the_protocol():
+    assert {"home", "find"} <= {*worker.OPERATIONS}
 
 
 PUBLIC = "93.184.216.34"

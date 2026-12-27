@@ -45,6 +45,26 @@ class Access(NamedTuple):
     login: bool  # the cookies are those of a YouTube account
 
 
+@dataclass(frozen=True, slots=True)
+class Card:
+    """Something to choose on YouTube Music."""
+
+    kind: str  # "song", "album" or "playlist"
+    ref: str  # for collection(), or the key of the song
+    title: str
+    subtitle: str
+    thumbnail: str
+    track: Track | None  # of a song
+
+
+@dataclass(frozen=True, slots=True)
+class Section:
+    """A row of the home page."""
+
+    title: str
+    cards: list[Card]
+
+
 @dataclass(eq=False, slots=True)
 class _Call:
     id: int
@@ -186,13 +206,28 @@ class YouTube:
     async def search(self, query: str, limit: int = 5) -> list[Track]:
         return await self._run("search", {"query": query, "limit": limit}, _tracks)
 
-    async def collection(self, ref: str, limit: int = 500) -> tuple[str, list[Track]]:
+    async def collection(
+        self, ref: str, limit: int = 500, priority: Priority = Priority.USER
+    ) -> tuple[str, list[Track]]:
         """Title and songs of a playlist, album or mix."""
 
         def convert(answer: dict) -> tuple[str, list[Track]]:
             return answer["title"], _tracks(answer)
 
-        return await self._run("collection", {"ref": ref, "limit": limit}, convert)
+        return await self._run("collection", {"ref": ref, "limit": limit}, convert, priority)
+
+    async def home(self) -> list[Section]:
+        """The home page of YouTube Music."""
+
+        def convert(answer: dict) -> list[Section]:
+            return [Section(row["title"], _cards(row)) for row in answer["sections"]]
+
+        return await self._run("home", {}, convert, Priority.BROWSE)
+
+    async def find(self, query: str, kind: str, limit: int = 20) -> list[Card]:
+        """Search YouTube Music for "songs", "albums" or "playlists"."""
+        args = {"query": query, "kind": kind, "limit": limit}
+        return await self._run("find", args, _cards, Priority.BROWSE)
 
     async def related(self, video_id: str, limit: int = 25) -> list[Track]:
         args = {"video_id": video_id, "limit": limit}
@@ -502,3 +537,15 @@ def _clean(text: str) -> str:
 
 def _tracks(answer: dict) -> list[Track]:
     return [Track(**item) for item in answer["tracks"]]
+
+
+def _cards(answer: dict) -> list[Card]:
+    return [
+        _song_card(**item) if "track" in item else Card(**item, track=None)
+        for item in answer["cards"]
+    ]
+
+
+def _song_card(kind: str, track: dict) -> Card:
+    song = Track(**track)
+    return Card(kind, song.key, song.title, song.artist, song.thumbnail, song)

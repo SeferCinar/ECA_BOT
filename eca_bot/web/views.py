@@ -14,6 +14,7 @@ from eca_bot.storage.events import Stored
 from eca_bot.storage.history import Heard
 from eca_bot.storage.playlists import Playlist
 from eca_bot.web.interfaces import VoiceChannel
+from eca_bot.youtube.client import Card
 
 MAX_NUMBER = 2**53 - 1  # JavaScript rounds those above
 
@@ -71,6 +72,20 @@ def playlist_view(playlist: Playlist) -> dict[str, Any]:
         "kind": playlist.kind,
         "link": playlist.ref,
         "count": playlist.count,
+    }
+
+
+def card_view(card: Card) -> dict[str, Any]:
+    secure = is_address(card.thumbnail) and card.thumbnail.startswith("https://")
+    thumbnail = card.thumbnail if secure else ""
+    track = card.track
+    return {
+        "kind": card.kind,
+        "ref": card.ref,
+        "title": card.title,
+        "subtitle": card.subtitle,
+        "thumbnail": thumbnail,
+        "track": track_view(track) | {"thumbnail": thumbnail} if track is not None else None,
     }
 
 

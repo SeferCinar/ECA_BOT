@@ -134,7 +134,7 @@ class Playlists:
             if await self._store.find(guild_id, name) is not None:
                 raise UserError(_TAKEN)
             tracks, _ = await self._fetch(list_id)
-            if not await self._store.create(guild_id, name, _address(list_id)):
+            if not await self._store.create(guild_id, name, list_address(list_id)):
                 raise UserError(_TAKEN)
             self._tell("link", guild_id, name, actor, len(tracks))
             return name
@@ -341,7 +341,7 @@ def _list_id(url: str) -> str:
     raise UserError(_NO_LIST_LINK)
 
 
-def _address(list_id: str) -> str:
+def list_address(list_id: str) -> str:
     """The one address that is stored for a list or album, however it was pasted."""
     if list_id.startswith("MPRE"):
         return f"https://music.youtube.com/browse/{list_id}"

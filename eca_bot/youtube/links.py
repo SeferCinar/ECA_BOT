@@ -45,6 +45,7 @@ _LOCAL_NETWORKS = tuple(
 )
 _VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 _LIST_ID = re.compile(r"[A-Za-z0-9_-]+")
+_MAX_LIST_ID = 100  # characters, more than twice those of the longest known ones
 
 
 def parse(text: str) -> Video | Collection | OtherUrl | Text:
@@ -66,6 +67,11 @@ def parse(text: str) -> Video | Collection | OtherUrl | Text:
     if host in YOUTUBE_HOSTS:
         return _youtube(url, host) or OtherUrl(link)
     return OtherUrl(link)
+
+
+def is_list_id(text: str) -> bool:
+    """Whether this could be the id of a playlist or an album."""
+    return len(text) <= _MAX_LIST_ID and _LIST_ID.fullmatch(text) is not None
 
 
 def host_of(url: str) -> str:

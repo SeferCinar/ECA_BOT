@@ -12,7 +12,7 @@ from fakes import settle
 from eca_bot.core.events import EventBus
 from eca_bot.model import Priority, Track
 from eca_bot.youtube import client
-from eca_bot.youtube.client import Access, YouTube
+from eca_bot.youtube.client import Access, Card, Section, YouTube
 from eca_bot.youtube.errors import YouTubeError
 
 FAKE = [sys.executable, "-I", "-S", str(Path(__file__).with_name("fake_worker.py"))]
@@ -636,6 +636,46 @@ async def test_answers_become_model_objects(start):
     assert (started.op, started.data) == ("op1", {"name": "resolve"})
     assert finished.kind == "youtube_job_finished" and finished.op == "op1"
     assert finished.data["name"] == "resolve" and finished.data["seconds"] >= 0
+
+
+async def test_cards(start):
+    youtube = start()
+    (home,) = await youtube.home()
+    assert isinstance(home, Section) and home.title == "Row"
+    song_card, album = home.cards
+    assert album == Card("album", "MPREb_x", "Album", "x", "https://t", None)
+    track = song_card.track
+    assert isinstance(track, Track) and track.title == "Song"
+    assert song_card == Card("song", track.key, track.title, track.artist, track.thumbnail, track)
+    found = await youtube.find("q", "albums")
+    assert [card.kind for card in found] == ["song", "album"]
+    assert found[1].subtitle == "albums 20"
+    assert [job.data["name"] for job in of_kind(youtube, "youtube_job_started")] == ["home", "find"]
+
+
+async def test_malformed_cards_are_a_youtube_error(start):
+    with pytest.raises(YouTubeError, match="unexpected answer"):
+        await start().find("malformed", "songs")
+
+
+async def test_browsing_waits_for_songs(start, tmp_path):
+    """Those to be played and those of /play, but not the ones that may be needed later."""
+    youtube = start(slots=1)
+    blocker = await hold(youtube, tmp_path / "go")
+    tasks = [await ask(youtube, "later", Priority.PREFETCH)]
+    for work in (
+        youtube.home(),
+        youtube.find("x", "songs"),
+        youtube.collection("PLx", 5, Priority.BROWSE),
+        youtube.search("x"),
+        youtube.resolve(song("now")),
+    ):
+        tasks.append(asyncio.create_task(work))
+        await asyncio.sleep(0)
+    (tmp_path / "go").touch()
+    await asyncio.gather(blocker, *tasks)
+    started = [event.data["name"] for event in of_kind(youtube, "youtube_job_started")]
+    assert started == ["search", "resolve", "search", "home", "find", "collection", "resolve"]
 
 
 async def test_long_answer(start):

@@ -18,6 +18,11 @@ def track(title):
     return {"key": "yt:x", "title": title, "artist": str(os.getpid())}
 
 
+def cards(subtitle):
+    album = {"ref": "MPREb_x", "title": "Album", "subtitle": subtitle, "thumbnail": "https://t"}
+    return [{"kind": "song", "track": track("Song")}, {"kind": "album"} | album]
+
+
 def start_child(path):
     """A program that outlives its worker. As in the real worker it only shares stderr."""
     child = subprocess.Popen(
@@ -98,6 +103,10 @@ def answer(number, op, args):
         ok = {"url": "https://a/v", "headers": {"A": "b"}, "track": track(text), "expires_at": 9.0}
     elif op == "check":
         ok = {"problem": os.environ.get("ECA_TEST_PROBLEM") or None, "login": True}
+    elif op == "home":
+        ok = {"sections": [{"title": "Row", "cards": cards("x")}]}
+    elif op == "find":
+        ok = {"cards": cards(f"{args['kind']} {args['limit']}")}
     else:
         ok = {"title": "List", "tracks": tracks}
     send(json.dumps({"id": number, "ok": ok, **extra}))

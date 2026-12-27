@@ -50,8 +50,9 @@ class Priority(IntEnum):
 
     NOW = 0
     USER = 1
-    PREFETCH = 2
-    BACKGROUND = 3
+    BROWSE = 2  # somebody waits, but no song does
+    PREFETCH = 3
+    BACKGROUND = 4
 
 
 @dataclass(frozen=True, slots=True)

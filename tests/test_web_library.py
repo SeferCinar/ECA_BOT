@@ -1,6 +1,7 @@
 """Playlists, the history and the music folder over the API, with a real database and folder."""
 
 import asyncio
+import gc
 import json
 import os
 import threading
@@ -19,15 +20,17 @@ from eca_bot.core.playlists import Playlists
 from eca_bot.core.settings import Settings
 from eca_bot.core.texts import UNEXPECTED
 from eca_bot.core.tracks import public_key
-from eca_bot.model import Requester, Track
+from eca_bot.model import Priority, Requester, Track
 from eca_bot.storage import library as library_module
 from eca_bot.storage.db import Database
 from eca_bot.storage.history import History
 from eca_bot.storage.playlists import PlaylistStore
+from eca_bot.web import api_library
 from eca_bot.web.catalog import Catalog
 from eca_bot.web.interfaces import Guild, Parts
 from eca_bot.web.server import make_app
 from eca_bot.web.views import track_view
+from eca_bot.youtube.client import Card, Section
 from eca_bot.youtube.errors import TEXTS, YouTubeError
 
 GUILD = 5
@@ -38,8 +41,37 @@ SIGNED = "https://x.example/a.mp3?sig=geheim"
 AYSE = {"Cf-Access-Authenticated-User-Email": "ayse@example.com"}
 
 
+ALBUM = Card("album", "MPREb_x", "<b>Albüm</b>", "Album · Biri", "https://t/x", None)
+
+
+def song_card(name):
+    track = Track(f"yt:{name}", name, "Sanatçı", 200, f"https://y/{name}", "https://t/song")
+    return Card("song", track.key, track.title, track.artist, track.thumbnail, track)
+
+
 def tracks(*names):
     return [Track(f"yt:{name}", name, "Sanatçı", 200) for name in names]
+
+
+class Browsable(FakeYouTube):
+    """`home_page` and `cards` are results as well."""
+
+    def __init__(self):
+        super().__init__()
+        self.home_page = [Section("Senin için", [song_card("A"), ALBUM])]
+        self.cards = [song_card("A")]
+
+    async def home(self):
+        self.asked.append("home")
+        return await self._give(self.home_page)
+
+    async def find(self, query, kind, limit=20):
+        self.asked.append((query, kind))
+        return await self._give(self.cards)
+
+    async def collection(self, ref, limit=500, priority=Priority.USER):
+        self.priority = priority
+        return await super().collection(ref, limit)
 
 
 class Site:
@@ -48,7 +80,7 @@ class Site:
     async def start(self, folder, files):
         self.db = await Database.open(folder / "bot.db")
         self.rig = Rig()
-        self.youtube = self.rig.player._loads._resolver = FakeYouTube()
+        self.youtube = self.rig.player._loads._resolver = Browsable()
         self.settings = Settings(MemoryStore(), self.rig.bus)
         self.commands = Commands(
             self.youtube, self.rig.bus, lambda guild_id: self.rig.player, self.settings, files
@@ -474,3 +506,240 @@ async def test_two_panels_move_songs_at_once(site):
         )
     )
     assert sorted(await site.titles("Yaz"), key=int) == [str(number) for number in range(50)]
+
+
+# --- YouTube Music ---
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The time as the kept answers see it."""
+
+    class Clock:
+        now = 1000.0
+
+        def monotonic(self):
+            return self.now
+
+    clock = Clock()
+    monkeypatch.setattr(api_library, "time", clock)
+    return clock
+
+
+async def search(site, q, **params):
+    status, answer = await site.get("explore/search", q=q, **params)
+    assert status == 200, answer
+    return [card["title"] for card in answer["cards"]]
+
+
+async def test_home_page_for_the_panel(site):
+    track = song_card("A").track
+    assert await site.get("explore/home") == (
+        200,
+        {
+            "sections": [
+                {
+                    "title": "Senin için",
+                    "cards": [
+                        {
+                            "kind": "song",
+                            "ref": "yt:A",
+                            "title": "A",
+                            "subtitle": "Sanatçı",
+                            "thumbnail": "https://t/song",
+                            "track": track_view(track),
+                        },
+                        {
+                            "kind": "album",
+                            "ref": "MPREb_x",
+                            "title": "<b>Albüm</b>",
+                            "subtitle": "Album · Biri",
+                            "thumbnail": "https://t/x",
+                            "track": None,
+                        },
+                    ],
+                }
+            ]
+        },
+    )
+    assert (await site.get("explore/home", guild=7))[0] == 404
+
+
+@pytest.mark.parametrize("address", ["http://t/x", "javascript:alert(1)", "//t/x", "https://a b"])
+async def test_thumbnails_are_https(site, address):
+    track = Track("yt:A", "A", thumbnail=address)
+    site.youtube.cards = [
+        Card("song", track.key, "A", "", address, track),
+        Card("album", "MPREb_x", "B", "", address, None),
+    ]
+    _, answer = await site.get("explore/search", q="a")
+    song, album = answer["cards"]
+    assert song["thumbnail"] == song["track"]["thumbnail"] == album["thumbnail"] == ""
+
+
+async def test_home_is_asked_once_an_hour(site, clock):
+    first = await site.get("explore/home")
+    clock.now += 3599
+    assert await site.get("explore/home", guild=6) == first
+    assert site.youtube.asked == ["home"]
+    clock.now += 1
+    site.youtube.home_page = [Section("Yeni", [ALBUM])]
+    assert (await site.get("explore/home"))[1]["sections"][0]["title"] == "Yeni"
+    assert site.youtube.asked == ["home"] * 2
+
+
+async def test_search_is_kept_ten_minutes(site, clock):
+    assert await search(site, " Gül  Pembe\u200b ") == ["A"]
+    clock.now += 599
+    site.youtube.cards = [song_card("B")]
+    # The same for whoever types it.
+    assert await search(site, "GUL PEMBE", kind="songs") == ["A"]
+    assert site.youtube.asked == [("Gül Pembe", "songs")]
+    assert await search(site, "gül pembe", kind="albums") == ["B"]
+    clock.now += 1
+    assert await search(site, "gül pembe") == ["B"]
+    assert site.youtube.asked[1:] == [("gül pembe", "albums"), ("gül pembe", "songs")]
+
+
+async def test_only_the_last_searches_are_kept(site, clock):
+    for number in range(51):
+        await search(site, f"q{number}")
+    await search(site, "q1")
+    assert len(site.youtube.asked) == 51
+    await search(site, "q0")
+    assert len(site.youtube.asked) == 52
+
+
+@pytest.mark.parametrize("path", ["explore/home", "explore/search"])
+async def test_failure_is_not_kept(site, path):
+    good = site.youtube.home_page, site.youtube.cards
+    site.youtube.home_page = site.youtube.cards = YouTubeError("network", "x")
+    assert await site.get(path, q="a") == (400, {"error": TEXTS["network"]})
+    assert site.told == [(path.replace("/", "_"), "Panel")]
+    site.youtube.home_page, site.youtube.cards = good
+    assert (await site.get(path, q="a"))[0] == 200
+    assert len(site.youtube.asked) == 2
+
+
+@pytest.mark.parametrize("outcome", ["answer", "failure"])
+async def test_same_question_at_the_same_time(site, outcome):
+    site.youtube.cards = asyncio.get_running_loop().create_future()
+    asking = [asyncio.create_task(site.get("explore/search", q=q)) for q in ("Gül", "gul", "GÜL")]
+    async with asyncio.timeout(5):
+        while not site.youtube.asked:
+            await asyncio.sleep(0.001)
+    await asyncio.sleep(0.05)  # for the others
+    site.youtube.cards.set_result(
+        [song_card("A")] if outcome == "answer" else YouTubeError("timeout", "x")
+    )
+    answers = await asyncio.gather(*asking)
+    assert len(site.youtube.asked) == 1
+    assert [status for status, _ in answers] == [200 if outcome == "answer" else 400] * 3
+    assert answers[0] == answers[1] == answers[2]
+
+
+@pytest.mark.parametrize("outcome", ["answer", "failure"])
+async def test_question_survives_whoever_asked_it(caplog, outcome):
+    answers, asked = api_library.Answers(60, 5), []
+    ready = asyncio.get_running_loop().create_future()
+
+    async def ask():
+        asked.append(1)
+        return await ready
+
+    first = asyncio.create_task(answers.get("q", ask))
+    await settle()
+    first.cancel()
+    await settle()
+    assert first.cancelled()
+    if outcome == "failure":  # nobody is left to hear of it
+        ready.set_exception(YouTubeError("other", "x"))
+        await settle()
+        del first
+        gc.collect()
+        assert "never retrieved" not in caplog.text
+        return
+    second = asyncio.create_task(answers.get("q", ask))
+    await settle()
+    ready.set_result("found")
+    assert await second == "found" == await answers.get("q", ask)
+    assert asked == [1]
+
+
+async def test_answers_that_are_over_take_no_memory(clock):
+    answers = api_library.Answers(60, 50)
+
+    async def ask():
+        return "found"
+
+    for number in range(5):
+        await answers.get(number, ask)
+    clock.now += 60
+    await answers.get("new", ask)
+    assert len(answers._kept) == 1
+
+
+async def test_song_from_a_search_can_be_queued(site):
+    _, answer = await site.get("explore/search", q="a")
+    key = answer["cards"][0]["track"]["key"]
+    assert (await site.post("queue", key=key))[0] == 200
+    assert site.rig.player.queue.items[0].track == song_card("A").track
+    # Also if the catalog has forgotten it since, but the answer is still kept.
+    site.catalog._shown.clear()
+    await search(site, "a")
+    await site.get("explore/home")
+    assert site.catalog._shown == {key: song_card("A").track}
+    assert site.youtube.asked == [("a", "songs"), "home"]
+
+
+async def test_broken_questions(site):
+    for path, params in (
+        ("search", {}),
+        ("search", {"q": " \u200b "}),
+        ("search", {"q": "x" * 201}),
+        ("search", {"q": "x", "kind": "artists"}),
+        ("search", {"q": "x", "kind": ""}),
+        ("collection", {}),
+        ("collection", {"ref": "VL"}),
+        ("collection", {"ref": "PL1&x=2"}),
+        ("collection", {"ref": "../PL1"}),
+        ("collection", {"ref": "https://www.youtube.com/playlist?list=PL1"}),
+        ("collection", {"ref": "PL1\n"}),
+        ("collection", {"ref": "PLş"}),
+        ("collection", {"ref": "P" * 101}),
+    ):
+        status, answer = await site.get(f"explore/{path}", **params)
+        assert status == 400 and answer["error"] != UNEXPECTED, params
+    for path in ("search", "collection"):
+        assert (await site.get(f"explore/{path}", guild=7, q="x", ref="PL1"))[0] == 404
+    assert site.youtube.asked == [] and site.told == []
+
+
+async def test_songs_of_a_collection(site):
+    site.youtube.lists["MPREb_x"] = ("<b>Albüm</b>", tracks("A", "B"))
+    status, answer = await site.get("explore/collection", ref="MPREb_x")
+    assert (status, answer) == (
+        200,
+        {
+            "ref": "MPREb_x",
+            "title": "<b>Albüm</b>",
+            "link": "https://music.youtube.com/browse/MPREb_x",
+            "cut": False,
+            "songs": [track_view(track) for track in tracks("A", "B")],
+        },
+    )
+    assert site.youtube.priority is Priority.BROWSE
+    assert (await site.post("queue", key="yt:B"))[0] == 200
+    assert site.rig.queued == ["B"]
+    # The link is one for everything that takes links.
+    await site.change("import", name="Yaz", url=answer["link"])
+    assert await site.titles("Yaz") == ["A", "B"]
+
+    site.youtube.lists["PL1"] = ("", tracks(*map(str, range(501))))
+    _, answer = await site.get("explore/collection", ref="VLPL1")
+    assert (answer["ref"], answer["link"], answer["cut"]) == ("PL1", LIST, True)
+    assert len(answer["songs"]) == 500
+    site.youtube.lists["PL1"] = YouTubeError("unavailable", "x")
+    expected = (400, {"error": TEXTS["unavailable"]})
+    assert await site.get("explore/collection", ref="PL1") == expected
+    assert site.told[-1] == ("explore_collection", "Panel")
