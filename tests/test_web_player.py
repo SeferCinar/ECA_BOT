@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import pytest
@@ -26,6 +27,7 @@ from eca_bot.web.views import item_view, player_view, track_view
 GUILD = 5
 ID = "dQw4w9WgXcQ"
 SIGNED = "https://x.example/a.mp3?sig=geheim"
+SIGNED_PATH = "https://x.example/hls/signature/geheim/a.m3u8"
 
 
 class Panel:
@@ -157,6 +159,11 @@ async def test_play(playing):
         {"count": 2, "title": "Listem", "position": 4, "connected": True, "paused": True},
     )
     assert (await playing.post("play", {"text": " "}))[0] == 400
+    assert (await playing.post("play", {"text": "x" * 2000}))[0] == 200
+    asked = len(playing.rig.youtube.asked)
+    status, answer = await playing.post("play", {"text": "x" * 2001})
+    assert status == 400 and "2000" in answer["error"]
+    assert len(playing.rig.youtube.asked) == asked
     assert (await playing.post("play", {}))[0] == 400
 
 
@@ -212,12 +219,61 @@ async def test_unknown_video_is_played_as_a_link(panel):
     assert (await panel.post("queue", {"key": f"yt:{ID}"}))[0] == 200
     (item,) = panel.rig.player.queue.items
     assert item.track.url == f"https://www.youtube.com/watch?v={ID}"
-    assert [data["action"] for data in panel.commands] == ["play"]
+    assert item.track.title == item.track.url  # so the worker fills in the real one
 
     known = Track(f"yt:{ID}", "Bilinen", url="https://youtu.be/x")
     panel.catalog.remember([known])
     await panel.post("queue", {"key": f"yt:{ID}"})
     assert panel.rig.player.queue.items[-1].track is known
+
+
+@pytest.mark.parametrize("known", [False, True])
+async def test_waiting_video_without_details_is_looked_up(playing, known):
+    link, key = f"https://www.youtube.com/watch?v={ID}", f"yt:{ID}"
+    if known:
+        await playing.store_track(Track(key, link, url=link))
+    full = Track(key, "Başlık", "Sanatçı", 200, link)
+    playing.rig.youtube.results[key] = stream_of(full)
+    assert (await playing.post("queue", {"key": key}))[0] == 200
+    await settle()
+    assert playing.rig.player.queue.items[-1].track == full
+
+
+async def test_songs_are_queued_in_the_order_of_the_requests(panel, monkeypatch):
+    """However long it takes to find each of them."""
+    slow, quick = Track("file:Yavas.mp3", "Yavaş", source="file"), Track(f"yt:{ID}", "Hızlı")
+    asked, go = asyncio.Event(), asyncio.Event()
+
+    async def find(key):
+        if key == quick.key:
+            return quick
+        asked.set()
+        await go.wait()
+        return slow
+
+    monkeypatch.setattr(panel.catalog, "find", find)
+    first = asyncio.create_task(panel.post("queue", {"key": slow.key}))
+    await asyncio.wait_for(asked.wait(), 5)
+    second = asyncio.create_task(panel.post("queue", {"key": quick.key}))
+    await asyncio.sleep(0.05)
+    assert not second.done() and panel.rig.queued == []
+    go.set()
+    assert [status for status, _ in await asyncio.gather(first, second)] == [200, 200]
+    assert panel.rig.queued == ["Yavaş", "Hızlı"]
+
+
+@pytest.mark.parametrize(
+    "address", ["http://127.0.0.1/x", "http://192.168.1.1/x", "http://[x", "file:///etc/passwd", ""]
+)
+async def test_stored_local_address_is_refused(panel, address):
+    """The import from v1 takes over addresses that nobody checked."""
+    track = Track(f"url:{address}", "Yerel", url=address)
+    await panel.store_track(track)
+    for _ in range(2):  # from the database, then from memory
+        status, answer = await panel.post("queue", {"key": track_view(track)["key"]})
+        assert status == 400 and "Bu adres açılamaz" in answer["error"]
+        panel.catalog.remember([track])
+    assert panel.rig.player.queue.items == []
 
 
 async def test_song_with_a_signed_address_is_found_again(panel):
@@ -269,15 +325,19 @@ async def test_save_from_the_queue(playing):
 # --- Views ---
 
 
-async def test_views_hide_signed_addresses(panel):
-    track = Track(f"url:{SIGNED}", SIGNED, url=SIGNED, thumbnail=f"{SIGNED}&w=5", duration=200)
+@pytest.mark.parametrize(
+    ("address", "title"),
+    [(SIGNED, "x.example/a.mp3"), (SIGNED_PATH, "x.example/hls/signature/.../a.m3u8")],
+)
+async def test_views_hide_signed_addresses(panel, address, title):
+    track = Track(f"url:{address}", address, url=address, thumbnail=address, duration=200)
     item = QueueItem(track, Requester(1, "Ali"), stream=stream_of(track))
     await panel.rig.play(item)
     views = [track_view(track), item_view(item), player_view(panel.rig.player)]
-    _, answer = await panel.post("play", {"text": SIGNED})
+    _, answer = await panel.post("play", {"text": address})
     told = json.dumps([*views, answer])
     assert "geheim" not in told and "https://audio/" not in told
-    assert views[0]["title"] == answer["title"] == "x.example/a.mp3"
+    assert views[0]["title"] == answer["title"] == title
     assert views[0]["link"] == views[0]["thumbnail"] == ""
 
 

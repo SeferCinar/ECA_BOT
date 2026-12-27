@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Iterable
 
+from eca_bot.core.commands import require_playable_address
 from eca_bot.core.errors import UserError
 from eca_bot.core.tracks import public_key
 from eca_bot.model import Track
@@ -16,8 +17,7 @@ _UNKNOWN = "❌ Bot bu şarkıyı artık tanımıyor, adıyla ya da linkiyle ekl
 
 
 class Catalog:
-    """Browsers only send keys, those of track_view(): the address of a song, which nobody checks
-    when it is queued, always is one that the bot found itself."""
+    """Browsers only send keys, those of track_view(), and never the address of a song."""
 
     def __init__(self, history: History, library: Library) -> None:
         self._history = history
@@ -33,13 +33,15 @@ class Catalog:
             del self._shown[next(iter(self._shown))]
 
     async def find(self, key: str) -> Track:
-        """The song with this key. Raises a UserError if it is not known."""
+        """The song with this key. Raises a UserError if it is not known or may not be played."""
         track = self._shown.get(key) or await self._stored(key)
         if key.startswith(KEY_PREFIX):
             name = key.removeprefix(KEY_PREFIX)
             return await self._file(track or Track(key, name, source="file"))
         if track is None:
             raise UserError(_UNKNOWN)
+        if track.key.startswith("url:"):  # those imported from v1 were never checked
+            require_playable_address(track.url)
         return track
 
     async def _stored(self, key: str) -> Track | None:

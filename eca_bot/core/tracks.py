@@ -3,6 +3,7 @@
 import hashlib
 import re
 
+from eca_bot.core.redact import redact
 from eca_bot.model import Track
 from eca_bot.youtube.links import YOUTUBE_HOSTS
 
@@ -17,8 +18,9 @@ def is_address(text: str) -> bool:
 def public_address(address: str) -> tuple[str, bool]:
     """A link as everybody may see it, and whether it may be clickable.
 
-    Whoever pasted a link may not know that its query or its user part is a key to the file.
-    Such a link is only named, without "https://", or Discord would make it clickable.
+    Whoever pasted a link may not know that its query, its user part or a signature in
+    its path is a key to the file. Such a link is only named, without "https://", or Discord
+    would make it clickable.
     """
     scheme, _, rest = address.partition("://")
     if rest.split("/")[0].lower() in YOUTUBE_HOSTS:
@@ -27,8 +29,10 @@ def public_address(address: str) -> tuple[str, bool]:
     rest, query, _ = rest.partition("?")
     host, slash, path = rest.partition("/")
     user, at, host = host.rpartition("@")
-    if query or at:
-        return f"{host}{slash}{path}", False
+    named = f"{host}{slash}{path}"
+    shown = redact(named)
+    if query or at or shown != named:
+        return shown, False
     return f"{scheme}://{rest}", True
 
 

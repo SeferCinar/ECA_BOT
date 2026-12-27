@@ -142,9 +142,6 @@ class Commands:
                 raise UserError(_NO_LISTS)
             title, tracks = await self._find(text)
             added = await self._add(call, earlier, tracks, title)
-            # At position 0 the player asks for it right now.
-            if _is_bare_link(title, tracks) and added.position and not self._closed:
-                self._start_look_up(self.player(guild_id), added.items[0])
             if download:
                 self._saves.add(self.player(guild_id), added.items[0])
             return added
@@ -179,10 +176,9 @@ class Commands:
             case links.Collection(ref):
                 return await self._youtube.collection(ref, COLLECTION_LIMIT)
             case links.Video(video_id):
-                link = f"https://www.youtube.com/watch?v={video_id}"
-                return None, [_bare_link(f"yt:{video_id}", link)]
+                return None, [bare_video(video_id)]
             case links.OtherUrl(link):
-                _require_playable_address(link)
+                require_playable_address(link)
                 return None, [_bare_link(f"url:{link}", link)]
 
     async def add_track(self, guild_id: int, track: Track, actor: Actor) -> Added:
@@ -264,6 +260,9 @@ class Commands:
         player.add(items)
         waiting = player.queue.items
         position = waiting.index(items[0]) + 1 if items[0] in waiting else 0
+        # At position 0 the player asks for it right now.
+        if _is_bare_link(title, tracks) and position and not self._closed:
+            self._start_look_up(player, items[0])
         return Added(
             items, player.state is State.PAUSED, player.output is not None, position, title
         )
@@ -443,18 +442,27 @@ def parse_seek(text: str, current: float) -> float:
     return value
 
 
+def bare_video(video_id: str) -> Track:
+    """A video of which only the id is known. When it is queued, it is looked up."""
+    return _bare_link(f"yt:{video_id}", f"https://www.youtube.com/watch?v={video_id}")
+
+
 def _bare_link(key: str, link: str) -> Track:
     """A link that was not looked up yet: the worker fills in a title that is the address."""
     return Track(key, title=link, url=link)
 
 
 def _is_bare_link(title: str | None, tracks: list[Track]) -> bool:
-    """Is what _find() gave a single link? In a list too a song can be called like its address."""
+    """Is it one link not looked up yet? In a list too a song can be called like its address."""
     return title is None and tracks[0].title == tracks[0].url
 
 
-def _require_playable_address(link: str) -> None:
-    host = links.host_of(link)
+def require_playable_address(link: str) -> None:
+    """Raises a UserError for an address that is not public or that soon stops working."""
+    try:
+        host = links.host_of(link)
+    except ValueError:
+        host = ""
     if not links.is_public(host):
         raise UserError("🚫 Bu adres açılamaz, herkese açık bir link yapıştır!")
     if host == "googlevideo.com" or host.endswith(".googlevideo.com"):

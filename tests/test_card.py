@@ -684,6 +684,7 @@ async def test_card_hides_the_query_of_a_link(rig):
         ("https://ali:geheim@example.com/a", "example.com/a"),
         ("https://example.com/" + "a" * 90 + "?geheim", "example.com/" + "a" * 87 + "…"),
         ("http://[geheim?x", r"\[geheim"),
+        ("https://example.com/sig/geheim/a.m3u8", "example.com/sig/.../a.m3u8"),
         ("https://example.com/a#geheim", "<https://example.com/a>"),
         ("https://example.com/a", "<https://example.com/a>"),
         ("https://youtu.be/x?t=5", "<https://youtu.be/x?t=5>"),
