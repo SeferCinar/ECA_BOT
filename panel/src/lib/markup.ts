@@ -34,6 +34,11 @@ export function pieces(text: string): Piece[] {
   return found;
 }
 
+/** A title or a name for the middle of such a text: its own signs stay signs. */
+export function escaped(name: string): string {
+  return name.replace(/[\\`*]/g, "\\$&");
+}
+
 /** Whether the bold text that would begin at `start` also ends, and is not empty. */
 function closes(text: string, start: number): boolean {
   for (const match of text.slice(start).matchAll(SIGNS)) {

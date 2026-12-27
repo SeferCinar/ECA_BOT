@@ -12,6 +12,8 @@
   import PlayButton from "./PlayButton.svelte";
   import Seek from "./Seek.svelte";
   import Sound from "./Sound.svelte";
+  import Tuning from "./Tuning.svelte";
+  import Voice from "./Voice.svelte";
 
   const player = $derived(live.player);
   const track = $derived(player?.current?.track);
@@ -69,6 +71,8 @@
       <Seek />
       <Controls />
       <Sound />
+      <Tuning />
+      <Voice />
       <button class="quiet" onclick={() => (isOpen = false)}>Kapat</button>
     </div>
   </Dialog>

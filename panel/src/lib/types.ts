@@ -93,6 +93,42 @@ export interface Bootstrap {
   max_crossfade: number;
 }
 
+/** Something that YouTube Music shows. The same one can come twice in one answer. */
+export interface Card {
+  kind: "song" | "album" | "playlist";
+  /** Of an album or a playlist: for explore/collection. */
+  ref: string;
+  title: string;
+  subtitle: string;
+  thumbnail: string;
+  /** Only of a song. */
+  track: Track | null;
+}
+
+export interface Section {
+  title: string;
+  cards: Card[];
+}
+
+/** An album or a playlist of YouTube. */
+export interface Collection {
+  ref: string;
+  title: string;
+  link: string;
+  /** It has more songs than these. */
+  cut: boolean;
+  songs: Track[];
+}
+
+/** A list of this server. */
+export interface Playlist {
+  name: string;
+  /** The songs of a linked one are those that YouTube has. */
+  kind: "saved" | "linked";
+  link: string | null;
+  count: number | null;
+}
+
 /** What a page has to ask for again when it changed. */
 export type Change = "playlists" | "settings" | "library" | "events";
 

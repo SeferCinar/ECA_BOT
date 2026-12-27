@@ -32,7 +32,9 @@ export function hrefOf(page: Page, query: Record<string, string> = {}): string {
   return `#/${page}${text && `?${text}`}`;
 }
 
+let last = 0; // number of an entry
 let current = $state.raw<Route>(parse(globalThis.location?.hash ?? ""));
+let entry = $state(globalThis.window ? entryNow() : 0);
 
 export const route = {
   get page() {
@@ -41,6 +43,32 @@ export const route = {
   get query() {
     return current.query;
   },
+  /** Names this step in the history of the browser. Going back leads to the same number. */
+  get entry() {
+    return entry;
+  },
 };
 
-globalThis.window?.addEventListener("hashchange", () => (current = parse(location.hash)));
+/** Go to an address of hrefOf() without a link. `instead`: "back" will not lead here again. */
+export function go(href: string, instead = false): void {
+  if (instead) history.replaceState(history.state, "", href);
+  else history.pushState(null, "", href);
+  arrive(); // nothing else tells of it
+}
+
+function arrive(): void {
+  current = parse(location.hash);
+  entry = entryNow();
+}
+
+function entryNow(): number {
+  const known: unknown = history.state?.entry;
+  if (typeof known === "number") return known;
+  // The time, so that no number of before the page was loaded again comes back.
+  const next = Math.max(Date.now(), last + 1);
+  last = next;
+  history.replaceState({ entry: next }, "");
+  return next;
+}
+
+globalThis.window?.addEventListener("hashchange", arrive);

@@ -6,6 +6,7 @@
   import { live } from "../lib/live.svelte";
   import { Moves } from "../lib/moves.svelte";
   import { besides, placeOf, stepOf, type Move, type Step } from "../lib/order";
+  import { songEntries } from "../lib/songs";
   import type { Item } from "../lib/types";
   import Confirm from "./Confirm.svelte";
   import type { MenuEntry } from "./Menu.svelte";
@@ -56,7 +57,8 @@
     void act("remove", { item_id: id });
   }
 
-  function entriesOf(id: string): MenuEntry[] {
+  function entriesOf(item: Item): MenuEntry[] {
+    const { id } = item;
     // The queue can change while the menu is open, so the place counts when one is chosen.
     const go = (step: Step) => () => {
       const next = stepOf(shown, id, step);
@@ -66,6 +68,7 @@
       { label: "En üste al", disabled: !stepOf(shown, id, "top"), onselect: go("top") },
       { label: "Yukarı", disabled: !stepOf(shown, id, "up"), onselect: go("up") },
       { label: "Aşağı", disabled: !stepOf(shown, id, "down"), onselect: go("down") },
+      ...songEntries(item.track, item),
       { label: "Kaldır", onselect: () => remove(id) },
     ];
   }
@@ -92,7 +95,7 @@
           style:transform={drag.transformOf(index)}
           onpointerdown={(event) => drag.press(event, item.id)}
         >
-          <QueueRow {item} start={starts[index] ?? null} entries={() => entriesOf(item.id)} />
+          <QueueRow {item} start={starts[index] ?? null} entries={() => entriesOf(item)} />
         </li>
       {/each}
     </ol>

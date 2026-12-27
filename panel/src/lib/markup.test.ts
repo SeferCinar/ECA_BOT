@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { pieces } from "./markup";
+import { escaped, pieces } from "./markup";
 
 const plain = (text: string) => ({ text, bold: false, code: false });
 const bold = (text: string) => ({ text, bold: true, code: false });
@@ -32,3 +32,12 @@ test("inside of code everything is as it is written", () => {
 });
 
 test("nothing", () => expect(pieces("")).toEqual([]));
+
+test("a name keeps its signs", () => {
+  for (const name of ["**a** `b`", "a\\", "\\*", "***", "`"]) {
+    expect(pieces(`**${escaped(name)}** x`)).toEqual([
+      { text: name, bold: true, code: false },
+      { text: " x", bold: false, code: false },
+    ]);
+  }
+});

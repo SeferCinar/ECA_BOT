@@ -1,5 +1,7 @@
-import { expect, test } from "vitest";
-import { hrefOf, parse } from "./route.svelte";
+import { afterEach, expect, test, vi } from "vitest";
+import { go, hrefOf, parse, route } from "./route.svelte";
+
+afterEach(() => void vi.unstubAllGlobals());
 
 test("the address names the page", () => {
   expect(parse("#/logs").page).toBe("logs");
@@ -16,4 +18,35 @@ test("names of lists survive the address", () => {
     expect(route.query.get("name")).toBe(name);
   }
   expect(parse("#/playlist?name=%E0%A4%A").page).toBe("playlist"); // broken by hand
+});
+
+test("going somewhere shows it at once, as a new entry or instead of this one", () => {
+  const entries: { state: unknown; hash: string }[] = [{ state: null, hash: "" }];
+  const location = {
+    get hash() {
+      return entries.at(-1)!.hash;
+    },
+  };
+  const history = {
+    get state() {
+      return entries.at(-1)!.state;
+    },
+    pushState: (state: unknown, _: string, hash: string) => entries.push({ state, hash }),
+    replaceState: (state: unknown, _: string, hash = location.hash) =>
+      entries.splice(-1, 1, { state, hash }),
+  };
+  vi.stubGlobal("location", location);
+  vi.stubGlobal("history", history);
+
+  go(hrefOf("explore", { q: "tar" }));
+  expect(route.page).toBe("explore");
+  const { entry } = route;
+  go(hrefOf("explore", { q: "tarkan" }), true);
+  expect(route.query.get("q")).toBe("tarkan");
+  expect(route.entry).toBe(entry);
+  expect(entries).toHaveLength(2);
+
+  go(hrefOf("collection", { ref: "PL" }));
+  expect(route.entry).not.toBe(entry);
+  expect(entries).toHaveLength(3);
 });

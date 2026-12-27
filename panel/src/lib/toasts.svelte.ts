@@ -28,8 +28,14 @@ export function say(text: string): void {
 /** Tell what went wrong with a request. */
 export function fail(error: unknown): void {
   if (error instanceof SessionExpired) return; // the strip at the top tells it, and stays
-  if (!(error instanceof ApiError)) console.error(error);
-  add(error instanceof ApiError ? error.message : "Beklenmeyen bir hata oluştu, tekrar dene.", true);
+  add(textOf(error), true);
+}
+
+/** What went wrong with a request, in words for the page. */
+export function textOf(error: unknown): string {
+  if (error instanceof ApiError || error instanceof SessionExpired) return error.message;
+  console.error(error);
+  return "Beklenmeyen bir hata oluştu, tekrar dene.";
 }
 
 export function dismiss(id: number): void {

@@ -196,6 +196,28 @@ a {
   color: var(--bg);
 }
 
+/* A line to type in. */
+.field {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--touch);
+  padding: 0 16px;
+  border: 0;
+  border-radius: 23px;
+  background: var(--veil);
+}
+
+.field::placeholder {
+  color: var(--mute);
+  opacity: 1;
+}
+
+@media (any-pointer: coarse) {
+  .field {
+    font-size: 16px; /* iPhones zoom in on anything smaller */
+  }
+}
+
 /* A button that is only words, for what is seldom needed. */
 .quiet {
   min-height: var(--touch);

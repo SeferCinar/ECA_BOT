@@ -1,25 +1,29 @@
 <script lang="ts">
-  import type { Component } from "svelte";
+  import { untrack, type Component } from "svelte";
   import { live } from "./lib/live.svelte";
   import { runClock } from "./lib/now.svelte";
   import { PAGES, route, type Page } from "./lib/route.svelte";
   import { screen } from "./lib/screen.svelte";
+  import Collection from "./pages/Collection.svelte";
+  import Explore from "./pages/Explore.svelte";
   import More from "./pages/More.svelte";
   import Play from "./pages/Play.svelte";
   import Soon from "./pages/Soon.svelte";
   import Alerts from "./parts/Alerts.svelte";
+  import Asks from "./parts/Asks.svelte";
   import Backdrop from "./parts/Backdrop.svelte";
   import { dialogs } from "./parts/Dialog.svelte";
   import GuildPicker from "./parts/GuildPicker.svelte";
   import Nav from "./parts/Nav.svelte";
   import PlayerBar from "./parts/PlayerBar.svelte";
   import Queue from "./parts/Queue.svelte";
+  import SearchBox from "./parts/SearchBox.svelte";
   import Toasts from "./parts/Toasts.svelte";
 
   const pages: Record<Page, Component> = {
     play: Play,
-    explore: Soon,
-    collection: Soon,
+    explore: Explore,
+    collection: Collection,
     playlists: Soon,
     playlist: Soon,
     history: Soon,
@@ -34,9 +38,19 @@
   const hasGuild = $derived(live.guild !== "0");
   let main: HTMLElement;
 
+  // A page that is opened begins at its top, one that "back" leads to where it was left.
+  const places = new Map<number, number>();
+  let shown = untrack(() => route.entry);
+  $effect.pre(() => {
+    const { entry } = route;
+    if (entry !== shown) places.set(shown, main.scrollTop); // before it is taken away
+    shown = entry;
+  });
   $effect(() => {
-    void route.query; // another page, or the same one about something else
-    main.scrollTop = 0;
+    void route.query; // the same page can be about something else by now
+    const { entry } = route;
+    main.scrollTop = places.get(entry) ?? 0;
+    places.delete(entry);
   });
 </script>
 
@@ -49,7 +63,10 @@
 <div class="app">
   <Nav />
   <header>
-    <GuildPicker />
+    <div class="top">
+      {#if hasGuild}<SearchBox />{/if}
+      <GuildPicker />
+    </div>
     <Alerts />
   </header>
   <main bind:this={main}>
@@ -75,6 +92,7 @@
     <PlayerBar />
   {/if}
 </div>
+{#if hasGuild}<Asks />{/if}
 <!-- An open dialog has them itself, only there they can be seen and closed. -->
 {#if !dialogs.areOpen}<Toasts />{/if}
 
@@ -91,6 +109,13 @@
   header {
     grid-area: top;
     padding: 18px var(--edge) 0;
+  }
+
+  .top {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
   }
 
   main {
