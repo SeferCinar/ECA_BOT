@@ -123,6 +123,9 @@ def event_view(event: Event) -> dict[str, Any]:
         if (track := _track_in(value)) is not None
     }
     others = plain({name: value for name, value in data.items() if name not in songs})
+    if event.kind == "playlist_changed":
+        # By these the panel finds the list, and it shows them to the same people anyway.
+        others |= {name: data[name] for name in ("playlist", "old_name") if name in data}
     return {
         "ts": event.ts,
         "level": event.level,

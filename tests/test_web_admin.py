@@ -383,6 +383,18 @@ async def test_old_events_carry_no_secrets(site):
     assert view["data"]["track"]["title"] and view["data"]["other"] == {"title": "x"}
 
 
+def test_names_of_lists_are_told_as_they_are():
+    """The panel looks for the list by them. All else is cleaned as ever."""
+    old, new = "https://a.b/c?d=e", "Cookie: en iyiler"
+    names = {"playlist": new, "old_name": old}
+    about = {**names, "change": "rename", "note": new, "count": None}
+    told = event_view(Event(1.0, "info", "playlist_changed", f"{old} {new}", GUILD, None, about))
+    assert told["message"] == "https://a.b/c Cookie: ..."
+    assert told["data"] == {**about, "note": "Cookie: ..."}
+    other = event_view(Event(1.0, "info", "track_added", "x", GUILD, None, names))
+    assert other["data"] == {"playlist": "Cookie: ...", "old_name": "https://a.b/c"}
+
+
 async def test_levels_and_kinds(site):
     for level in ("debug", "info", "warning", "error"):
         site.bus.emit(f"of_{level}", level, level=level, guild_id=GUILD)

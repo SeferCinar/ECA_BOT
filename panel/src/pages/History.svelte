@@ -1,6 +1,7 @@
 <script lang="ts">
   import { whenOf } from "../lib/format";
   import { heard, openHistory, pageIn } from "../lib/history.svelte";
+  import { now } from "../lib/now.svelte";
   import { go, hrefOf, route } from "../lib/route.svelte";
   import Failure from "../parts/Failure.svelte";
   import FindField from "../parts/FindField.svelte";
@@ -14,9 +15,15 @@
 
   const answer = $derived(heard.answer);
   const songs = $derived(answer?.songs ?? []);
-  const notes = $derived(
-    songs.map(({ requester, ended_at }) => ({ when: whenOf(ended_at * 1000), who: requester })),
-  );
+  // They say "bugün", so they are written anew on another day.
+  const today = $derived(new Date(now.moment).toDateString());
+  const notes = $derived.by(() => {
+    void today;
+    return songs.map(({ requester, ended_at }) => ({
+      when: whenOf(ended_at * 1000),
+      who: requester,
+    }));
+  });
 
   const hrefOfPage = (page: number) =>
     hrefOf("history", { ...(q && { q }), ...(page > 1 && { page: `${page}` }) });

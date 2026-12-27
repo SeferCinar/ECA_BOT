@@ -40,11 +40,11 @@ export class Question<T> {
   }
 
   /** Something was changed from here: show it without asking. An answer that is on its way can be
-   * older than the change, so that one is asked for again. */
-  amend(change: (answer: T) => T): void {
+   * older than the change, so that one is asked for again, unless it `isKnown` to be right. */
+  amend(change: (answer: T) => T, isKnown = false): void {
     const answer = untrack(() => this.answer);
     if (answer !== null) this.answer = change(answer);
-    if (this.#isRunning && this.#fetch) void this.#run(this.#fetch, true);
+    if (this.#isRunning && this.#fetch && !isKnown) void this.#run(this.#fetch, true);
   }
 
   async #run(fetch: () => Promise<T>, isQuiet: boolean): Promise<void> {

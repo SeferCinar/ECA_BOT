@@ -58,3 +58,17 @@ test("the steps of the menu count when one is chosen", () => {
   entries[2]!.onselect();
   expect(send.mock.calls).toEqual([[{ id: "b", before: "c" }]]);
 });
+
+test("the focus goes to the menu of the row beside the one that is taken away", () => {
+  const focused: string[] = [];
+  const row = (id: string) => ({
+    querySelector: (selector: string) => ({
+      focus: () => focused.push(`${id} ${selector.includes("haspopup") ? "menu" : "song"}`),
+    }),
+  });
+  const sorted = sorting();
+  sorted.element = { children: [row("a"), row("b"), row("c")] } as unknown as HTMLElement;
+  sorted.leave("b");
+  sorted.leave("c");
+  expect(focused).toEqual(["c menu", "b menu"]);
+});

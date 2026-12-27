@@ -65,10 +65,11 @@ export class Sorting<T extends { id: string }> {
     return [entry("En üste al", "top"), entry("Yukarı", "up"), entry("Aşağı", "down")];
   }
 
-  /** Before a row is taken away with its button: the focus goes on to the one beside it. */
+  /** Before a row is taken away with its button: the focus goes on to the
+   * menu of the one beside it, where one more Enter adds nothing. */
   leave(id: string): void {
     const next = besides(this.shown, id);
     const row = this.element?.children[this.shown.findIndex((item) => item.id === next)];
-    row?.querySelector<HTMLElement>("button")?.focus();
+    row?.querySelector<HTMLElement>("[aria-haspopup]")?.focus();
   }
 }

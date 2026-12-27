@@ -1,5 +1,14 @@
 <script lang="ts">
-  import { lists, openList, openLists, opened, songs, watchList } from "../lib/lists.svelte";
+  import {
+    endQuestions,
+    knownList,
+    openAgain,
+    opened,
+    openList,
+    openLists,
+    songs,
+    watchList,
+  } from "../lib/lists.svelte";
   import { hrefOf, route } from "../lib/route.svelte";
   import AddField from "../parts/AddField.svelte";
   import Failure from "../parts/Failure.svelte";
@@ -13,14 +22,15 @@
   $effect(() => openList(wanted));
 
   const content = $derived(songs.answer);
-  const name = $derived(content?.name ?? wanted);
+  const name = $derived(opened.name);
   // Before its songs are there, and if YouTube does not give them, what the page of all lists has
   // tells what kind of list it is. It can be deleted then too.
-  const known = $derived(lists.answer?.playlists.find((list) => list.name === name));
+  const known = $derived(knownList(name));
   const list = $derived(content ?? known);
   $effect(() => {
     if (songs.failure !== null) openLists();
   });
+  $effect(endQuestions);
 </script>
 
 {#if opened.isGone}
@@ -34,7 +44,7 @@
   {/if}
 
   {#if songs.failure !== null}
-    <Failure text={songs.failure} onretry={() => songs.again()} />
+    <Failure text={songs.failure} onretry={openAgain} />
   {:else if !content}
     <p class="mute" role="status">
       {known?.kind === "linked" ? "Şarkılar YouTube'dan geliyor." : "Şarkılar yükleniyor."}

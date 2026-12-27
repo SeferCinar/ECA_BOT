@@ -11,7 +11,7 @@ import {
   type AskRename,
   type AskVoice,
 } from "./asks.svelte";
-import { followTo } from "./lists.svelte";
+import { followTo, making } from "./lists.svelte";
 import { live } from "./live.svelte";
 import { go, hrefOf, route } from "./route.svelte";
 import { fail, say } from "./toasts.svelte";
@@ -34,10 +34,11 @@ export async function addToList(ask: AskList, name: string, create: boolean): Pr
 /** Keep a list of YouTube under a name of its own. */
 export async function keepList(ask: AskName, name: string): Promise<boolean> {
   const { way, list } = ask;
+  const open = making("import");
   const kept = await keep(way === "link" ? "link" : "import", list.link, name);
   if (kept === null) return false;
   // Whoever wants a copy wants to change it.
-  if (way === "copy" && asks.name === ask) go(hrefOf("playlist", { name: kept }));
+  if (way === "copy" && asks.name === ask) open(kept);
   asks.end(ask);
   return true;
 }
@@ -72,10 +73,11 @@ async function keep(way: "link" | "import", url: string, name: string): Promise<
 
 /** Make an empty list and open it. */
 export async function createList(ask: object, name: string): Promise<boolean> {
+  const open = making("create");
   try {
     const done = await send<{ name: string }>(live.path("/playlists/create"), { name });
     say(`${nameIn(done.name)} oluşturuldu.`);
-    if (asks.create === ask) go(hrefOf("playlist", { name: done.name }));
+    if (asks.create === ask) open(done.name);
     asks.end(ask);
     return true;
   } catch (error) {
@@ -101,10 +103,13 @@ export async function renameList(ask: AskRename, newName: string): Promise<boole
 
 /** Delete the list whose page is open, and go to the others. */
 export async function deleteList(ask: AskDrop): Promise<boolean> {
+  const { entry } = route;
   try {
     const done = await send<{ name: string }>(live.path("/playlists/delete"), { name: ask.name });
     say(`${nameIn(done.name)} silindi.`);
-    if (asks.drop === ask) go(hrefOf("playlists"), true); // "back" would lead to nothing
+    // Not if somebody has gone elsewhere. The dialog says nothing: it also closes when the live
+    // state tells first that the list is gone.
+    if (route.entry === entry) go(hrefOf("playlists"), true); // "back" would lead to nothing
     asks.end(ask);
     return true;
   } catch (error) {

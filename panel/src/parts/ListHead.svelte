@@ -1,6 +1,6 @@
 <script lang="ts">
   import { asks } from "../lib/asks.svelte";
-  import { copyNameOf } from "../lib/lists.svelte";
+  import { copyNameOf, opened } from "../lib/lists.svelte";
   import { playList } from "../lib/songs";
   import type { Playlist, PlaylistSongs } from "../lib/types";
 
@@ -26,12 +26,13 @@
     isBusy = false;
   }
 
-  // In both dialogs the name is looked up: somebody else can rename the list meanwhile.
+  // In both dialogs the name is looked up: somebody else can rename the list meanwhile. Not in
+  // `list`: that ends with this part of the page when the list is deleted.
 
   function askName() {
     asks.rename = {
       get name() {
-        return list.name;
+        return opened.name;
       },
     };
   }
@@ -43,7 +44,7 @@
     asks.drop = {
       details,
       get name() {
-        return list.name;
+        return opened.name;
       },
     };
   }
