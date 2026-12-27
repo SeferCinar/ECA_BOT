@@ -472,6 +472,31 @@ async def test_player_keeps_a_value_that_could_not_be_saved(bot, store, caplog):
     assert store.saved[GUILD]["volume"] == bot.get("volume") == 30
 
 
+async def test_log_days_are_unknown_until_they_can_be_read(store, caplog):
+    store.saved = {BOT: {"log_days": 90}, GUILD: {"volume": 30}}
+    store.error = OSError("disk")
+    bot = Bot(store)
+    await bot.settings.load()
+    assert await bot.settings.log_days() is None
+    store.error = None
+    assert await bot.settings.log_days() == bot.get("log_days") == 90
+    store.error = OSError("disk")
+    assert await bot.settings.log_days() == 90  # known from now on
+
+    store.error, store.saved = None, {}
+    assert await Bot(store).settings.log_days() == 14
+
+
+async def test_log_days_that_were_set_are_known(store):
+    store.error = OSError("disk")
+    bot = Bot(store)
+    await bot.settings.load()
+    store.error = None
+    await bot.set("log_days", 3)
+    store.error = OSError("disk")
+    assert await bot.settings.log_days() == 3
+
+
 async def test_unreadable_table_means_defaults(store, caplog):
     store.saved = {GUILD: {"volume": 30}}
     store.error = OSError("disk")

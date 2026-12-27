@@ -21,7 +21,7 @@ from eca_bot.core.events import EventBus
 from eca_bot.core.keeper import Keeper
 from eca_bot.core.playlists import Playlists
 from eca_bot.core.redact import redact
-from eca_bot.core.settings import BOT, Settings
+from eca_bot.core.settings import Settings
 from eca_bot.core.sources import Sources
 from eca_bot.discord_ui.bot import Bot
 from eca_bot.discord_ui.channels import bot_channel, stop_look_ups
@@ -139,9 +139,7 @@ class App:
         moved = await self._open_database()
         settings = Settings(SettingsStore(self.database), self.bus)
         await settings.load()
-        self.recorder = Recorder(
-            self.database, self.bus, keep_days=lambda: settings.get(BOT, "log_days")
-        )
+        self.recorder = Recorder(self.database, self.bus, keep_days=settings.log_days)
         await self.recorder.start()
         if moved is not None:
             self.bus.emit(
@@ -186,7 +184,8 @@ class App:
             self.bot.add_listener(self._on_guilds_changed, f"on_guild_{change}")
         for change in ("create", "delete", "update"):
             self.bot.add_listener(self._on_channels_changed, f"on_guild_channel_{change}")
-        self.cog = MusicCog(self.bot, self.commands, settings, self.recorder)
+        events = Events(self.database, self.recorder)
+        self.cog = MusicCog(self.bot, self.commands, settings, events)
         self.bot.add_cog(self.cog)
         self.returner = Returner(
             self.bot, self.commands, self.cog.notices, saved, self.keeper.return_decided
@@ -221,7 +220,7 @@ class App:
             catalog,
             self.youtube,
             self.health,
-            Events(self.database, self.recorder),
+            events,
         )
         self.web = await serve(parts, config.port)
         await self.bot.login(config.token)

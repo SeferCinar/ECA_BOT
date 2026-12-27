@@ -22,14 +22,15 @@ from eca_bot.discord_ui import channels
 from eca_bot.discord_ui.cog import MusicCog
 from eca_bot.discord_ui.library_cog import LibraryCog
 from eca_bot.discord_ui.settings_cog import SettingsCog
+from eca_bot.storage.events import Stored
 
 
-class FakeRecorder:
+class FakeLog:
     def __init__(self):
         self.events = []
 
-    async def recent_events(self, guild_id, limit=15, min_level="info"):
-        return self.events[:limit]
+    async def page(self, guild_id, *, limit):
+        return [Stored(1, event) for event in self.events[:limit]]
 
 
 class DiscordRig(Rig):
@@ -51,7 +52,7 @@ class DiscordRig(Rig):
         channels._are_bots.clear()
         self.ali = FakeMember(self.guild, 1, "Ali").enter(self.voice)
         self.veli = FakeMember(self.guild, 7, "Veli")
-        self.recorder = FakeRecorder()
+        self.log = FakeLog()
         self.views = []
         self.inters = []
         self.bot = SimpleNamespace(
@@ -60,7 +61,7 @@ class DiscordRig(Rig):
             get_guild={GUILD: self.guild}.get,
             all_slash_commands={},
         )
-        self.cog = MusicCog(self.bot, self.commands, self.settings, self.recorder)
+        self.cog = MusicCog(self.bot, self.commands, self.settings, self.log)
         self.health = SimpleNamespace(problem=None, since=None)
         self.settings_cog = SettingsCog(self.commands, self.settings, self.health)
         self.library_cog = LibraryCog(

@@ -6,10 +6,11 @@ import json
 import logging
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 from eca_bot.core.events import Event, EventBus
 from eca_bot.core.plain import plain, storable
+from eca_bot.core.tracks import public_track
 from eca_bot.model import Track
 from eca_bot.storage.db import Database
 
@@ -47,6 +48,10 @@ _BAD_ROW = (
 )
 
 
+async def _two_weeks() -> int:
+    return 14
+
+
 class Recorder:
     """Events are collected and written in batches; a failing database never reaches the player."""
 
@@ -55,10 +60,11 @@ class Recorder:
         db: Database,
         bus: EventBus,
         *,
-        keep_days: Callable[[], int] = lambda: 14,
+        keep_days: Callable[[], Awaitable[int | None]] = _two_weeks,
         keep_rows: int = 50_000,
     ) -> None:
-        """`keep_days` is asked each time old events are deleted."""
+        """`keep_days` is asked each time old events are deleted. While it gives None, only
+        those beyond `keep_rows` are."""
         self._db = db
         self._keep_days = keep_days
         self._keep_rows = keep_rows
@@ -107,10 +113,10 @@ class Recorder:
         await asyncio.shield(self._start_write())
 
     async def prune(self) -> None:
-        oldest = time.time() - self._keep_days() * 86400
-
         def delete(connection: sqlite3.Connection) -> None:
-            connection.execute("DELETE FROM events WHERE ts < ?", (oldest,))
+            if days is not None:
+                oldest = time.time() - days * 86400
+                connection.execute("DELETE FROM events WHERE ts < ?", (oldest,))
             connection.execute(
                 "DELETE FROM events WHERE id <= "
                 "(SELECT id FROM events ORDER BY id DESC LIMIT 1 OFFSET ?)",
@@ -118,25 +124,10 @@ class Recorder:
             )
 
         try:
+            days = await self._keep_days()
             await self._db.run(delete)
         except Exception:
             logger.exception("could not prune old events")
-
-    async def recent_events(
-        self, guild_id: int, limit: int = 15, min_level: str = "info"
-    ) -> list[Event]:
-        """Newest first, together with the events that belong to no guild."""
-        levels = LEVELS[LEVELS.index(min_level) :]
-        await self.flush()
-        query = (
-            "SELECT ts, level, kind, message, guild_id, op, data FROM events "
-            "WHERE (guild_id = ? OR guild_id IS NULL) "
-            f"AND level IN ({', '.join('?' * len(levels))}) ORDER BY id DESC LIMIT ?"
-        )
-        rows = await self._db.run(
-            lambda con: con.execute(query, (guild_id, *levels, limit)).fetchall()
-        )
-        return [Event(*row[:-1], json.loads(row[-1])) for row in rows]
 
     # --- Collecting and writing ---
 
@@ -230,7 +221,12 @@ def _to_rows(batch: list[Event]) -> tuple[list[tuple], list[tuple[tuple, tuple]]
     events, plays = [], []
     for event in batch:
         try:
-            data = json.dumps(plain(event.data), ensure_ascii=False)
+            # Before plain() cuts off the query: without it an address looks like a public one.
+            shown = {
+                name: public_track(value) if isinstance(value, Track) else value
+                for name, value in event.data.items()
+            }
+            data = json.dumps(plain(shown), ensure_ascii=False)
         except Exception:
             logger.exception("could not store the data of a %s event", event.kind)
             data = "{}"

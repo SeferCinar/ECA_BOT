@@ -153,6 +153,21 @@ class Settings:
     def get(self, guild_id: int, key: str) -> Any:
         return self._values.get(_home(guild_id, key), {}).get(key, SETTINGS[key].default)
 
+    async def log_days(self) -> int | None:
+        """How long events are kept. None while what was saved cannot be read: the default could
+        be less, and what is deleted by it does not come back."""
+        if self._unread and "log_days" not in self._values.get(BOT, {}):
+            try:
+                stored = await self._store.load()
+            except Exception:
+                logger.warning("still could not read how long events are kept", exc_info=True)
+                return None
+            setting, value = SETTINGS["log_days"], stored.get(BOT, {}).get("log_days")
+            known = value if setting.fits(value) else setting.default
+            # Somebody may have set it in the meantime.
+            self._values.setdefault(BOT, {}).setdefault("log_days", known)
+        return self.get(BOT, "log_days")
+
     async def set(self, guild_id: int, key: str, value: Any, actor: Actor | None = None) -> None:
         await self.set_all(guild_id, {key: value}, actor)
 

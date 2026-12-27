@@ -2,6 +2,7 @@
 
 import hashlib
 import re
+from dataclasses import replace
 
 from eca_bot.core.redact import redact
 from eca_bot.model import Track
@@ -45,6 +46,23 @@ def public_key(key: str) -> str:
     if address == key or public_address(address)[0] == address:
         return key
     return "url#" + hashlib.sha256(key.encode("utf-8", "replace")).hexdigest()
+
+
+def public_track(track: Track) -> Track:
+    """`track` for the log. Of an address that says too much only the name is left, which nobody
+    takes for a link, and the key is the one that the panel knows."""
+
+    def shown(text: str) -> str:
+        return public_address(text)[0] if text and is_address(text) else text
+
+    return replace(
+        track,
+        key=public_key(track.key),
+        title=shown(track.title and track.title.strip()),
+        url=shown(track.url),
+        # Those of YouTube are never secret.
+        thumbnail=track.thumbnail if track.key.startswith("yt:") else shown(track.thumbnail),
+    )
 
 
 def raw_title(track: Track) -> str:

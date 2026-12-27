@@ -16,6 +16,7 @@ from eca_bot.player.records import Play
 from eca_bot.storage import db as db_module
 from eca_bot.storage import recorder as recorder_module
 from eca_bot.storage.db import BrokenDatabase, CopyFailed, Database
+from eca_bot.storage.events import Events
 from eca_bot.storage.meta import Meta
 from eca_bot.storage.recorder import Recorder, upsert_track
 from eca_bot.storage.schema import MIGRATIONS
@@ -485,18 +486,19 @@ async def test_secrets_are_removed_by_name(db, bus, recorder):
     }
 
 
-async def test_recent_events(db, bus, recorder):
+async def test_page_of_the_log(db, bus, recorder):
+    log = Events(db, recorder)
     bus.emit("a", "debug", level="debug", guild_id=1)
     bus.emit("b", "info", guild_id=1, op="x", track=TRACK)
     bus.emit("c", "other guild", level="error", guild_id=2)
     bus.emit("d", "no guild", level="warning")
-    events = await recorder.recent_events(1)
+    events = [stored.event for stored in await log.page(1)]
     assert [e.message for e in events] == ["no guild", "info"]
     assert (events[1].op, events[1].kind, events[1].guild_id) == ("x", "b", 1)
     assert events[1].data["track"]["title"] == "Şarkı"
-    assert [e.message for e in await recorder.recent_events(1, min_level="warning")] == ["no guild"]
-    assert [e.message for e in await recorder.recent_events(1, 1, "debug")] == ["no guild"]
-    assert len(await recorder.recent_events(1, min_level="debug")) == 3
+    assert [s.event.message for s in await log.page(1, min_level="warning")] == ["no guild"]
+    assert [s.event.message for s in await log.page(1, limit=1)] == ["no guild"]
+    assert len(await log.page(1, min_level="debug")) == 3
 
 
 # --- Failing database ---
@@ -606,9 +608,30 @@ async def test_prune_by_age_and_count(db, bus, monkeypatch):
     await recorder.close()
 
 
+async def test_unknown_age_leaves_the_limit_of_rows(db, bus):
+    days = None
+
+    async def keep_days():
+        return days
+
+    recorder = Recorder(db, bus, keep_days=keep_days, keep_rows=10)
+    insert = "INSERT INTO events (ts, level, kind, message, data) VALUES (0, 'info', 'x', '', '{}')"
+    await db.run(lambda con: [con.execute(insert) for _ in range(12)])
+    await recorder.prune()
+    assert await count(db, "events") == 10
+    days = 90
+    await recorder.prune()
+    assert await count(db, "events") == 0
+    await recorder.close()
+
+
 async def test_fewer_days_prune_at_once(db, bus):
     days = 14
-    recorder = Recorder(db, bus, keep_days=lambda: days)
+
+    async def keep_days():
+        return days
+
+    recorder = Recorder(db, bus, keep_days=keep_days)
     await recorder.start()
     insert = """INSERT INTO events (ts, level, kind, message, data)
         VALUES (?, 'info', 'old', '', '{}')"""

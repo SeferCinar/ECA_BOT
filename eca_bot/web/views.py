@@ -112,7 +112,7 @@ def _track_in(value: Any) -> Track | None:
     track = Track(**{"key": "", "title": ""} | known)
     if not track.key.startswith("yt:"):
         return track
-    # The recorder cuts off the query of every address, and this one is nothing without it.
+    # The Recorder also cuts off the query of this address, which is nothing without it.
     link = bare_video(track.key.removeprefix("yt:")).url
     return replace(track, url=link, title=link if track.title == track.url else track.title)
 

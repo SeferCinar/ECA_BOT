@@ -25,8 +25,8 @@ WHERE nth = 1 ORDER BY fold(requester_name), requester_id"""
 
 @dataclass(frozen=True, slots=True)
 class Stored:
-    id: int  # later events have higher ones
-    event: Event  # its data is what core.plain made of it
+    id: int  # a later event has a higher one, but once the log is empty they start again at 1
+    event: Event  # its data is as the Recorder wrote it
 
 
 class Events:

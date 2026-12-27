@@ -362,6 +362,30 @@ async def test_events_are_kept_as_long_as_the_setting_says(program):
     assert await program.end() == 0
 
 
+async def test_unreadable_settings_delete_no_events(program, monkeypatch):
+    program.config.data_dir.mkdir()
+    database = await Database.open(program.config.data_dir / DATABASE)
+    await SettingsStore(database).save({BOT: {"log_days": 90}})
+    insert = "INSERT INTO events (ts, level, kind, message, data) VALUES (?, 'info', ?, '', '{}')"
+    rows = [(time.time() - days * 86400, f"old_{days}") for days in (100, 40)]
+    await database.run(lambda con: con.executemany(insert, rows))
+    await database.close()
+
+    async def fail(self):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    kinds = "SELECT kind FROM events WHERE kind LIKE 'old%' ORDER BY id"
+    with monkeypatch.context() as patch:
+        patch.setattr(SettingsStore, "load", fail)
+        program.start()
+        await program.ready()
+        await program.app.recorder.prune()
+        assert program.rows(kinds) == [("old_100",), ("old_40",)]
+    await program.app.recorder.prune()
+    assert program.rows(kinds) == [("old_40",)]
+    assert await program.end() == 0
+
+
 async def test_half_saved_songs_are_removed_at_the_start(program):
     music = program.config.data_dir / "music"
     music.mkdir(parents=True)

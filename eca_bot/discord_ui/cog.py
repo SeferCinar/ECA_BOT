@@ -41,7 +41,7 @@ from eca_bot.discord_ui.text import title_of
 from eca_bot.model import Track
 from eca_bot.player.audio import FILTERS
 from eca_bot.player.player import MAX_CROSSFADE, MAX_VOLUME
-from eca_bot.storage.recorder import Recorder
+from eca_bot.storage.events import Events
 
 SEARCH_SECONDS = 60.0
 LOG_LINES = 15
@@ -63,11 +63,11 @@ class MusicCog(
         bot: ext.InteractionBot,
         commands: Commands,
         settings: Settings,
-        recorder: Recorder,
+        log: Events,
     ) -> None:
         self._bot = bot
         self._commands = commands
-        self._recorder = recorder
+        self._log = log
         self.cards = CardManager(bot, commands, settings)
         self._card_view: CardView | None = None
         self.notices = Notices(bot, commands, settings)
@@ -364,8 +364,8 @@ class MusicCog(
     @ext.slash_command(description="Botun son yaptıklarını göster (yalnızca sana)")
     async def logs(self, inter: disnake.ApplicationCommandInteraction):
         await inter.response.defer(ephemeral=True)
-        events = await self._recorder.recent_events(inter.guild_id, LOG_LINES)
-        await answer(inter, embed=logs_embed(events))
+        page = await self._log.page(inter.guild_id, limit=LOG_LINES)
+        await answer(inter, embed=logs_embed([stored.event for stored in page]))
 
     @ext.slash_command(description="Tüm komutlar hakkında bilgi göster")
     async def help(self, inter: disnake.ApplicationCommandInteraction):

@@ -11,11 +11,15 @@ from fakes import settle, song
 from eca_bot.core.commands import Commands
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import Event, EventBus
+from eca_bot.core.settings import BOT
 from eca_bot.discord_ui import card_manager, channels, cog, notices, pickers
 from eca_bot.discord_ui.cog import MusicCog
 from eca_bot.discord_ui.pages import queue_embed
 from eca_bot.discord_ui.pickers import QueueView
-from eca_bot.model import QueueItem, Requester, Track
+from eca_bot.model import Actor, QueueItem, Requester, Track
+from eca_bot.storage.db import Database
+from eca_bot.storage.events import Events
+from eca_bot.storage.recorder import Recorder
 from eca_bot.youtube.errors import YouTubeError
 
 COMMANDS = (
@@ -558,10 +562,10 @@ async def _titled(tracks):
 
 
 async def test_unexpected_error_is_logged_and_hidden(rig, caplog):
-    async def broken(*_):
+    async def broken(*_, **options):
         raise RuntimeError("secret details")
 
-    rig.recorder.recent_events = broken
+    rig.log.page = broken
     inter = await rig.run("logs")
     assert is_private(inter)
     assert "beklenmeyen" in inter.text.lower() and "secret" not in inter.text
@@ -585,7 +589,7 @@ async def test_error_that_cannot_be_told(rig, caplog):
 
 
 async def test_logs(rig):
-    rig.recorder.events = [
+    rig.log.events = [
         Event(1000.5, level, "x", "*" * 5000, GUILD, None, {})
         for level in ("info", "warning", "error") * 5
     ]
@@ -594,6 +598,22 @@ async def test_logs(rig):
     text = inter.last["embed"].description
     assert text.startswith("<t:1000:T> 🟢 ") and "🟡" in text and "🔴" in text
     assert len(text) <= 4096
+
+
+async def test_logs_show_what_is_about_the_whole_bot(rig, tmp_path):
+    db = await Database.open(tmp_path / "bot.db")
+    recorder = Recorder(db, rig.bus)
+    rig.cog._log = Events(db, recorder)
+    for number in range(20):
+        rig.bus.emit("odd", f"olay {number}", guild_id=GUILD)
+    rig.bus.emit("odd", "ayrıntı", level="debug", guild_id=GUILD)
+    rig.bus.emit("odd", "başka sunucu", guild_id=GUILD + 1)
+    await rig.commands.set_settings(BOT, {"log_days": 3}, Actor(Requester(0, "Panel"), "web"))
+    lines = (await rig.run("logs")).last["embed"].description.splitlines()
+    assert len(lines) == 15 and "log\\_days = 3 (Panel)" in lines[0]
+    assert [line.split()[-1] for line in lines[1:]] == [str(n) for n in range(19, 5, -1)]
+    await recorder.close()
+    await db.close()
 
 
 async def test_help_lists_every_command(rig):

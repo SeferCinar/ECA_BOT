@@ -46,9 +46,7 @@ class Site:
         self.bus = self.rig.bus
         youtube = self.rig.player._loads._resolver = FakeYouTube()
         self.settings = Settings(SettingsStore(self.db), self.bus)
-        self.recorder = Recorder(
-            self.db, self.bus, keep_days=lambda: self.settings.get(BOT, "log_days")
-        )
+        self.recorder = Recorder(self.db, self.bus, keep_days=self.settings.log_days)
         await self.recorder.start()
         self.made = []  # the guilds with a player
 
@@ -355,6 +353,11 @@ async def test_event_has_the_form_of_the_live_connection(site):
     site.bus.emit("track_saved", "y", guild_id=GUILD, track=link)
     bare = Track(track.key, title=track.url, url=track.url)
     site.bus.emit("track_added", "z", guild_id=GUILD, track=bare)
+    for address in (SIGNED, SIGNED_PATH, "https://x.example/a?id=1#t", "https://x.example/a#t"):
+        song = Track(f"url:{address}", f" {address}", url=address, thumbnail=address)
+        site.bus.emit("track_added", "q", guild_id=GUILD, track=song)
+    file = Track("file:a b.mp3", "", source="file")
+    site.bus.emit("track_added", "f", guild_id=GUILD, track=file)
     for event, told in zip(reversed(site.rig.events), await site.log(), strict=True):
         assert isinstance(told.pop("id"), int)
         assert told == event_view(event)
