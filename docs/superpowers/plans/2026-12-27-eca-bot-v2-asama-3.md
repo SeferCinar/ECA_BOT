@@ -451,17 +451,19 @@ live: { status: "connecting" | "open" | "lost" | "expired"; outdated: boolean; p
 //   yeniden bağlanma 1, 2, 5, 10 sn; her kopmada bootstrap denenir, oturum dolmuşsa status "expired"
 // lib/clock.ts
 positionAt(player: PlayerView, receivedAt: number, now: number): number    // yalnızca "playing" iken ilerler, rate ile
+startTimes(player: PlayerView, queue: Item[], receivedAt: number, now: number): (number | null)[]   // kuralları görünüm belgesinde
 // lib/markup.ts
 pieces(text: string): { text: string; bold: boolean; code: boolean }[]     // bot metinlerindeki ** ` ve \* 
 ```
 
-Yerleşim tasarım Bölüm 9'daki gibidir. Çubukta: önceki, oynat/duraklat, geç, durdur, döngü, autoplay, ses, konum. Kuyruk başlığında: karıştır, temizle (onaylı). Sunucu yoksa sayfa yerinde "Discord'a bağlanılamadı" durur. Sayfa adresi `#/logs` biçimindedir. Ses, geçiş ve konum kaydırıcıları sürüklerken yerel değeri gösterir, bırakınca **bir** istek yollar. Kuyrukta fare, dokunma ve klavyeyle taşıma vardır (`↑ ↓` düğmeleri menüde). 500 şarkı takılmadan kayar.
+Yerleşim tasarım Bölüm 9'daki, görünüm `docs/superpowers/specs/2026-12-27-panel-gorsel.md`'deki gibidir (yazı tipi `@fontsource-variable/instrument-sans`, panelin içinde). Çubukta: önceki, oynat/duraklat, geç, durdur, döngü, autoplay, ses, konum. Kuyruk başlığında: karıştır, temizle (onaylı). Sunucu yoksa sayfa yerinde "Discord'a bağlanılamadı" durur. Sayfa adresi `#/logs` biçimindedir. Ses, geçiş ve konum kaydırıcıları sürüklerken yerel değeri gösterir, bırakınca **bir** istek yollar. Kuyrukta fare, dokunma ve klavyeyle taşıma vardır (`↑ ↓` düğmeleri menüde). 500 şarkı takılmadan kayar.
 
 - [ ] **Step 1: Testleri yaz** (Vitest)
 
 | Test | Beklenen |
 |---|---|
 | `clock: advances only while playing` | `rate` 1,25 ile 4 sn → 5; duraklatılmış ve hazırlanıyorken sabit; süreyi aşmaz |
+| `clock: start times of the queue` | kalan 60 sn, `rate` 1, süreler 100 ve 200 → +60, +160 sn; `rate` 1,25 ve `crossfade` 5 hesaba girer; duraklatılmış ya da tek şarkı döngüsünde hepsi `null`; süresi bilinmeyenden sonrakiler `null` |
 | `live: replaces state and keeps 500 events` | iletiler sırayla işlenir, olaylar 500'de kalır |
 | `live: a login page means expired` | bootstrap yönlendirme verir → `expired`, yeniden deneme durur |
 | `live: a redeploy is no expired session` | 502 HTML, ardından JSON → `lost`, sonra `open` |
