@@ -304,6 +304,13 @@ async def test_names_do_not_open_files(music, library):
     assert (music / "probes").read_text() != ""  # so it would have been noticed
 
 
+async def test_names_that_cannot_be_stored_are_left_out(library, monkeypatch):
+    """Linux has names that are no text. A list would keep another name, which finds nothing."""
+    monkeypatch.setattr(os, "listdir", lambda path: ["b\udcff.mp3", "a.mp3", "\udce7.ogg"])
+    assert await library.names() == ["a.mp3"]
+    assert await library.names("b") == []
+
+
 async def test_names_of_a_folder_that_is_missing_or_unreadable(tmp_path, library, lock):
     assert await Library(tmp_path / "none").names() == []
     lock()

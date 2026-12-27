@@ -22,15 +22,16 @@ logger = logging.getLogger(__name__)
 LIMIT = COLLECTION_LIMIT  # songs of one list
 MAX_NAME = 60
 
+# Discord and the panel both show these, so they name no command.
 _BAD_NAME = f"❌ Liste adı 1-{MAX_NAME} karakter olmalı!"
 _TAKEN = "❌ Bu adda bir liste zaten var!"
-_UNKNOWN = "🔍 Bu adda bir liste yok! Var olanları `/playlist list` gösterir."
-EMPTY = "📭 Bu liste boş! `/playlist add` ya da `/playlist import` ile şarkı ekleyebilirsin."
+_UNKNOWN = "🔍 Bu adda bir liste yok!"
+EMPTY = "📭 Bu liste boş! Önce şarkı ekle ya da bir YouTube listesi aktar."
 _FULL = f"❌ Bu liste dolu, bir listede en fazla {LIMIT} şarkı olabilir!"
 _KNOWN = "❌ Bu şarkı zaten listede!"
 _NOT_IN_LIST = "❌ Bu şarkı artık listede değil!"
 _NO_PLACE = "❌ Önüne taşınacak şarkı artık listede değil!"
-_ONE_SONG = "❌ `add` tek şarkı ekler. Bütün bir listeyi `/playlist import` ile aktarabilirsin."
+_ONE_SONG = "❌ Böyle yalnızca tek şarkı eklenir! Bütün bir liste için şarkılarını aktar."
 _FILES_GONE = "📁 Bu listedeki şarkıların dosyaları artık kütüphanede yok."
 _NO_LIST_LINK = (
     "❌ Bu bir liste ya da albüm linki değil! Listenin kendi linkini yapıştır, örnek: "
@@ -38,12 +39,12 @@ _NO_LIST_LINK = (
 )
 _MIX = (
     "📻 Radyo ve mix linkleri bağlanamaz, içerikleri her seferinde değişir. "
-    "Şu anki şarkılarını `/playlist import` ile alabilirsin."
+    "Şu anki şarkılarını kayıtlı bir listeye aktarabilirsin."
 )
 _NOTHING_THERE = "📭 Bu linkte çalınabilecek şarkı yok!"
 _LINKED = (
     "🔗 Bu bağlı bir liste, şarkıları YouTube'dan gelir ve burada değiştirilemez. "
-    "Düzenleyebileceğin bir kopya için `/playlist import` ile başka bir ada aktar: <{}>"
+    "Düzenleyebileceğin bir kopya için bu linki başka bir ada aktar: <{}>"
 )
 
 # How the log calls each change.

@@ -1,16 +1,19 @@
 import asyncio
+import re
 from types import SimpleNamespace
 
 import pytest
 from fakes import FakeLibrary, MemoryStore, Rig, settle, song
 from test_commands import FakeYouTube
 
+from eca_bot.core import playlists
 from eca_bot.core.commands import COLLECTION_LIMIT, Commands
 from eca_bot.core.errors import UserError
 from eca_bot.core.playlists import Playlists
 from eca_bot.core.settings import Settings
 from eca_bot.core.tracks import public_key
 from eca_bot.model import Actor, Requester, Track
+from eca_bot.player import announcer
 from eca_bot.storage.db import Database
 from eca_bot.storage.playlists import PlaylistStore
 from eca_bot.youtube.errors import TEXTS, YouTubeError
@@ -208,7 +211,7 @@ async def test_full_list_takes_no_more(rig):
 async def test_only_one_song_can_be_added(rig):
     await rig.fill("Yaz")
     rig.youtube.asked.clear()
-    assert "import" in await refused(rig.lists.add(GUILD, "Yaz", LIST, ALI))
+    assert "tek şarkı" in await refused(rig.lists.add(GUILD, "Yaz", LIST, ALI))
     assert rig.youtube.asked == []
     # A song that is opened out of a list is one song.
     rig.youtube.results[f"yt:{ID}"] = SimpleNamespace(track=tracks("A")[0])
@@ -516,7 +519,7 @@ async def test_linked_list_cannot_be_edited(rig):
         rig.lists.import_(GUILD, "Bağlı", LIST, ALI),
     ):
         text = await refused(work)
-        assert "/playlist import" in text and LIST in text
+        assert "bağlı bir liste" in text and LIST in text
     assert rig.youtube.asked == [] and await rig.places() == []
 
 
@@ -668,8 +671,20 @@ async def test_list_that_becomes_a_linked_one_while_youtube_is_asked(rig):
     rig.youtube.lists["PL1"] = ("", tracks("A"))
     await rig.lists.link(GUILD, "Yaz", LIST, VELI)
     held.set_result(("", tracks("B")))
-    assert "/playlist import" in await refused(importing)
+    assert "bağlı bir liste" in await refused(importing)
     assert await rig.places() == []
+
+
+# --- The texts ---
+
+
+def test_texts_are_right_in_discord_and_in_the_panel():
+    """No command of Discord is named: the panel has none."""
+    texts = [text for text in vars(playlists).values() if isinstance(text, str)]
+    texts += [announcer.VOICE_LOST, *playlists._CHANGES.values()]
+    assert playlists.EMPTY in texts
+    for text in texts:
+        assert not re.search(r"`(/|add`)", text), text
 
 
 # --- The log ---

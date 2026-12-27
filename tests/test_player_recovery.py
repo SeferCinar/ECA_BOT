@@ -335,7 +335,7 @@ async def test_three_failures_halt_and_keep_queue(rig):
     assert len(rig.of_kind("track_failed")) == 3
     (halted,) = rig.of_kind("playback_halted")
     assert (halted.level, halted.guild_id) == ("warning", 5)
-    assert "/resume" in halted.message
+    assert "Kuyruk duruyor" in halted.message and "/" not in halted.message
     assert rig.player.state is State.IDLE and rig.player.queue.items == songs
     assert rig.ends == [("A", "failed"), ("B", "failed"), ("C", "failed")]
     await rig.tick()

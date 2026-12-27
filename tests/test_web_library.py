@@ -26,6 +26,7 @@ from eca_bot.storage.db import Database
 from eca_bot.storage.history import History
 from eca_bot.storage.playlists import PlaylistStore
 from eca_bot.web import api_library
+from eca_bot.web.catalog import LIMIT as CATALOG_LIMIT
 from eca_bot.web.catalog import Catalog
 from eca_bot.web.interfaces import Guild, Parts
 from eca_bot.web.server import make_app
@@ -368,6 +369,16 @@ async def test_linked_list(site):
     await site.change("delete", name="Yeni")
 
 
+async def test_song_of_a_linked_list_can_be_queued(site):
+    """The bot stores none of them, so only what the panel was shown leads back to them."""
+    site.youtube.lists["PL1"] = ("", tracks("A", "B"))
+    await site.change("link", name="Bağlı", url=LIST)
+    assert (await site.post("queue", key="yt:B"))[0] == 400
+    _, answer = await site.get("playlists/songs", name="Bağlı")
+    assert (await site.post("queue", key=answer["songs"][1]["key"]))[0] == 200
+    assert [item.track for item in site.rig.player.queue.items] == tracks("B")
+
+
 async def test_play_from_the_panel(site, music):  # noqa: F811
     file = put(music, "Sarki.mp3")
     gone = Track("file:Eski.mp3", "Eski", source="file")
@@ -438,7 +449,6 @@ async def test_history_page(site):
     first = (await site.get("history"))[1]["songs"][0]
     assert (first["requester"], first["times"]) == ("Veli", 2)
     assert first["ended_at"] == played.now
-    assert first["track"]["key"] in site.catalog._shown
     assert (await site.post("queue", key=first["track"]["key"]))[0] == 200
     assert site.rig.queued == ["Şarkı 5"]
 
@@ -685,10 +695,13 @@ async def test_song_from_a_search_can_be_queued(site):
     assert (await site.post("queue", key=key))[0] == 200
     assert site.rig.player.queue.items[0].track == song_card("A").track
     # Also if the catalog has forgotten it since, but the answer is still kept.
-    site.catalog._shown.clear()
-    await search(site, "a")
     await site.get("explore/home")
-    assert site.catalog._shown == {key: song_card("A").track}
+    for path in ("explore/search", "explore/home"):
+        site.catalog.remember(tracks(*map(str, range(CATALOG_LIMIT))))
+        assert (await site.post("queue", key=key))[0] == 400
+        await site.get(path, q="a")
+        assert (await site.post("queue", key=key))[0] == 200
+        assert site.rig.player.queue.items[-1].track == song_card("A").track
     assert site.youtube.asked == [("a", "songs"), "home"]
 
 

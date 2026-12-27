@@ -17,7 +17,7 @@ from eca_bot.core.tracks import raw_title
 from eca_bot.model import Actor, Priority, Track
 from eca_bot.storage.playlists import folded
 from eca_bot.web.api_player import added_view, call_bot, find_track, require_short
-from eca_bot.web.guard import actor_of, body_of, guild_of, number_in
+from eca_bot.web.guard import actor_of, body_of, fields_in, guild_of, json_of, number_in
 from eca_bot.web.interfaces import PARTS, Parts
 from eca_bot.web.views import card_view, heard_view, playlist_view, track_view
 from eca_bot.youtube import links
@@ -189,24 +189,20 @@ def _handler(
 async def _add(request: web.Request) -> web.Response:
     """A song that the panel was shown, by its `key`, or what `text` stands for."""
     parts, guild_id, actor = request.app[PARTS], guild_of(request), actor_of(request)
-    name = (await body_of(request, name=str))["name"]
-    if "key" not in await request.json():
-        text = (await body_of(request, text=str))["text"]
+    body = await json_of(request)
+    given = "key" if "key" in body else "text"
+    name, text = fields_in(body, name=str, **{given: str}).values()
+    if given == "text":
         require_short(text)
-        return web.json_response(
-            _with_song(*await parts.playlists.add(guild_id, name, text, actor))
-        )
-    key = (await body_of(request, key=str))["key"]
-    with parts.commands.recorded("playlist_add", guild_id, actor, only_failure=True):
-        track = await find_track(parts.catalog, key)
-    if (
-        track.url and track.title == track.url
-    ):  # nothing else is known yet, so it is looked up first
-        return web.json_response(
-            _with_song(*await parts.playlists.add(guild_id, name, track.url, actor))
-        )
-    name = await parts.playlists.add_track(guild_id, name, track, actor)
-    return web.json_response(_with_song(name, track))
+    else:
+        with parts.commands.recorded("playlist_add", guild_id, actor, only_failure=True):
+            track = await find_track(parts.catalog, text)
+        if not track.url or track.title != track.url:
+            name = await parts.playlists.add_track(guild_id, name, track, actor)
+            return web.json_response(_with_song(name, track))
+        text = track.url  # nothing else is known yet, so it is looked up first
+    added = await parts.playlists.add(guild_id, name, text, actor)
+    return web.json_response(_with_song(*added))
 
 
 async def _play(request: web.Request) -> web.Response:

@@ -893,5 +893,5 @@ async def test_lost_voice_from_the_player_is_posted(playing):
     rig.guild.voice_client = None
     await rig.tick()
     await until(lambda: posted(rig.text))
-    assert "`/join`" in posted(rig.text)[0]
+    assert "Kuyruk duruyor" in posted(rig.text)[0]
     assert rig.queued == ["A", "B", "C"]

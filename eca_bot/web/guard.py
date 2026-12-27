@@ -120,12 +120,22 @@ def guild_of(request: web.Request, *, none: bool = False) -> int:
 
 async def body_of(request: web.Request, **fields: type | UnionType) -> dict[str, Any]:
     """The fields of the JSON body. Raises a UserError if one is missing or of another type."""
+    return fields_in(await json_of(request), **fields)
+
+
+async def json_of(request: web.Request) -> dict[str, Any]:
+    """The whole JSON body, for fields_in()."""
     try:
         body = await request.json()
     except (ValueError, LookupError, RecursionError) as error:  # LookupError: unknown charset
         raise UserError(_BAD_BODY) from error
     if not isinstance(body, dict):
         raise UserError(_BAD_BODY)
+    return body
+
+
+def fields_in(body: dict[str, Any], **fields: type | UnionType) -> dict[str, Any]:
+    """See body_of()."""
     for name, kind in fields.items():
         if name not in body or not _is_a(body[name], kind):
             raise UserError(f"{_BAD_BODY} ({name})")

@@ -13,6 +13,7 @@ from typing import NamedTuple
 from uuid import uuid4
 
 from eca_bot.core.errors import UserError
+from eca_bot.core.plain import storable
 from eca_bot.core.redact import redact
 from eca_bot.core.texts import fold
 from eca_bot.model import Stream, Track
@@ -92,7 +93,8 @@ class Library:
 
     async def names(self, query: str = "") -> list[str]:
         """The names of the files that have every word of `query`, sorted. No file is opened, so
-        it is not known whether they are audio."""
+        it is not known whether they are audio. Without names that cannot be stored: a list would
+        keep another one, which finds nothing."""
         return await asyncio.to_thread(self._names_with, fold(query).split())
 
     def path(self, track: Track) -> Path | None:
@@ -236,7 +238,7 @@ class Library:
         return None
 
     def _names_with(self, words: list[str]) -> list[str]:
-        names = sorted((fold(name), name) for name in self._names())
+        names = sorted((fold(name), name) for name in self._names() if storable(name) == name)
         return [name for folded, name in names if all(word in folded for word in words)]
 
     def _names(self) -> list[str]:
