@@ -761,6 +761,10 @@ async def test_open_panel_learns_of_the_first_connection(program):
             self.guilds = [FakeGuild()]
             await super().connect()
 
+    async def guilds():
+        _, answer = await get(program.config.port, "/api/bootstrap")
+        return [guild["id"] for guild in json.loads(answer)["guilds"]]
+
     program.bot = Bot()
     program.start()
     await until(lambda: program.app.web is not None)
@@ -770,12 +774,14 @@ async def test_open_panel_learns_of_the_first_connection(program):
         aiohttp.ClientSession() as session,
         session.ws_connect(f"{url}/api/live?guild=0", origin=url) as socket,
     ):
-        while (await socket.receive_json())["type"] != "health":  # the last one at first
-            pass
+        assert (await socket.receive_json())["type"] == "hello"  # from now on it is told all
+        assert await guilds() == []
         connecting.set_result(None)
-        while (told := await socket.receive_json())["type"] == "event":
+        # Before it comes what is left of the first state, and that Discord is reached.
+        while (told := await socket.receive_json())["type"] != "changed":
             pass
         assert told == {"type": "changed", "what": "guilds"}
+        assert await guilds() == [str(GUILD)]
     assert await program.end() == 0
 
 
