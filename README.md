@@ -217,6 +217,14 @@ uv run python tools/playcheck.py
 uv run python tools/playcheck.py leave
 ```
 
+**panel_demo:** paneli Discord, token ve ağ olmadan, uydurma şarkılarla açar. Gerçek web sunucusu
+`http://127.0.0.1:8080` adresinde çalışır ve yalnızca bu bilgisayardan açılır. Sahneleri ve tuşları
+dosyanın başında yazar.
+
+```bash
+uv run python tools/panel_demo.py --scene trouble
+```
+
 **voicecheck:** bir ses kanalına girip 60 saniye boyunca test tonu çalar.
 
 ```sh
