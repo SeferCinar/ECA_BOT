@@ -78,11 +78,11 @@ class PanelDiscord:
     async def come(self, guild_id: int) -> bool:
         if await channels.has_joined(self._guild(guild_id), self._commands):
             return True
-        shown = channels.voice_channels(self._reachable(guild_id))
-        await asyncio.gather(*(channels.look_up_strangers(channel) for channel in shown))
-        guild = self._reachable(guild_id)  # that took time
+        places = _places_to_play(self._reachable(guild_id))
+        await asyncio.gather(*(channels.look_up_strangers(channel) for channel in places))
+        places = _places_to_play(self._reachable(guild_id))  # that took time
         # Somebody unknown came only just now, and may be a human.
-        full = [c for c in channels.voice_channels(guild) if channels.has_listeners(c) is not False]
+        full = [channel for channel in places if channels.has_listeners(channel) is not False]
         if len(full) != 1:
             return False
         await channels.return_to(full[0], self._commands)  # does not move the bot
@@ -90,13 +90,19 @@ class PanelDiscord:
 
     async def _count(self, guild_id: int, shown: list[disnake.abc.GuildChannel]) -> None:
         """Find out which of those that nobody knows are bots."""
+
+        def unknown() -> set[int]:
+            return {user_id for channel in shown for user_id in channels.strangers_in(channel)}
+
+        before = unknown()
         try:
             for channel in shown:
-                if self.connected:  # else it fails, and that counts as an answer
+                if self.connected:
                     await channels.look_up_strangers(channel, everybody=True)
         finally:
             del self._counting[guild_id]
-        self._on_counted(guild_id)
+        if before - unknown():  # else all failed, and the next change is soon enough to try again
+            self._on_counted(guild_id)
 
     # --- Text channels ---
 
@@ -133,6 +139,11 @@ class PanelDiscord:
         if not self.connected or guild.unavailable:
             raise UserError(_AWAY)
         return guild
+
+
+def _places_to_play(guild: disnake.Guild) -> list[disnake.abc.GuildChannel]:
+    """The voice channels without that for people who are away."""
+    return [c for c in channels.voice_channels(guild) if c != guild.afk_channel]
 
 
 def _find[C: disnake.abc.GuildChannel](shown: list[C], channel_id: int, missing: str) -> C:

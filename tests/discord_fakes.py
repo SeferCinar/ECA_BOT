@@ -62,6 +62,7 @@ class FakeGuild:
         self.lookups = []  # ids that were asked for
         self.lookup = None  # an exception, or a future to hold the answer
         self.channels = {}  # by id
+        self.afk_channel = None
         self.voice_client = None
         self.moves = []  # channels the bot asked Discord for; None is leaving
         self.offline = None  # an exception, or "silent": disnake can drop what it should send

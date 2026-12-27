@@ -48,7 +48,7 @@ _locks: WeakKeyDictionary[Player, asyncio.Lock] = WeakKeyDictionary()
 
 # What was found out about users whom disnake did not know, by id, and the requests going on.
 _are_bots: dict[int, bool] = {}
-_asking: dict[int, asyncio.Task[None]] = {}
+_asking: dict[int, asyncio.Task[bool]] = {}
 
 
 def channel_name(channel: disnake.abc.GuildChannel) -> str:
@@ -117,7 +117,7 @@ async def go_to(channel, commands: Commands) -> None:
             await _connect(channel, player)
         elif channel.guild.me.voice.channel != channel:
             await _move(channel)
-        _start_waiting(player)
+        start_waiting(player)
 
 
 async def has_joined(guild: disnake.Guild, commands: Commands) -> bool:
@@ -137,7 +137,7 @@ async def return_to(channel, commands: Commands) -> bool:
         if await _has_live_output(player, channel.guild):
             return False
         await _connect(channel, player)
-        _start_waiting(player)
+        start_waiting(player)
         return True
 
 
@@ -175,14 +175,14 @@ def tell_leave_wanted(guild_id: int, commands: Commands) -> None:
     )
 
 
-def _lock_of(player: Player) -> asyncio.Lock:
-    return _locks.setdefault(player, asyncio.Lock())
-
-
-def _start_waiting(player: Player) -> None:
+def start_waiting(player: Player) -> None:
     """Play the queue also if it only has autoplay songs, see Player.attach()."""
     if player.state is State.IDLE and player.queue.items:
         player.resume()
+
+
+def _lock_of(player: Player) -> asyncio.Lock:
+    return _locks.setdefault(player, asyncio.Lock())
 
 
 def _me_in_voice(guild: disnake.Guild) -> bool:
@@ -369,17 +369,26 @@ async def look_up_strangers(channel, *, everybody: bool = False) -> bool:
     right. Returns whether that took a request.
 
     Without the members intent disnake knows nobody who was in the channel before the bot
-    started. They are asked for one after another, and each only once.
+    started. They are asked for one after another, and each only once. If that fails, they count
+    as humans from then on: better to play for nobody than to leave somebody. But with
+    `everybody` they stay unknown.
     """
-    asked = False
-    while (strangers := strangers_in(channel)) and (everybody or has_listeners(channel) is None):
-        asked, user_id = True, strangers[0]
+    asked, failed = False, set()
+    while everybody or has_listeners(channel) is None:
+        user_id = next((id for id in strangers_in(channel) if id not in failed), None)
+        if user_id is None:
+            break
+        asked = True
         if user_id not in _asking:
             _asking[user_id] = asyncio.create_task(_look_up(channel.guild, user_id))
         answer = _asking[user_id]
         await asyncio.wait({answer})
         if answer.cancelled():  # by stop_look_ups()
             break
+        if not answer.result():
+            failed.add(user_id)
+            if not everybody:
+                _are_bots[user_id] = False
     return asked
 
 
@@ -390,13 +399,15 @@ def stop_look_ups() -> None:
     _asking.clear()
 
 
-async def _look_up(guild: disnake.Guild, user_id: int) -> None:
+async def _look_up(guild: disnake.Guild, user_id: int) -> bool:
+    """Returns whether there was an answer."""
     try:
         async with asyncio.timeout(LOOKUP_TIMEOUT):
             _are_bots[user_id] = (await guild.fetch_member(user_id)).bot
+        return True
     except Exception as error:
         logger.warning("could not look up somebody in a voice channel: %r", error)
-        _are_bots[user_id] = False  # better to play for nobody than to leave somebody
+        return False
     finally:
         _asking.pop(user_id, None)
 

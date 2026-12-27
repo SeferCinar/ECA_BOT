@@ -19,6 +19,7 @@ from eca_bot.discord_ui.channels import (
     ensure_voice,
     leave_voice,
     require_same_channel,
+    start_waiting,
 )
 from eca_bot.discord_ui.notices import Notices
 from eca_bot.discord_ui.pages import (
@@ -39,7 +40,6 @@ from eca_bot.discord_ui.replies import (
 from eca_bot.discord_ui.text import title_of
 from eca_bot.model import Track
 from eca_bot.player.audio import FILTERS
-from eca_bot.player.interfaces import State
 from eca_bot.player.player import MAX_CROSSFADE, MAX_VOLUME
 from eca_bot.storage.recorder import Recorder
 
@@ -127,9 +127,7 @@ class MusicCog(
             here = bot_channel(inter.guild)
             if here is None:
                 raise UserError("🔌 Ses kanalından hemen çıkarıldım, tekrar dene.")
-            player = self._commands.player(inter.guild_id)
-            if player.state is State.IDLE and player.queue.items:
-                player.resume()
+            start_waiting(self._commands.player(inter.guild_id))
         name = channel_name(here)
         if before is None:
             await answer(inter, f"✅ **{name}** kanalına katıldım!")

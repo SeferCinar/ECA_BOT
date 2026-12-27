@@ -60,8 +60,8 @@ class Discord(Protocol):
         ...
 
     async def come(self, guild_id: int) -> bool:
-        """If the bot is in no voice channel, join the only one with people in it. Returns
-        whether the bot is in one now."""
+        """If the bot is in no voice channel, join the only one with people in it, those in
+        the AFK channel aside. Returns whether the bot is in one now."""
         ...
 
     def require_writable(self, guild_id: int, channel_id: int, *, embeds: bool) -> None:

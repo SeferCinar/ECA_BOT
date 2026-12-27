@@ -120,6 +120,23 @@ async def test_does_not_guess_between_two(panel, people):
     assert rig.connects == 0 and rig.queued == ["A"]
 
 
+@pytest.mark.parametrize("somebody_awake", [True, False])
+async def test_people_who_are_away_do_not_count(panel, somebody_awake):
+    rig = panel.rig
+    rig.guild.afk_channel = rig.other_voice
+    rig.veli.enter(rig.other_voice)
+    rig.guild.strangers = {7}
+    if not somebody_awake:
+        rig.ali.enter(None)
+    status, answer = await panel.play()
+    assert status == 200 and answer["connected"] is somebody_awake
+    assert panel.here is (rig.voice if somebody_awake else None)
+    assert rig.guild.lookups == []
+
+    assert (await panel.post("voice/join", {"channel_id": "71"}))[0] == 200
+    assert panel.here is rig.other_voice  # whoever asks for it gets it
+
+
 async def test_song_that_is_known_calls_the_bot_too(panel):
     track = Track("yt:B", "B")
     panel.parts.catalog.remember([track])
@@ -189,6 +206,24 @@ async def test_choice_starts_what_waits(panel):
     rig.player.restore([song("A", autoplay=True)])  # attach() alone would not start it
     assert (await panel.post("voice/join", {"channel_id": "71"}))[0] == 200
     assert panel.here is rig.other_voice and rig.title == "A"
+
+
+async def test_choice_wins_over_a_return(panel):
+    """The bot is just connecting to where it was before the restart."""
+    rig = panel.rig
+    rig.restart(song("A"))
+    held = rig.voice.outcome = asyncio.get_running_loop().create_future()
+    going_back = asyncio.create_task(rig.returner.on_ready())
+    await until(lambda: rig.voice.connects)
+    choice = asyncio.create_task(panel.post("voice/join", {"channel_id": "71"}))
+    await asyncio.sleep(0.05)
+    assert not choice.done()
+    held.set_result(None)
+    assert await choice == (200, {})
+    await going_back
+    assert panel.here is rig.other_voice and rig.title == "A"
+    assert rig.connects == 1 and rig.guild.moves == [rig.other_voice]
+    assert rig.decided == [GUILD]
 
 
 async def test_leave_is_wanted(panel):
@@ -309,6 +344,39 @@ async def test_counting_ends_with_the_look_ups(panel):
     channels.stop_look_ups()
     await settle()
     assert rig.guild.lookups == [1] and channels._asking == {} and not panel.discord._counting
+
+
+async def test_failed_look_up_is_no_answer_for_the_count(panel, caplog):
+    """The network is gone, which the gateway has not noticed yet."""
+    rig = panel.rig
+    rig.ali.enter(None)
+    for id in (8, 9):
+        FakeMember(rig.guild, id, f"bot {id}", bot=True).enter(rig.voice)
+    rig.guild.strangers = {8, 9}
+    rig.guild.lookup = OSError("no network")
+    async with panel.watch() as socket:
+        assert (await voice_of(socket))["channels"][0]["people"] == 2
+        await until(lambda: rig.guild.lookups == [8, 9] and not panel.discord._counting)
+        await asyncio.sleep(0.1)
+        assert rig.guild.lookups == [8, 9]  # not again and again
+
+        rig.guild.lookup = None
+        panel.client.app[LIVE].refresh(GUILD, "voice")  # the next change
+        assert (await voice_of(socket))["channels"][0]["people"] == 0
+    assert channels.has_listeners(rig.voice) is False
+
+
+async def test_failed_look_up_shared_with_the_automatic_leave(panel):
+    """The bot stays where somebody may be."""
+    rig = panel.rig
+    rig.guild.strangers = {1}
+    held = rig.guild.lookup = asyncio.get_running_loop().create_future()
+    panel.discord.voice_channels(GUILD)
+    leaving = asyncio.create_task(channels.look_up_strangers(rig.voice))
+    await until(lambda: rig.guild.lookups)
+    held.set_exception(OSError("no network"))
+    assert await leaving is True
+    assert channels.has_listeners(rig.voice) is True and rig.guild.lookups == [1]
 
 
 async def test_writable_channels(panel):
