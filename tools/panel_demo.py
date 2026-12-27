@@ -51,7 +51,7 @@ from eca_bot.core.events import Event, EventBus
 from eca_bot.core.playlists import Playlists, list_address
 from eca_bot.core.settings import BOT, Settings
 from eca_bot.core.sources import Sources
-from eca_bot.core.texts import UNEXPECTED, fold
+from eca_bot.core.texts import NOTHING_PLAYING, UNEXPECTED, fold
 from eca_bot.logs import log_events, set_up_logging
 from eca_bot.model import Actor, QueueItem, Requester, Stream, Track
 from eca_bot.player.announcer import Announcer
@@ -59,13 +59,19 @@ from eca_bot.player.audio import FILTERS, FRAME_SECONDS, SILENCE
 from eca_bot.player.autoplay import REQUESTER as AUTOPLAY
 from eca_bot.player.interfaces import State
 from eca_bot.player.mixer import Mixer
-from eca_bot.player.player import Player
-from eca_bot.player.records import Play
+from eca_bot.player.player import MAX_FAILURES, RECONNECT_TIMEOUT, Player
+from eca_bot.player.records import Play, is_gone
 from eca_bot.player.ticker import Ticker
 from eca_bot.storage.db import Database
 from eca_bot.storage.events import Events
 from eca_bot.storage.history import History
-from eca_bot.storage.library import KEY_PREFIX, Library
+from eca_bot.storage.library import (
+    _DISK_FULL,
+    _NO_LENGTH,
+    _TOOK_TOO_LONG,
+    KEY_PREFIX,
+    Library,
+)
 from eca_bot.storage.meta import Meta
 from eca_bot.storage.mp3 import Encoder, Stopped
 from eca_bot.storage.playlists import PlaylistStore
@@ -76,6 +82,7 @@ from eca_bot.web.catalog import Catalog
 from eca_bot.web.interfaces import Guild, Parts, TextChannel, VoiceChannel
 from eca_bot.youtube import cookie_file, health
 from eca_bot.youtube.client import YouTube
+from eca_bot.youtube.errors import TEXTS as ERROR_TEXTS
 from eca_bot.youtube.errors import YouTubeError
 from eca_bot.youtube.worker import has_login
 
@@ -480,6 +487,8 @@ _AWAY = "🔌 Discord'a şu anda ulaşılamıyor, birazdan tekrar dene."
 _NO_VOICE = "❌ Böyle bir ses kanalı artık yok!"
 _NO_TEXT = "❌ Böyle bir yazı kanalı artık yok!"
 _NOWHERE = "❌ Zaten hiçbir ses kanalında değilim!"
+_LEAVE_WANTED = "👋 Botun ses kanalında olmaması istendi."
+_LEFT = "👋 {} kanalında {} dakika kimse yoktu, ayrıldım."
 
 
 class DemoDiscord:
@@ -551,6 +560,7 @@ class DemoDiscord:
         self.on_change(guild_id, "voice")
 
     async def leave(self, guild_id: int) -> None:
+        self._commands.bus.emit("leave_wanted", _LEAVE_WANTED, level="debug", guild_id=guild_id)
         if self._place(guild_id) is None:
             raise UserError(_NOWHERE)
         await self._commands.player(guild_id).detach()
@@ -597,14 +607,14 @@ class DemoLibrary(Library):
     def _save(self, stream: Stream, encoder: Encoder) -> Track:
         track = stream.track
         if track.duration is None:
-            raise UserError("📡 Süresi bilinmiyor, böyle şarkılar kaydedilemez.")
+            raise UserError(_NO_LENGTH)
         name = self._check(track)
         for _ in range(40):
             time.sleep(0.1)
             try:
                 encoder.check()
             except Stopped:
-                raise UserError("⏱️ Yarıda bırakıldı.") from None
+                raise UserError(_TOOK_TOO_LONG) from None
         file = self._folder / name
         file.touch()
         return self._describe(name, file)
@@ -629,7 +639,10 @@ def fill(folder: Path) -> None:
 
 
 class Past(EventBus):
-    """Sends events with an earlier time, for the Recorder to store."""
+    """Sends events with an earlier time, for the Recorder to store.
+
+    They have the texts, the data and the order of those that the bot sends itself.
+    """
 
     def __init__(self) -> None:
         super().__init__()
@@ -678,57 +691,90 @@ class Past(EventBus):
             if self.now + (song.duration or 900) > time.time() - 300:
                 return
             self._play(song)
-        text = "👋 Botun ses kanalında olmaması istendi."
-        self.emit("leave_wanted", text, level="debug", guild_id=GUILD)
-        self.emit(
-            "left_idle",
-            "👋 Genel kanalında 5 dakika kimse olmadığı için ayrıldım.",
-            guild_id=GUILD,
-            channel="Genel",
-            minutes=5,
-        )
+        self.emit("leave_wanted", _LEAVE_WANTED, level="debug", guild_id=GUILD)
+        text = _LEFT.format("Genel", 5)
+        self.emit("left_idle", text, guild_id=GUILD, channel="Genel", minutes=5)
 
     def _play(self, song: Track) -> None:
         chance = self._chance
         by_itself = chance.random() < 0.15
         who = AUTOPLAY if by_itself else chance.choice([*PEOPLE, PEOPLE[0], PANEL])
-        item = QueueItem(song, who, autoplay=by_itself)
-        if not by_itself:
-            self.command("play", who, op=item.id)
-            self._announce.added([item])
-        self._announce.preparing(item)
-        self._job(item, "started", "başladı")
-        self.now += 1.2
-        if song.key == UNAVAILABLE or chance.random() < 0.05:
-            error = YouTubeError("unavailable", "Video unavailable")
-            if song.key != UNAVAILABLE:
-                error = YouTubeError("blocked", "HTTP Error 403: Forbidden")
-                self._announce.retry(item, error)
-                self.now += 1.5
-            self._announce.failed(Play(item), error)
-            self._announce.ended(Play(item), "failed", None)
+        item = self._begin(song, who)
+        if song.key == UNAVAILABLE:
+            self._fail(item, YouTubeError("unavailable", "Video unavailable"))
             return
-        self._job(item, "finished", "bitti", seconds=1.2)
-        self._announce.started(item)
+        if chance.random() < 0.05:
+            self._fail(item, YouTubeError("blocked", "HTTP Error 403: Forbidden"))
+            return
+        self._start(item)
         length, reason, by = song.duration or 900, "ended", None
         if song.duration is None or chance.random() < 0.25:
             length, reason, by = length * chance.uniform(0.1, 0.9), "skipped", chance.choice(PEOPLE)
         self.now += length
+        self._announce.ended(Play(item, heard=float(length)), reason, by)
         if by is not None:
             self.command("skip", by, op=item.id)
-        self._announce.ended(Play(item, heard=float(length)), reason, by)
 
-    def _job(self, item: QueueItem, what: str, text: str, **data) -> None:
-        message = f"YouTube işi {text}: resolve"
-        self.emit(f"youtube_job_{what}", message, op=item.id, name="resolve", youtube=True, **data)
+    def _begin(self, song: Track, who: Requester) -> QueueItem:
+        """The song is added while nothing plays, or picked by autoplay."""
+        item = QueueItem(song, who, autoplay=who is AUTOPLAY)
+        if not item.autoplay:
+            self._announce.added([item])
+        self._announce.preparing(item)
+        if not item.autoplay:
+            self.command("play", who, op=item.id)
+        self._job_started(item)
+        return item
+
+    def _start(self, item: QueueItem) -> None:
+        self.now += 1.2
+        text = "YouTube işi bitti: resolve (1.2 sn)"
+        self.emit(
+            "youtube_job_finished", text, op=item.id, name="resolve", seconds=1.2, youtube=True
+        )
+        self._announce.started(item)
+
+    def _fail(self, item: QueueItem, error: YouTubeError) -> None:
+        self._job_failed("resolve", error, 1.2, item)
+        if not is_gone(error):
+            self._announce.retry(item, error)
+            self._job_started(item)
+            self._job_failed("resolve", error, 1.2, item)
+        self._announce.failed(Play(item), error)
+        self._announce.ended(Play(item), "failed", None)
+
+    def _job_started(self, item: QueueItem) -> None:
+        self.emit("youtube_job_started", "YouTube işi başladı: resolve", op=item.id, name="resolve")
+
+    def _job_failed(
+        self, name: str, error: YouTubeError, seconds: float, item: QueueItem | None = None
+    ) -> None:
+        self.now += seconds
+        self.emit(
+            "youtube_job_failed",
+            f"YouTube işi başarısız: {name}: {error}",
+            level="warning",
+            op=item.id if item else None,
+            name=name,
+            seconds=seconds,
+            youtube=True,
+            song=item.track.key if item else None,
+            kind=error.kind,
+        )
 
     def command(
-        self, action: str, who: Requester, *, op: str | None = None, error: str | None = None
+        self,
+        action: str,
+        who: Requester,
+        *,
+        op: str | None = None,
+        error: str | None = None,
+        settings: str = "",
     ) -> None:
-        """Like the event of Commands."""
+        """Like the event of Commands. `settings` are those that were changed, as it tells them."""
         self.emit(
             "command",
-            f"🎮 Komut: {action} ({who.name})" + (f": {error}" if error else ""),
+            f"🎮 Komut: {settings or action} ({who.name})" + (f": {error}" if error else ""),
             level="error" if error == UNEXPECTED else "info",
             guild_id=GUILD,
             op=op,
@@ -743,42 +789,68 @@ class Past(EventBus):
     # --- What does not happen every day ---
 
     def _database(self) -> None:
-        text = "🗄️ Veritabanı bozuktu, yenisi açıldı. Eski dosya duruyor: eca.db.broken"
-        self.emit("database_replaced", text, level="error", file="eca.db.broken")
+        moved = f"eca.db.broken-{time.strftime('%Y%m%d-%H%M%S', time.localtime(self.now))}"
+        text = f"🗄️ Veritabanı bozuktu, yenisi açıldı. Eski dosya duruyor: {moved}"
+        self.emit("database_replaced", text, level="error", file=moved)
 
     def _blocked(self) -> None:
-        text = "🚫 YouTube şu an bu sunucunun isteklerini geri çeviriyor, şarkılar açılmayabilir."
-        self.emit("youtube_alert", text, level="warning", reason="blocked")
+        self._halt(YouTubeError("blocked", "HTTP Error 429: Too Many Requests"))
+        self.emit("youtube_alert", health._ALERTS["blocked"], level="warning", reason="blocked")
         self.now += 2400
-        text = "✅ YouTube sorunu çözüldü, şarkılar yine açılıyor."
-        self.emit("youtube_recovered", text, reason="blocked", told=True)
+        self.emit("youtube_recovered", health._RECOVERED, reason="blocked", told=True)
 
     def _failures(self) -> None:
         self.command("filter", PEOPLE[1], error=UNEXPECTED)
-        self.command("skip", PEOPLE[2], error="❌ Şu anda hiçbir şarkı çalmıyor!")
+        self.command("skip", PEOPLE[2], error=NOTHING_PLAYING)
+        self._job_failed("search", YouTubeError("timeout", "no answer within 45 s"), 45.0)
         text = "YouTube işçisi yanıt vermedi, yeniden başlatılıyor."
         self.emit("worker_restarted", text, level="warning", reason="timeout")
-        self._announce.halted(3)
+        self.command("play", PEOPLE[0], error=ERROR_TEXTS["timeout"])
+        self._halt(YouTubeError("network", "<urlopen error [Errno 111] Connection refused>"))
+
+    def _halt(self, error: YouTubeError) -> None:
+        """So many songs fail that the player gives up."""
+        for song in OTHERS[:MAX_FAILURES]:
+            self._fail(self._begin(song, PEOPLE[0]), error)
+        self._announce.halted(MAX_FAILURES)
 
     def _voice(self) -> None:
-        self._announce.reconnecting()
+        item = self._begin(OTHERS[5], PEOPLE[3])
+        self._start(item)
         self.now += 60
-        self._announce.voice_lost("no connection for 60 s")
+        self._announce.reconnecting()
+        self.now += RECONNECT_TIMEOUT
+        self._announce.ended(Play(item, heard=60.0), "stopped", None)
+        self._announce.voice_lost(f"no connection for {RECONNECT_TIMEOUT} s")
 
     def _changes(self) -> None:
-        who = {"via": "web", "user_id": 0, "user_name": "Panel"}
+        who = {"via": "web", "user_id": PANEL.id, "user_name": PANEL.name}
         text = "📃 Listeye eklendi: Yol Şarkıları: Deniz Feneri (Panel)"
         about = {"change": "add", "playlist": "Yol Şarkıları", "count": 1}
         self.emit("playlist_changed", text, guild_id=GUILD, **about, **who)
         text = "⚙️ Ayar: volume = 65 (Panel)"
         about = {"key": "volume", "value": 65}
         self.emit("setting_changed", text, level="debug", guild_id=GUILD, **about, **who)
-        song = OTHERS[20]
-        text = f"💾 Kütüphaneye kaydedildi: {song.artist} - {song.title}"
-        self.emit("track_saved", text, guild_id=GUILD, track=song)
-        song, reason = BY_TITLE["İki Saatlik Yağmur Karışımı"], "💽 Diskte yeterli boş yer yok."
-        text = f"⚠️ Kütüphaneye kaydedilemedi: {song.title}: {reason}"
-        self.emit("save_failed", text, level="warning", guild_id=GUILD, track=song, reason=reason)
+        self.command("volume", PANEL, settings="volume = 65")
+
+        item = QueueItem(OTHERS[20], PANEL)
+        self.command("save", PANEL, op=item.id)
+        name = f"{item.track.artist} - {item.track.title}"
+        file = Track(
+            f"{KEY_PREFIX}{name}.mp3",
+            item.track.title,
+            item.track.artist,
+            item.track.duration,
+            source="file",
+        )
+        text = f"💾 Kütüphaneye kaydedildi: {name}"
+        self.emit("track_saved", text, guild_id=GUILD, op=item.id, track=file)
+
+        item = QueueItem(BY_TITLE["İki Saatlik Yağmur Karışımı"], PANEL)
+        self.command("save", PANEL, op=item.id)
+        text = f"⚠️ Kütüphaneye kaydedilemedi: {item.track.title}: {_DISK_FULL}"
+        about = {"track": item.track, "reason": _DISK_FULL}
+        self.emit("save_failed", text, level="warning", guild_id=GUILD, op=item.id, **about)
 
 
 # By how many days ago.

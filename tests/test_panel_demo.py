@@ -8,8 +8,10 @@ import sys
 from pathlib import Path
 
 import aiohttp
+import pytest
 
 TOOL = Path(__file__).parents[1] / "tools" / "panel_demo.py"
+SECONDS = 60
 
 
 async def test_demo_serves_a_playing_bot_and_leaves_nothing_behind(tmp_path):
@@ -29,16 +31,21 @@ async def test_demo_serves_a_playing_bot_and_leaves_nothing_behind(tmp_path):
 
     reading = asyncio.create_task(read())
     try:
-        async with asyncio.timeout(60):
+        async with asyncio.timeout(SECONDS):
             while not (found := re.search(r"http://127\.0\.0\.1:\d+", "".join(output))):
                 assert tool.returncode is None, "".join(output)
                 await asyncio.sleep(0.05)
             await use(found[0])
             code = await tool.wait()
             await reading
+    except TimeoutError:
+        pytest.fail(f"not done after {SECONDS} s:\n{''.join(output)}")
     finally:
         if tool.returncode is None:
             tool.kill()
+            await tool.wait()
+        reading.cancel()
+        await asyncio.wait([reading])
     assert code == 0, "".join(output)
     assert "Traceback" not in "".join(output)
     assert list(tmp_path.iterdir()) == []
