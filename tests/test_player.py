@@ -1031,7 +1031,7 @@ async def random_run(seed, steps):
         await answer(YouTubeError(rng.choice(["network", "network", "unavailable"]), "x"))
         return stream_of(track, rng.choice([None, 0]))
 
-    async def related(video_id, limit):
+    async def related(video_id, limit, priority):
         nonlocal broken_search
         now = (video_id, len(rig.of_kind("play_ended")))
         if now == broken_search:

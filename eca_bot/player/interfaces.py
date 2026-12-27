@@ -37,4 +37,6 @@ class Resolver(Protocol):
     def hurry(self, track: Track) -> None:
         """If a resolve() for this song is going on, it has priority NOW from here on."""
 
-    async def related(self, video_id: str, limit: int) -> list[Track]: ...
+    async def related(self, video_id: str, limit: int, priority: Priority) -> list[Track]: ...
+    def hurry_related(self, video_id: str) -> None:
+        """If a related() for this video is going on, it has priority USER from here on."""

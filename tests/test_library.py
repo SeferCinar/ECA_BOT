@@ -422,7 +422,10 @@ async def test_sources_ask_the_right_one(music, library):
     sources.hurry(other)
     assert youtube.hurried == ["yt:x"]
     youtube.radios["x"] = [other]
-    assert await sources.related("x", 7) == [other]
+    assert await sources.related("x", 7, Priority.USER) == [other]
+    assert youtube.search_priorities == [Priority.USER]
+    sources.hurry_related("x")
+    assert youtube.hurried == ["yt:x", "x"]
 
     file.unlink()
     with pytest.raises(YouTubeError) as caught:

@@ -31,5 +31,8 @@ class Sources:
     def hurry(self, track: Track) -> None:
         self._youtube.hurry(track)  # it has no job for a file
 
-    async def related(self, video_id: str, limit: int) -> list[Track]:
-        return await self._youtube.related(video_id, limit)
+    async def related(self, video_id: str, limit: int, priority: Priority) -> list[Track]:
+        return await self._youtube.related(video_id, limit, priority)
+
+    def hurry_related(self, video_id: str) -> None:
+        self._youtube.hurry_related(video_id)

@@ -2,7 +2,7 @@ import asyncio
 from collections import deque
 from collections.abc import Callable
 
-from eca_bot.model import QueueItem, Requester, Track
+from eca_bot.model import Priority, QueueItem, Requester, Track
 from eca_bot.player.interfaces import Resolver
 
 REQUESTER = Requester(0, "Autoplay")
@@ -28,6 +28,7 @@ class Autoplay:
         self._fruitless: QueueItem | None = None  # a seed whose search gave nothing
         self._worth_repeating = False  # that was because of an error
         self._search: asyncio.Task | None = None
+        self._urgent = False  # nothing plays until that search is over
 
     @property
     def searching(self) -> bool:
@@ -73,7 +74,14 @@ class Autoplay:
         if self._search is not None or self._seed is None:
             return
         if self._seed is not self._fruitless or (repeat and self._worth_repeating):
+            self._urgent = False
             self._search = asyncio.get_running_loop().create_task(self._find(self._seed))
+
+    def hurry(self) -> None:
+        """The music stopped, so what a search finds is needed at once."""
+        if self._search is not None:
+            self._urgent = True  # in case it has not asked yet
+            self._resolver.hurry_related(_video_id(self._seed))
 
     def note_failure(self, error: Exception | None) -> None:
         """The search for this seed found nothing useful, or broke with `error`."""
@@ -94,11 +102,15 @@ class Autoplay:
         this = asyncio.current_task()
         tracks, failure = [], None
         try:
-            video_id = seed.track.key.removeprefix(_YOUTUBE)
-            tracks = await self._resolver.related(video_id, POOL_SIZE)
+            priority = Priority.USER if self._urgent else Priority.PREFETCH
+            tracks = await self._resolver.related(_video_id(seed), POOL_SIZE, priority)
         except Exception as error:
             failure = error
         if self._search is this:
             self._search = None
             self._pool = deque(tracks)
             self._on_result(failure)
+
+
+def _video_id(seed: QueueItem) -> str:
+    return seed.track.key.removeprefix(_YOUTUBE)

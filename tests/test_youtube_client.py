@@ -750,6 +750,23 @@ async def test_hurry_starts_no_second_job(start, tmp_path):
     assert [op for _, op in resolves(youtube)] == ["a", "a"]
 
 
+async def test_related_songs_during_a_song_leave_a_slot(start, tmp_path):
+    youtube = start()
+    video_id = f"wait-for:{tmp_path / 'go'}"
+    related = asyncio.create_task(youtube.related(video_id, 5))
+    await wait_until(lambda: youtube.jobs)
+    found = asyncio.create_task(youtube.find("x", "songs"))
+    assert (await youtube.resolve(song("now"))).track.title == "now"
+    assert running(youtube) == ["related"]
+    youtube.hurry_related("other")
+    assert running(youtube) == ["related"]
+    youtube.hurry_related(video_id)  # it runs already, so it only makes room for the other one
+    assert running(youtube) == ["related", "find"]
+    (tmp_path / "go").touch()
+    await asyncio.gather(related, found)
+    assert len(of_kind(youtube, "youtube_job_started")) == 3
+
+
 async def test_song_that_became_urgent_does_not_hold_up_the_others(start, tmp_path):
     """While it runs as an urgent job, one of the others may run next to it."""
     youtube = start()

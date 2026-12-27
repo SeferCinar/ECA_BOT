@@ -126,23 +126,23 @@ async def test_song_that_starts_goes_on_with_its_running_preparation(rig, remain
 
 
 class Browsing:
-    """The real client with a fake worker. Somebody browses, and B is prepared behind that."""
+    """The real client with a fake worker. Somebody browses, which goes on until `go` exists, and
+    three more searches wait."""
 
     def __init__(self, rig, folder, slots):
         fake = [sys.executable, "-I", "-S", str(Path(__file__).with_name("fake_worker.py"))]
-        self.rig, self.go, self.b = rig, folder / "go", song("B")
+        self.rig, self.go = rig, folder / "go"
         self.youtube = YouTube(rig.bus, command=fake, timeout=10.0, slots=slots)
-        rig.player._loads._resolver = self.youtube
+        rig.player._loads._resolver = rig.player._autoplay._resolver = self.youtube
 
-    async def start(self):
+    async def start(self, *waiting):
+        """A plays, and `waiting` come after it."""
         a = song("A")
         a.stream = stream_of(a.track, time.time() + 5000)
-        await self.rig.play(a, self.b)
-        self.found = asyncio.create_task(self.youtube.find(f"wait-for:{self.go}", "songs"))
+        await self.rig.play(a, *waiting)
+        texts = (f"wait-for:{self.go}", "1", "2", "3")
+        self.found = [asyncio.create_task(self.youtube.find(text, "songs")) for text in texts]
         await self.until(lambda: self.youtube.jobs)
-        await self.rig.reach(40)
-        (job,) = self.youtube._queue
-        assert (job.callers, job.priority) == (1, Priority.PREFETCH)
 
     @staticmethod
     async def until(condition):
@@ -151,53 +151,94 @@ class Browsing:
                 await asyncio.sleep(0.005)
 
     @property
-    def resolved(self):
-        """The ops of all resolve jobs that were started."""
+    def waiting(self):
+        """The most urgent job that waits."""
+        return min(self.youtube._queue)
+
+    def started(self, name):
+        """The ops of all jobs of this name that were started."""
         started = self.rig.of_kind("youtube_job_started")
-        return [event.op for event in started if event.data["name"] == "resolve"]
+        return [event.op for event in started if event.data["name"] == name]
 
 
 @pytest.fixture
 async def browsing(rig, tmp_path):
     made = []
 
-    async def start(slots):
+    async def start(*waiting, slots=2):
         made.append(Browsing(rig, tmp_path, slots))
-        await made[0].start()
+        await made[0].start(*waiting)
         return made[0]
 
     yield start
     for one in made:
         await rig.player.detach()
         await one.youtube.close()
-        await asyncio.gather(one.found, return_exceptions=True)
+        await asyncio.gather(*one.found, return_exceptions=True)
 
 
-@pytest.mark.parametrize("action", ["skip", "end"])
-async def test_song_that_starts_does_not_wait_for_browsing(rig, browsing, action):
-    held_up = await browsing(slots=2)
+async def end_song(rig, action):
     if action == "skip":
         rig.player.skip(VELI)
     else:
         await rig.finish()
-    assert rig.player.current is held_up.b
+
+
+@pytest.mark.parametrize("action", ["skip", "end"])
+async def test_song_that_starts_does_not_wait_for_browsing(rig, browsing, action):
+    b = song("B")
+    held_up = await browsing(b)
+    await rig.reach(40)
+    assert (held_up.waiting.callers, held_up.waiting.priority) == (1, Priority.PREFETCH)
+    await end_song(rig, action)
+    assert rig.player.current is b
     await held_up.until(lambda: rig.player.state is State.PLAYING)
-    assert not held_up.found.done()
-    assert held_up.resolved == [held_up.b.id] and len(rig.decks) == 2
+    assert held_up.started("find") == [None]
+    assert held_up.started("resolve") == [b.id] and len(rig.decks) == 2
 
 
 async def test_song_that_became_urgent_can_still_be_cancelled(rig, browsing):
-    held_up = await browsing(slots=1)
+    held_up = await browsing(song("B"), slots=1)
+    await rig.reach(40)
     rig.player.skip(VELI)
     await settle()
-    (job,) = held_up.youtube._queue
-    assert (job.callers, job.priority) == (1, Priority.NOW)
+    assert (held_up.waiting.callers, held_up.waiting.priority) == (1, Priority.NOW)
     rig.player.stop()
     await settle()
-    assert held_up.youtube._queue == []
     held_up.go.touch()
-    await held_up.found
-    assert held_up.resolved == []
+    await asyncio.gather(*held_up.found)
+    assert held_up.started("resolve") == []
+
+
+@pytest.mark.parametrize("action", ["skip", "end"])
+@pytest.mark.parametrize("searched_before", [False, True])
+async def test_autoplay_does_not_wait_for_browsing(rig, browsing, action, searched_before):
+    """Neither its search nor the song that it found."""
+    rig.player.set_autoplay(True)
+    held_up = await browsing()
+    if searched_before:
+        await rig.reach(40)
+        assert (held_up.waiting.name, held_up.waiting.priority) == ("related", Priority.PREFETCH)
+        # Until the music stops, the slot is for others.
+        assert await held_up.youtube.resolve(Track("yt:C", "C"), Priority.NOW, "now")
+        assert held_up.started("related") == []
+    await end_song(rig, action)
+    assert rig.player.state is State.IDLE
+    await held_up.until(lambda: rig.player.state is State.PLAYING)
+    pick = rig.player.current
+    assert pick.autoplay and held_up.started("find") == [None]
+    assert len(held_up.started("related")) == 1
+    assert held_up.started("resolve") == ["now"] * searched_before + [pick.id]
+
+
+async def test_autoplay_search_goes_before_browsing_during_a_song(rig, browsing):
+    rig.player.set_autoplay(True)
+    held_up = await browsing()
+    await rig.reach(40)
+    held_up.go.touch()
+    await asyncio.gather(*held_up.found)
+    names = [event.data["name"] for event in rig.of_kind("youtube_job_started")]
+    assert names[:2] == ["find", "related"]
 
 
 async def test_song_that_starts_waits_for_the_deck_being_prepared(rig):

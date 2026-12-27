@@ -239,9 +239,19 @@ class YouTube:
         args = {"query": query, "kind": kind, "limit": limit}
         return await self._run("find", args, _cards, Priority.BROWSE)
 
-    async def related(self, video_id: str, limit: int = 25) -> list[Track]:
+    async def related(
+        self, video_id: str, limit: int = 25, priority: Priority = Priority.PREFETCH
+    ) -> list[Track]:
         args = {"video_id": video_id, "limit": limit}
-        return await self._run("related", args, _tracks, Priority.BACKGROUND)
+        return await self._run("related", args, _tracks, priority)
+
+    def hurry_related(self, video_id: str) -> None:
+        """Nothing plays until related() has found something: raise its unfinished jobs."""
+        for call in (*self._running.values(), *self._queue):
+            if call.name == "related" and call.args["video_id"] == video_id:
+                if call.priority > Priority.USER:
+                    self._raise_priority(call, Priority.USER)
+        self._pump()
 
     async def check(self) -> Access:
         """Is anything wrong with our access to YouTube? Raises a YouTubeError if that could not be

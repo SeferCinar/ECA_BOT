@@ -131,6 +131,7 @@ class FakeResolver:
         self.hurried = []
         self.radios = {}
         self.searches = []
+        self.search_priorities = []
 
     async def resolve(self, track, priority, op):
         self.calls.append((track.key, priority, op))
@@ -144,8 +145,12 @@ class FakeResolver:
     def hurry(self, track):
         self.hurried.append(track.key)
 
-    async def related(self, video_id, limit):
+    def hurry_related(self, video_id):
+        self.hurried.append(video_id)
+
+    async def related(self, video_id, limit, priority):
         self.searches.append((video_id, limit))
+        self.search_priorities.append(priority)
         result = self.radios.get(video_id, [])
         if isinstance(result, asyncio.Future):
             result = await result

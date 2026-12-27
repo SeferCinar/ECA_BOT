@@ -518,6 +518,7 @@ class Player:
         if item is None:
             self._state = State.IDLE
             self._connection.stop()
+            self._autoplay.hurry()
         else:
             if item in self._failures.songs:  # somebody went back to it
                 self._failures.songs.remove(item)

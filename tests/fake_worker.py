@@ -36,7 +36,11 @@ def answer(number, op, args):
     if op == "check":  # its behaviour comes from the environment, it has no text
         text = os.environ.get("ECA_TEST_CHECK", "")
     else:
-        text = args["track"]["title"] if op == "resolve" else args.get("query", "")
+        text = (
+            args["track"]["title"]
+            if op == "resolve"
+            else args.get("query") or args.get("video_id", "")
+        )
     command, _, value = text.partition(":")
     extra = {}
     match command:
