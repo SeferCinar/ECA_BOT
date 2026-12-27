@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import sqlite3
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -15,7 +16,7 @@ from fakes import settle
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
 from eca_bot.discord_ui import notices
-from eca_bot.youtube import health
+from eca_bot.youtube import cookie_file, health
 from eca_bot.youtube.client import Access
 from eca_bot.youtube.errors import YouTubeError
 from eca_bot.youtube.health import Health
@@ -193,7 +194,7 @@ class HealthRig:
 
 @pytest.fixture
 def make_rig(tmp_path, monkeypatch):
-    rigs, stamp = [], health._stamp
+    rigs, stamp = [], cookie_file.stamp
 
     def make(bus=None):
         rig = HealthRig(tmp_path, bus)
@@ -202,7 +203,7 @@ def make_rig(tmp_path, monkeypatch):
             rig.looks += 1
             return stamp(path)
 
-        monkeypatch.setattr(health, "_stamp", counted)
+        monkeypatch.setattr(cookie_file, "stamp", counted)
         rigs.append(rig)
         return rig
 
@@ -416,7 +417,9 @@ async def test_another_problem_has_its_own_alert(rig):
 
 def test_all_news_name_the_panel():
     news = [*health._ALERTS.values(), health._BOT_CHECK_WITHOUT_COOKIES]
-    news += [health._NOT_USABLE[condition] for condition in (health._NO_LOGIN, health._USELESS)]
+    news += [
+        health._NOT_USABLE[condition] for condition in (cookie_file.NO_LOGIN, cookie_file.USELESS)
+    ]
     news += [health._NEW_FILE[problem] for problem in ("cookies", "bot_check")]
     for text in news:
         assert "anelde Ayarlar → YouTube çerezi bölümünden" in text and "Coolify" not in text
@@ -846,7 +849,7 @@ async def test_file_still_being_uploaded_waits(rig, monkeypatch):
         return seen[-1]
 
     rig.renewed_at = None
-    monkeypatch.setattr(health, "_stamp", stamp)
+    monkeypatch.setattr(cookie_file, "stamp", stamp)
     await rig.start()
     await rig.turns(8)
     assert rig.renewed_at == len(sizes) + 1 and rig.youtube.calls == ["renew", "check"]
@@ -1130,17 +1133,36 @@ async def test_good_upload_does_not_unblock_the_songs(rig):
         (RuntimeError("boom"), "deneyemedim"),
     ],
 )
-async def test_block_does_not_take_cookies_back(rig, answer, said):
+@pytest.mark.parametrize("old", [None, "", NO_LOGIN, OLD])
+async def test_block_does_not_take_cookies_back(rig, answer, said, old):
+    if old is None:
+        rig.path.unlink()
+    else:
+        rig.write(old)
     await rig.start()
     rig.youtube.answer = answer
     text, accepted = await rig.upload(NEW)
     assert accepted and said in text and rig.files == {"cookies.txt": NEW}
     assert rig.told == ["cookies_changed"] and rig.events[-1].message == text
+    assert rig.events[-1].data["file"] == "usable"
+    assert "çerez yok" not in (rig.health.text or "")
+    await rig.turns()
+    assert rig.stored["untested"] == ("deneyemedim" in said)
     rig.youtube.answer = None
     await rig.later(5 * HOUR)
     assert rig.youtube.calls == ["renew", "check"]
     await rig.later(2 * HOUR)
     assert rig.checks == 2
+
+
+async def test_upload_without_a_result_beside_a_known_bot_check(rig):
+    rig.path.unlink()
+    await rig.start()
+    await rig.fails_with("bot_check")
+    assert "çerez yok" in rig.health.text
+    rig.youtube.answer = OFFLINE
+    assert (await rig.upload(NEW))[1]
+    assert rig.health.problem == "bot_check" and "çerez yok" not in rig.health.text
 
 
 async def test_cookies_that_nobody_could_try_are_not_called_invalid(rig):
@@ -1238,6 +1260,97 @@ async def test_interrupted_upload(rig, kept, current):
     assert rig.checks == (current is not None)
 
 
+@pytest.mark.parametrize("current", ["", NEW[:20]])
+@pytest.mark.parametrize("old", [OLD, ""])
+async def test_upload_whose_content_never_reached_the_disk(rig, current, old):
+    rig.write(current)
+    (rig.path.parent / "cookies.txt.previous").write_text(old, "utf-8")
+    await rig.start()
+    assert rig.files == {"cookies.txt": old or current}
+
+
+async def test_content_is_on_the_disk_before_the_old_file_is_moved(rig, monkeypatch):
+    steps = []
+    for name in ("fsync", "replace"):
+        real = getattr(os, name)
+        monkeypatch.setattr(os, name, lambda *args, n=name, do=real: (steps.append(n), do(*args)))
+    await rig.start()
+    await rig.upload(NEW)
+    assert steps[:3] == ["fsync", "replace", "replace"]
+    assert (steps[3:] == ["fsync"]) == (os.name == "posix")  # of the folder
+
+
+@pytest.mark.parametrize("then", ["restart", "upload"])
+async def test_old_file_that_cannot_be_put_back_is_kept(rig, monkeypatch, then):
+    await rig.start()
+
+    def locked(source, target):
+        if str(source).endswith(".previous"):
+            raise PermissionError(13, "Permission denied")
+        rename(source, target)
+
+    rename = os.replace
+    monkeypatch.setattr(os, "replace", locked)
+    rig.youtube.answer = "cookies"
+    text, accepted = await rig.upload(NEW)
+    assert accepted and "geri koyamadım" in text and rig.health.problem == "cookies"
+    assert rig.files == {"cookies.txt": NEW, "cookies.txt.previous": OLD}
+    await rig.turns(4)
+    assert rig.checks == 1 and rig.told == ["cookies_changed"]
+
+    monkeypatch.setattr(os, "replace", rename)
+    if then == "restart":
+        rig.youtube.answer = None
+        await rig.restart()
+        await rig.turns(4)
+        assert rig.checks == 2 and rig.health.problem is None
+    else:
+        assert "eskisini kullanmaya devam" in (await rig.upload(LINE.format("newer")))[0]
+    assert rig.files == {"cookies.txt": OLD}
+
+
+async def test_file_that_somebody_puts_there_during_the_check_stays(rig):
+    await rig.start()
+    held = rig.youtube.hold = asyncio.get_running_loop().create_future()
+    rig.youtube.answer = "cookies"
+    upload = asyncio.create_task(rig.upload(NEW))
+    await until(lambda: rig.checks)
+    rig.write(LINE.format("from Coolify"))
+    rig.youtube.hold = None
+    held.set_result(None)
+    text, accepted = await upload
+    assert not accepted and "eskisini" not in text and "başka bir" in text
+    assert rig.files == {"cookies.txt": LINE.format("from Coolify")} and rig.told == []
+    rig.youtube.answer = None
+    await rig.turns(4)
+    assert rig.checks == 2 and rig.told == ["cookies_changed"]
+
+
+async def test_end_of_the_program_while_the_file_is_written(rig, monkeypatch):
+    """asyncio.run() cancels every task, but cannot stop a thread."""
+    await rig.start()
+    begun, go_on, put = threading.Event(), threading.Event(), cookie_file.put_in_place
+
+    def slow(path, text):
+        begun.set()
+        go_on.wait(5)
+        return put(path, text)
+
+    monkeypatch.setattr(cookie_file, "put_in_place", slow)
+    upload = asyncio.create_task(rig.upload(NEW))
+    await until(begun.is_set)
+    (work,) = rig.health._uploads
+    for task in (work, upload, work):
+        task.cancel()
+        await settle()
+    assert not work.done() and rig.files == {"cookies.txt": OLD}
+    go_on.set()
+    await asyncio.wait([work, upload])
+    assert work.cancelled() and rig.files == {"cookies.txt": NEW}
+    await rig.turns(4)
+    assert rig.checks == 1 and rig.told == ["cookies_changed"]
+
+
 async def test_bot_that_ends_during_an_upload(rig, caplog):
     await rig.start()
     held = rig.youtube.hold = asyncio.get_running_loop().create_future()
@@ -1264,8 +1377,8 @@ async def test_folder_that_cannot_be_written(rig, monkeypatch):
             raise OSError(28, "No space left on device")
         rename(source, target)
 
-    rename = health.os.replace
-    monkeypatch.setattr(health.os, "replace", full)
+    rename = cookie_file.os.replace
+    monkeypatch.setattr(cookie_file.os, "replace", full)
     text, accepted = await rig.upload(NEW)
     assert not accepted and "yazılamadı" in text and "No space left" in text
     await rig.turns(4)
@@ -1299,7 +1412,7 @@ async def test_file_that_cannot_be_looked_at_does_not_stop_the_checks(rig, monke
         rig.looks += 1
         raise PermissionError(13, "no")
 
-    monkeypatch.setattr(health, "_stamp", broken)
+    monkeypatch.setattr(cookie_file, "stamp", broken)
     await rig.ran_into("blocked")
     assert rig.youtube.calls == ["check"] and caplog.text.count("Traceback") == 1
 
