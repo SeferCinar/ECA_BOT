@@ -1,10 +1,12 @@
 """Writes the events of the bus and the plays among them into the database."""
 
 import asyncio
+import contextlib
 import json
 import logging
 import sqlite3
 import time
+from collections.abc import Callable
 
 from eca_bot.core.events import Event, EventBus
 from eca_bot.core.plain import plain, storable
@@ -49,8 +51,14 @@ class Recorder:
     """Events are collected and written in batches; a failing database never reaches the player."""
 
     def __init__(
-        self, db: Database, bus: EventBus, *, keep_days: int = 14, keep_rows: int = 50_000
+        self,
+        db: Database,
+        bus: EventBus,
+        *,
+        keep_days: Callable[[], int] = lambda: 14,
+        keep_rows: int = 50_000,
     ) -> None:
+        """`keep_days` is asked each time old events are deleted."""
         self._db = db
         self._keep_days = keep_days
         self._keep_rows = keep_rows
@@ -59,6 +67,7 @@ class Recorder:
         self._failing = False
         self._closing = False
         self._closed = False  # collects nothing any more
+        self._prune_soon = asyncio.Event()
         self._writing = asyncio.Lock()
         self._loops: list[asyncio.Task] = []
         self._flushes: set[asyncio.Task] = set()
@@ -69,8 +78,8 @@ class Recorder:
             return
         # Before the first wait, so that close() finds them whenever it is called.
         self._loops = [
-            asyncio.create_task(self._every(FLUSH_INTERVAL, self.flush)),
-            asyncio.create_task(self._every(PRUNE_INTERVAL, self.prune)),
+            asyncio.create_task(self._keep_flushing()),
+            asyncio.create_task(self._keep_pruning()),
         ]
         await self.prune()
 
@@ -98,7 +107,7 @@ class Recorder:
         await asyncio.shield(self._start_write())
 
     async def prune(self) -> None:
-        oldest = time.time() - self._keep_days * 86400
+        oldest = time.time() - self._keep_days() * 86400
 
         def delete(connection: sqlite3.Connection) -> None:
             connection.execute("DELETE FROM events WHERE ts < ?", (oldest,))
@@ -138,6 +147,8 @@ class Recorder:
         self._trim()
         if event.kind == "play_ended":
             self._start_write()
+        elif event.kind == "setting_changed" and event.data["key"] == "log_days":
+            self._prune_soon.set()
 
     def _trim(self) -> None:
         excess = len(self._pending) - PENDING_LIMIT
@@ -177,10 +188,17 @@ class Recorder:
                 logger.warning("dropped %d events that could not be kept", self._dropped)
                 self._dropped = 0
 
-    async def _every(self, seconds: float, job) -> None:
+    async def _keep_flushing(self) -> None:
         while True:
-            await asyncio.sleep(seconds)
-            await job()
+            await asyncio.sleep(FLUSH_INTERVAL)
+            await self.flush()
+
+    async def _keep_pruning(self) -> None:
+        while True:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._prune_soon.wait(), PRUNE_INTERVAL)
+            self._prune_soon.clear()
+            await self.prune()
 
 
 def upsert_track(connection: sqlite3.Connection, track: Track) -> None:

@@ -26,6 +26,7 @@ from eca_bot import main as main_module
 from eca_bot.config import Config
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
+from eca_bot.core.settings import BOT
 from eca_bot.discord_ui import bot as bot_module
 from eca_bot.discord_ui import presence
 from eca_bot.discord_ui.bot import Bot
@@ -38,6 +39,7 @@ from eca_bot.storage.db import BrokenDatabase, Database
 from eca_bot.storage.files import DATABASE, require_writable, set_aside
 from eca_bot.storage.queues import QueueStore
 from eca_bot.storage.schema import MIGRATIONS
+from eca_bot.storage.settings import SettingsStore
 from eca_bot.youtube import client, health
 
 TOKEN = "s3cret-token"
@@ -340,6 +342,22 @@ async def test_music_folder_is_created(program, caplog, blocked):
     await program.ready()
     assert music.is_dir() is not blocked
     assert ("Müzik klasörü" in caplog.text) is blocked
+    assert await program.end() == 0
+
+
+async def test_events_are_kept_as_long_as_the_setting_says(program):
+    """Also by the first look at them, which comes early in the start."""
+    program.config.data_dir.mkdir()
+    database = await Database.open(program.config.data_dir / DATABASE)
+    await SettingsStore(database).save({BOT: {"log_days": 30}})
+    insert = "INSERT INTO events (ts, level, kind, message, data) VALUES (?, 'info', ?, '', '{}')"
+    rows = [(time.time() - days * 86400, f"old_{days}") for days in (31, 20)]
+    await database.run(lambda con: con.executemany(insert, rows))
+    await database.close()
+    program.start()
+    await program.ready()
+    status, text = await get(program.config.port, "/api/guilds/0/events?kind=old_20&kind=old_31")
+    assert status == 200 and [event["kind"] for event in json.loads(text)["events"]] == ["old_20"]
     assert await program.end() == 0
 
 

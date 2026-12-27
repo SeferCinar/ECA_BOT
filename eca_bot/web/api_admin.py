@@ -1,0 +1,150 @@
+"""The settings and the log."""
+
+import re
+from typing import Any
+
+from aiohttp import web
+
+from eca_bot.core.commands import PLAYBACK
+from eca_bot.core.errors import UserError
+from eca_bot.core.settings import (
+    BOT,
+    MAX_LEAVE_AFTER,
+    MAX_LEAVE_MESSAGE,
+    MAX_LOG_DAYS,
+    MIN_LOG_DAYS,
+    SETTINGS,
+    check,
+)
+from eca_bot.player.player import MAX_CROSSFADE, MAX_VOLUME
+from eca_bot.storage.recorder import LEVELS
+from eca_bot.web.guard import actor_of, body_of, guild_of, id_in
+from eca_bot.web.interfaces import PARTS
+from eca_bot.web.views import stored_view
+
+PAGE, MAX_PAGE = 100, 200  # events
+MAX_ROW = 2**63 - 1  # SQLite takes no larger number
+
+# For the panel, which cannot ask check(). Of texts it is their length.
+_BOUNDS = {
+    "volume": (0, MAX_VOLUME),
+    "crossfade": (0, MAX_CROSSFADE),
+    "leave_after": (0, MAX_LEAVE_AFTER),
+    "leave_message": (1, MAX_LEAVE_MESSAGE),
+    "log_days": (MIN_LOG_DAYS, MAX_LOG_DAYS),
+}
+_CHANNELS = ("leave_channel", "card_channel", "alert_channel")
+_IDS = (*_CHANNELS, "alert_user")  # as text, like all ids
+
+_NUMBER = re.compile(r"[0-9]{1,19}")
+
+_REST_CHANGED = "Diğer ayarlar değişti."
+_NO_LEVEL = f"❌ Geçersiz log düzeyi! Seçenekler: {', '.join(LEVELS)}"
+
+
+def add_routes(app: web.Application) -> None:
+    guild = "/api/guilds/{guild_id}"
+    app.router.add_get(f"{guild}/settings", _settings)
+    app.router.add_patch(f"{guild}/settings", _change_settings)
+    app.router.add_get(f"{guild}/events", _events)
+
+
+# --- The settings ---
+
+
+async def _settings(request: web.Request) -> web.Response:
+    parts, guild_id = request.app[PARTS], guild_of(request)
+    values = {key: parts.settings.get(guild_id, key) for key in SETTINGS}
+    for key in _IDS:
+        if values[key] is not None:
+            values[key] = str(values[key])
+    people = await parts.events.people(guild_id)
+    return web.json_response(
+        {
+            "values": values,
+            "bounds": {key: {"min": least, "max": most} for key, (least, most) in _BOUNDS.items()},
+            "text_channels": [
+                {
+                    "id": str(channel.id),
+                    "name": channel.name,
+                    "writable": channel.writable,
+                    "embeds": channel.embeds,
+                }
+                for channel in parts.discord.text_channels(guild_id)
+            ],
+            "people": [{"id": str(user_id), "name": name} for user_id, name in people],
+        }
+    )
+
+
+async def _change_settings(request: web.Request) -> web.Response:
+    """If a value is refused, nothing changes at all. Only a player can still fail after that."""
+    parts, guild_id, actor = request.app[PARTS], guild_of(request), actor_of(request)
+    given = (await body_of(request, values=dict))["values"]
+    commands = parts.commands
+    with commands.recorded("set_setting", guild_id, actor, only_failure=True):
+        values = {key: _value_in(given, key) for key in given}
+        for key in _CHANNELS:
+            if values.get(key) is not None:
+                embeds = key == "card_channel"
+                parts.discord.require_writable(guild_id, values[key], embeds=embeds)
+
+    others = {key: value for key, value in values.items() if key not in PLAYBACK}
+    if others:
+        about_the_bot = all(SETTINGS[key].of_the_bot for key in others)
+        await commands.set_settings(BOT if about_the_bot else guild_id, others, actor)
+    errors = []
+    for key in values:
+        if key in PLAYBACK:
+            try:
+                await commands.set_setting(guild_id, key, values[key], actor)
+            except UserError as error:
+                errors.append(str(error))
+    if errors:
+        rest = [_REST_CHANGED] if len(errors) < len(values) else []
+        raise UserError(" ".join([*dict.fromkeys(errors), *rest]))
+    return web.json_response({})  # the panel is told to read them again
+
+
+def _value_in(given: dict[str, Any], key: str) -> Any:
+    """What the bot calls this value. Raises a UserError if the setting cannot have it."""
+    value = given[key]
+    if key in _IDS and value is not None:
+        try:
+            value = id_in(given, key)
+        except UserError as error:
+            raise UserError(SETTINGS[key].refusal) from error
+    elif key == "filter" and value == "off":  # as for set_setting()
+        value = None
+    check(key, value)
+    return value
+
+
+# --- The log ---
+
+
+async def _events(request: web.Request) -> web.Response:
+    guild_id, query = guild_of(request, none=True), request.query
+    level = query.get("level") or "info"
+    if level not in LEVELS:
+        raise UserError(_NO_LEVEL)
+    events = await request.app[PARTS].events.page(
+        guild_id,
+        min_level=level,
+        kinds=[kind for kind in query.getall("kind", []) if kind],
+        op=query.get("op") or None,
+        query=query.get("q", "").strip(),
+        before=_number_in(request, "before", MAX_ROW),
+        limit=_number_in(request, "limit", MAX_PAGE) or PAGE,
+    )
+    return web.json_response({"events": [stored_view(event) for event in events]})
+
+
+def _number_in(request: web.Request, name: str, most: int) -> int | None:
+    """From 1 to `most`. None if it is not given."""
+    text = request.query.get(name)
+    if not text:
+        return None
+    if not _NUMBER.fullmatch(text) or not 1 <= int(text) <= most:
+        raise UserError(f"❌ Geçersiz sayı! ({name}: 1-{most})")
+    return int(text)

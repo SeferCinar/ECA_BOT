@@ -27,6 +27,7 @@ class FakeDiscord:
         self.connected = connected
         self._guilds = list(guilds)
         self.channels = []  # for voice, of every guild
+        self.texts = []
 
     def guilds(self):
         return list(self._guilds)
@@ -37,6 +38,14 @@ class FakeDiscord:
     async def come(self, guild_id):
         return False
 
+    def text_channels(self, guild_id):
+        return self.texts
+
+    def require_writable(self, guild_id, channel_id, *, embeds):
+        channel = next((c for c in self.texts if c.id == channel_id), None)
+        if channel is None or not (channel.embeds if embeds else channel.writable):
+            raise UserError("❌ Oraya yazamıyorum!")
+
 
 def healthy():
     """Health without a problem, with a cookie file."""
@@ -46,7 +55,7 @@ def healthy():
 def parts_of(*guilds, connected=True):
     discord = FakeDiscord(*guilds, connected=connected)
     commands = SimpleNamespace(bus=EventBus())
-    return Parts(commands, None, discord, catalog=None, youtube=None, health=healthy())
+    return Parts(commands, None, discord, catalog=None, youtube=None, health=healthy(), events=None)
 
 
 async def get(port, path="/health"):

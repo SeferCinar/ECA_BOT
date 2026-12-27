@@ -38,7 +38,7 @@ _BAD_SEEK = "❌ Geçersiz konum! Örnek: `1:30`, `90`, `+15`, `-10`"
 _SEEK = re.compile(r"([+-]?)\s*(?:(?:(\d{1,9}):)?(\d{1,9}):)?(\d{1,9})", re.ASCII)
 
 # The settings the player has, and what the action of the same name calls the value.
-_PLAYBACK = {
+PLAYBACK = {
     "volume": "level",
     "crossfade": "seconds",
     "normalize": "on",
@@ -112,7 +112,7 @@ class Commands:
     def player(self, guild_id: int) -> Player:
         if guild_id not in self._players:
             player = self._make_player(guild_id)
-            player.set_up(**{key: self._settings.get(guild_id, key) for key in _PLAYBACK})
+            player.set_up(**{key: self._settings.get(guild_id, key) for key in PLAYBACK})
             self._players[guild_id] = player
         return self._players[guild_id]
 
@@ -309,7 +309,7 @@ class Commands:
         if action not in ACTIONS:
             raise ValueError(f"unknown action: {action!r}")
         work = self._carry_out(_Call(action, guild_id, actor), args)
-        return await (self._to_the_end(work) if action in _PLAYBACK else work)
+        return await (self._to_the_end(work) if action in PLAYBACK else work)
 
     async def _carry_out(self, call: _Call, args: dict[str, Any]) -> Any:
         with self._recorded(call):
@@ -340,18 +340,18 @@ class Commands:
 
     async def set_setting(self, guild_id: int, key: str, value: Any, actor: Actor) -> None:
         """Change any of core.settings.SETTINGS."""
-        if key not in _PLAYBACK:
+        if key not in PLAYBACK:
             await self.set_settings(guild_id, {key: value}, actor)
             return
         if key == "filter" and value == "off":  # that is what users call it
             value = None
         with self._recorded(_Call(key, guild_id, actor), only_failure=True):
             check(key, value)  # None would switch autoplay over
-        await self.do(guild_id, key, actor, **{_PLAYBACK[key]: value})
+        await self.do(guild_id, key, actor, **{PLAYBACK[key]: value})
 
     async def set_settings(self, guild_id: int, values: dict[str, Any], actor: Actor) -> None:
         """Change several settings, or none if one is refused. Not for those of the player."""
-        if not values.keys().isdisjoint(_PLAYBACK):
+        if not values.keys().isdisjoint(PLAYBACK):
             raise ValueError("a setting of the player needs set_setting()")
         await self._to_the_end(self._set(_Call("set_setting", guild_id, actor), values))
 

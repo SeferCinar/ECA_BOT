@@ -21,7 +21,7 @@ from eca_bot.core.events import EventBus
 from eca_bot.core.keeper import Keeper
 from eca_bot.core.playlists import Playlists
 from eca_bot.core.redact import redact
-from eca_bot.core.settings import Settings
+from eca_bot.core.settings import BOT, Settings
 from eca_bot.core.sources import Sources
 from eca_bot.discord_ui.bot import Bot
 from eca_bot.discord_ui.channels import bot_channel, stop_look_ups
@@ -37,6 +37,7 @@ from eca_bot.logs import log_events, set_up_logging
 from eca_bot.player.player import Player
 from eca_bot.player.ticker import Ticker
 from eca_bot.storage.db import BrokenDatabase, CopyFailed, Database, NewerDatabase
+from eca_bot.storage.events import Events
 from eca_bot.storage.files import DATABASE, require_writable, set_aside
 from eca_bot.storage.history import History
 from eca_bot.storage.library import Library
@@ -136,7 +137,11 @@ class App:
         config = self._config
         log_events(self.bus)
         moved = await self._open_database()
-        self.recorder = Recorder(self.database, self.bus)
+        settings = Settings(SettingsStore(self.database), self.bus)
+        await settings.load()
+        self.recorder = Recorder(
+            self.database, self.bus, keep_days=lambda: settings.get(BOT, "log_days")
+        )
         await self.recorder.start()
         if moved is not None:
             self.bus.emit(
@@ -150,8 +155,6 @@ class App:
         self.youtube = YouTube(self.bus, cookies=config.cookies, pot_url=config.pot_url)
         self.health = Health(self.youtube, self.bus, Meta(self.database), config.cookies)
         self._watching = asyncio.create_task(self._watch_youtube())
-        settings = Settings(SettingsStore(self.database), self.bus)
-        await settings.load()
         library = Library(_music_folder(config))
         await asyncio.to_thread(library.remove_leftovers)
         self._importing = asyncio.create_task(self._import_v1(library))
@@ -210,7 +213,15 @@ class App:
             lambda guild_id: self._refresh_panel(guild_id, "voice"),
         )
         catalog = Catalog(history, library)
-        parts = Parts(self.commands, settings, discord, catalog, self.youtube, self.health)
+        parts = Parts(
+            self.commands,
+            settings,
+            discord,
+            catalog,
+            self.youtube,
+            self.health,
+            Events(self.database, self.recorder),
+        )
         self.web = await serve(parts, config.port)
         await self.bot.login(config.token)
         self._connecting = True

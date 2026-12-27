@@ -12,9 +12,9 @@ from disnake.ext import commands as ext
 from eca_bot.core.commands import Commands
 from eca_bot.core.errors import UserError
 from eca_bot.core.settings import (
+    GUILD_SETTINGS,
     MAX_LEAVE_AFTER,
     MAX_LEAVE_MESSAGE,
-    SETTINGS,
     Settings,
 )
 from eca_bot.core.texts import fold
@@ -78,7 +78,7 @@ class SettingsCog(
 
     @settings.sub_command(description="Bütün ayarları göster")
     async def show(self, inter: disnake.ApplicationCommandInteraction):
-        values = {key: self._settings.get(inter.guild_id, key) for key in SETTINGS}
+        values = {key: self._settings.get(inter.guild_id, key) for key in GUILD_SETTINGS}
         embed = settings_embed(values, self._health.problem, self._health.since)
         await answer(inter, embed=embed)
 

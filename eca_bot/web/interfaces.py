@@ -7,6 +7,7 @@ from aiohttp import web
 
 from eca_bot.core.commands import Commands
 from eca_bot.core.settings import Settings
+from eca_bot.storage.events import Events
 from eca_bot.web.catalog import Catalog
 from eca_bot.youtube.client import YouTube
 from eca_bot.youtube.health import Health
@@ -77,6 +78,7 @@ class Parts:
     catalog: Catalog
     youtube: YouTube
     health: Health
+    events: Events
 
 
 # Here and not in server.py, which imports the modules that need them.

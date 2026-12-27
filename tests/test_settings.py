@@ -8,7 +8,7 @@ from fakes import MemoryStore, Rig, settle, song
 from eca_bot.core.commands import Commands
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
-from eca_bot.core.settings import SETTINGS, Settings
+from eca_bot.core.settings import BOT, GUILD_SETTINGS, SETTINGS, Settings
 from eca_bot.model import Actor, Requester
 from eca_bot.player.audio import DeckError
 from eca_bot.storage.db import Database
@@ -33,6 +33,7 @@ OTHERS = {
     "alert_channel": 13,
     "alert_user": 14,
     "timezone": "Europe/Berlin",
+    "log_days": 90,
 }
 PLAYBACK = ("volume", "crossfade", "normalize", "autoplay", "loop", "filter")
 
@@ -318,6 +319,16 @@ async def test_guilds_have_their_own_settings(store):
     assert set(store.saved) == {5}
 
 
+async def test_setting_of_the_bot_is_the_same_for_all_guilds(bot, store):
+    assert set(SETTINGS) - set(GUILD_SETTINGS) == {"log_days"}
+    assert bot.get("log_days") == 14
+    await bot.commands.set_settings(GUILD, {"leave_after": 9, "log_days": 3}, ALI)
+    assert store.saved == {GUILD: {"leave_after": 9}, BOT: {"log_days": 3}}
+    assert [bot.settings.get(guild_id, "log_days") for guild_id in (BOT, GUILD, 6)] == [3] * 3
+    told = [(event.guild_id, event.data["key"]) for event in bot.of_kind("setting_changed")]
+    assert told == [(GUILD, "leave_after"), (BOT, "log_days")]
+
+
 # --- What is refused ---
 
 
@@ -349,6 +360,10 @@ async def test_guilds_have_their_own_settings(store):
         ("timezone", "../secret"),
         ("timezone", ""),
         ("timezone", None),
+        ("alert_user", 2**63),  # Discord would refuse the message that should ping it
+        ("log_days", 0),
+        ("log_days", 91),
+        ("log_days", None),
         ("speed", 2),
     ],
 )

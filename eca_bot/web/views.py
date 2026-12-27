@@ -1,16 +1,21 @@
 """The player and its songs as the panel gets them, without anything secret."""
 
+from dataclasses import fields, replace
 from typing import Any
 
+from eca_bot.core.commands import bare_video
 from eca_bot.core.events import Event
 from eca_bot.core.plain import plain
 from eca_bot.core.tracks import is_address, public_address, public_key, raw_title
 from eca_bot.model import QueueItem, Track
 from eca_bot.player.audio import FILTERS
 from eca_bot.player.player import Player
+from eca_bot.storage.events import Stored
 from eca_bot.web.interfaces import VoiceChannel
 
 MAX_NUMBER = 2**53 - 1  # JavaScript rounds those above
+
+_TRACK_FIELDS = [field.name for field in fields(Track)]
 
 
 def track_view(track: Track) -> dict[str, Any]:
@@ -75,8 +80,13 @@ def voice_view(channels: list[VoiceChannel]) -> dict[str, Any]:
 
 
 def event_view(event: Event) -> dict[str, Any]:
+    """The same for one that just happened and for a stored one."""
     data = event.data
-    songs = {name: track_view(value) for name, value in data.items() if isinstance(value, Track)}
+    songs = {
+        name: track_view(track)
+        for name, value in data.items()
+        if (track := _track_in(value)) is not None
+    }
     others = plain({name: value for name, value in data.items() if name not in songs})
     return {
         "ts": event.ts,
@@ -86,6 +96,25 @@ def event_view(event: Event) -> dict[str, Any]:
         "message": plain(event.message),
         "data": songs | {name: _with_id_as_text(name, value) for name, value in others.items()},
     }
+
+
+def stored_view(stored: Stored) -> dict[str, Any]:
+    return {"id": stored.id, **event_view(stored.event)}
+
+
+def _track_in(value: Any) -> Track | None:
+    """The song that this field of an event is, if it is one."""
+    if isinstance(value, Track):
+        return value
+    if not isinstance(value, dict) or not {"key", "title", "url"} <= value.keys():
+        return None
+    known = {name: value[name] for name in _TRACK_FIELDS if value.get(name) is not None}
+    track = Track(**{"key": "", "title": ""} | known)
+    if not track.key.startswith("yt:"):
+        return track
+    # The recorder cuts off the query of every address, and this one is nothing without it.
+    link = bare_video(track.key.removeprefix("yt:")).url
+    return replace(track, url=link, title=link if track.title == track.url else track.title)
 
 
 def _with_id_as_text(name: str, value: Any) -> Any:

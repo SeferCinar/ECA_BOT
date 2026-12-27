@@ -10,7 +10,7 @@ from disnake.ext import commands as ext
 from eca_bot.core.commands import Added
 from eca_bot.core.events import Event
 from eca_bot.core.playlists import LIMIT, Imported, Played
-from eca_bot.core.settings import SETTINGS
+from eca_bot.core.settings import GUILD_SETTINGS
 from eca_bot.core.texts import format_time
 from eca_bot.core.tracks import public_address
 from eca_bot.discord_ui.text import plain_title, safe, title_of
@@ -291,9 +291,9 @@ _YOUTUBE_PROBLEMS = {
 def settings_embed(
     values: dict[str, Any], problem: str | None, since: float | None
 ) -> disnake.Embed:
-    """`values` has all of SETTINGS. `problem` is that with YouTube."""
+    """`values` has all of GUILD_SETTINGS. `problem` is that with YouTube."""
     lines = []
-    for key, setting in SETTINGS.items():
+    for key, setting in GUILD_SETTINGS.items():
         label, show = _SETTING_LINES[key]
         default = " (varsayılan)" if values[key] == setting.default else ""
         lines.append(f"**{label}:** {show(values[key])}{default}")

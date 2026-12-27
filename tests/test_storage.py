@@ -606,6 +606,24 @@ async def test_prune_by_age_and_count(db, bus, monkeypatch):
     await recorder.close()
 
 
+async def test_fewer_days_prune_at_once(db, bus):
+    days = 14
+    recorder = Recorder(db, bus, keep_days=lambda: days)
+    await recorder.start()
+    insert = """INSERT INTO events (ts, level, kind, message, data)
+        VALUES (?, 'info', 'old', '', '{}')"""
+    await db.run(lambda con: con.execute(insert, (time.time() - 4 * 86400,)))
+    await recorder.prune()
+    assert await count(db, "events") == 1
+    days = 3
+    bus.emit("setting_changed", "", key="log_days")
+    async with asyncio.timeout(5):
+        while await count(db, "events"):
+            pass
+    await recorder.close()
+    assert len(asyncio.all_tasks()) == 1
+
+
 async def test_start_prunes_and_flushes_periodically(db, bus, monkeypatch):
     monkeypatch.setattr(recorder_module, "FLUSH_INTERVAL", 0.001)
     await db.run(

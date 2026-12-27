@@ -118,7 +118,7 @@ async def body_of(request: web.Request, **fields: type | UnionType) -> dict[str,
 
 def id_in(body: dict[str, Any], name: str) -> int:
     """An id of Discord, which JSON has as text. Raises a UserError if it is none."""
-    if not _ID.fullmatch(body[name]):
+    if not isinstance(body[name], str) or not _ID.fullmatch(body[name]):
         raise UserError(f"{_BAD_BODY} ({name})")
     return int(body[name])
 

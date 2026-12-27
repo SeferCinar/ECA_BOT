@@ -196,13 +196,14 @@ class MemoryStore:
             raise self.error
         return {guild_id: dict(values) for guild_id, values in self.saved.items()}
 
-    async def save(self, guild_id, values):
+    async def save(self, settings):
         if self.hold:
             await self.hold
         if self.error:
             raise self.error
-        self.saved.setdefault(guild_id, {}).update(values)
-        self.writes += [(guild_id, key, value) for key, value in values.items()]
+        for guild_id, values in settings.items():
+            self.saved.setdefault(guild_id, {}).update(values)
+            self.writes += [(guild_id, key, value) for key, value in values.items()]
 
 
 class Rig:

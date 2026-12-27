@@ -7,7 +7,7 @@ from discord_fakes import FakeMember, FakeTextChannel
 from discord_rig import GUILD, DiscordRig, until
 from fakes import settle
 
-from eca_bot.core.settings import SETTINGS
+from eca_bot.core.settings import GUILD_SETTINGS
 
 OPTIONS = {
     "show": [],
@@ -82,7 +82,7 @@ async def test_show_lists_every_setting(rig):
     inter = await rig.configure("show")
     assert is_private(inter)
     *lines, youtube = inter.last["embed"].description.splitlines()
-    assert len(lines) == len(SETTINGS) and youtube.startswith("**YouTube:**")
+    assert len(lines) == len(GUILD_SETTINGS) and youtube.startswith("**YouTube:**")
     assert all(line.startswith("**") and line.endswith("(varsayılan)") for line in lines)
     assert "**Ses seviyesi:** %50 (varsayılan)" in lines
     assert rig.events == []  # nothing was changed
@@ -104,7 +104,7 @@ async def test_show_tells_the_values(rig):
         "alert_user": 7,
         "timezone": "America/New_York",
     }
-    assert set(values) == set(SETTINGS)
+    assert set(values) == set(GUILD_SETTINGS)
     for key, value in values.items():
         await rig.settings.set(GUILD, key, value)
     text = (await rig.configure("show")).last["embed"].description

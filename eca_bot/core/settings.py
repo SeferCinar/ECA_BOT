@@ -1,4 +1,5 @@
-"""The settings of each guild: which there are, what they may be, and what they are now."""
+"""The settings of each guild and of the whole bot: which there are, what they may be, and what
+they are now."""
 
 import asyncio
 import logging
@@ -18,8 +19,11 @@ from eca_bot.storage.settings import SettingsStore
 
 logger = logging.getLogger(__name__)
 
+BOT = 0  # stands for a guild where something is about the whole bot; it never has a player
+
 MAX_LEAVE_AFTER = 120  # minutes
 MAX_LEAVE_MESSAGE = 500  # characters
+MIN_LOG_DAYS, MAX_LOG_DAYS = 1, 90
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,10 +31,11 @@ class Setting:
     default: Any
     fits: Callable[[Any], bool]  # gets anything, also what somebody wrote into the database
     refusal: str
+    of_the_bot: bool = False  # one value for all guilds, saved under BOT
 
 
-def _up_to(most: int) -> Callable[[Any], bool]:
-    return lambda value: type(value) is int and 0 <= value <= most  # True is an int too
+def _up_to(most: int, least: int = 0) -> Callable[[Any], bool]:
+    return lambda value: type(value) is int and least <= value <= most  # True is an int too
 
 
 def _is_switch(value: Any) -> bool:
@@ -38,7 +43,7 @@ def _is_switch(value: Any) -> bool:
 
 
 def _is_id_or_none(value: Any) -> bool:
-    return value is None or (type(value) is int and value > 0)
+    return value is None or (type(value) is int and 0 < value < 2**63)
 
 
 def _is_filter_or_none(value: Any) -> bool:
@@ -93,7 +98,15 @@ SETTINGS = {
     "timezone": Setting(
         "Europe/Istanbul", _is_timezone, "❌ Böyle bir saat dilimi yok! Örnek: `Europe/Istanbul`"
     ),
+    # How long events are kept.
+    "log_days": Setting(
+        14,
+        _up_to(MAX_LOG_DAYS, MIN_LOG_DAYS),
+        f"❌ Loglar {MIN_LOG_DAYS}-{MAX_LOG_DAYS} gün saklanabilir!",
+        of_the_bot=True,
+    ),
 }
+GUILD_SETTINGS = {key: setting for key, setting in SETTINGS.items() if not setting.of_the_bot}
 
 
 def check(key: str, value: Any) -> None:
@@ -104,8 +117,16 @@ def check(key: str, value: Any) -> None:
         raise UserError(SETTINGS[key].refusal)
 
 
+def _home(guild_id: int, key: str) -> int:
+    """Under which guild it is saved."""
+    return BOT if SETTINGS[key].of_the_bot else guild_id
+
+
 class Settings:
-    """Reads come from memory, which never has a value that is not in the database."""
+    """Reads come from memory, which never has a value that is not in the database.
+
+    A setting of the whole bot is the same whatever guild is given.
+    """
 
     def __init__(self, store: SettingsStore, bus: EventBus) -> None:
         self._store = store
@@ -130,7 +151,7 @@ class Settings:
                     logger.warning("ignored the stored setting %s of guild %s", key, guild_id)
 
     def get(self, guild_id: int, key: str) -> Any:
-        return self._values.get(guild_id, {}).get(key, SETTINGS[key].default)
+        return self._values.get(_home(guild_id, key), {}).get(key, SETTINGS[key].default)
 
     async def set(self, guild_id: int, key: str, value: Any, actor: Actor | None = None) -> None:
         await self.set_all(guild_id, {key: value}, actor)
@@ -149,21 +170,22 @@ class Settings:
 
     async def _change(self, guild_id: int, values: dict[str, Any], actor: Actor | None) -> None:
         async with self._changing:  # in the order of the calls, so the last one stays
-            changed = {
-                key: value
-                for key, value in values.items()
-                if self._unread or value != self.get(guild_id, key)
-            }
+            changed: dict[int, dict[str, Any]] = {}  # by the guild they are saved under
+            for key, value in values.items():
+                if self._unread or value != self.get(guild_id, key):
+                    changed.setdefault(_home(guild_id, key), {})[key] = value
             if not changed:
                 return
             try:
-                await self._store.save(guild_id, changed)
+                await self._store.save(changed)
             except Exception as error:
-                logger.exception("could not save the settings %s", ", ".join(changed))
+                logger.exception("could not save the settings %s", ", ".join(values))
                 raise UserError("❌ Ayar kaydedilemedi, eskisi geçerli. Tekrar dene.") from error
-            self._values.setdefault(guild_id, {}).update(changed)
-        for key, value in changed.items():
-            self._tell_changed(guild_id, key, value, actor)
+            for home, saved in changed.items():
+                self._values.setdefault(home, {}).update(saved)
+        for home, saved in changed.items():
+            for key, value in saved.items():
+                self._tell_changed(home, key, value, actor)
 
     def _tell_changed(self, guild_id: int, key: str, value: Any, actor: Actor | None) -> None:
         who = actor.requester if actor else None
