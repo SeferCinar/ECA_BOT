@@ -19,6 +19,9 @@ export class Live {
   status = $state<"connecting" | "open" | "lost" | "expired">("connecting");
   /** The server has another version of the panel than this one. */
   outdated = $state(false);
+  /** Milliseconds by which the clock of the bot is ahead of the one of this device, which can be
+   * wrong. For now.ofBot and now.today in now.svelte.ts. */
+  ahead = $state(0);
   /** Null until the bot has answered for the first time. */
   boot = $state.raw<Types.Bootstrap | null>(null);
   /** The guild that is shown, "0" if there is none. */
@@ -174,6 +177,7 @@ export class Live {
     this.#heardAt = Date.now();
     switch (message.type) {
       case "hello":
+        this.ahead = message.now * 1000 - this.#heardAt;
         this.#greet(message.build);
         break;
       case "player":
@@ -260,6 +264,7 @@ export class Live {
     this.#hasGap = false;
     this.player = this.queue = this.voice = null;
     this.events = [];
+    this.changes.events++; // what was asked before does not have what happens until the next time
   }
 }
 

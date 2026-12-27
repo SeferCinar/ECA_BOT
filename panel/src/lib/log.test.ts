@@ -9,7 +9,6 @@ import {
   merge,
   NOT_IN_LOG,
   queryOf,
-  topicOf,
   TOPICS,
 } from "./log";
 import { eventOf, storedOf } from "./testing";
@@ -124,9 +123,12 @@ test("every kind that the bot can emit has a topic", () => {
   expect([...known, ...NOT_IN_LOG].sort()).toEqual([...emitted].sort());
 });
 
-test("a kind of a newer bot counts as one of the bot", () => {
-  expect(topicOf("voice_lost")).toBe("voice");
-  expect(topicOf("something_new")).toBe("bot");
+test("a kind of a newer bot is there without a topic only, as the server gives it", () => {
+  const event = eventOf({ kind: "something_new" });
+  expect(fits(event, filterOf(""))).toBe(true);
+  for (const topic of Object.keys(TOPICS)) {
+    expect(fits(event, filterOf(`topic=${topic}`))).toBe(false);
+  }
   expect(kindsOf(null)).toEqual([]);
 });
 

@@ -9,6 +9,7 @@ const PAGE = 100; // events that are asked for at a time
 const REFILL = 200; // the same after a gap, as many as the server gives
 const MOST = 1000; // stored events in the page
 const MOST_LIVE = 100; // after so many new ones they are asked for as stored ones: less than REFILL
+const PAUSE = 5000; // ms before the second try to fill a gap
 const LIVE_LIMIT = 500; // of those that the server does not store, because its disk is full
 
 /** All that is in the log for this request. */
@@ -26,6 +27,8 @@ export class Logbook {
   isBusy = $state(false);
   /** Why the page that was asked for last is not there. */
   failure = $state.raw<string | null>(null);
+  /** Why newer events can be missing, for the top of the page. */
+  gapFailure = $state.raw<string | null>(null);
 
   #stored = $state.raw<Stored[]>([]); // the newest first
   #live = $state.raw<LiveEvent[]>([]); // the newest last
@@ -57,6 +60,10 @@ export class Logbook {
   #heard: LiveEvent | undefined; // the last one that hear() has seen
   #unstored = 0; // live ones since the last request
   #hasGap = false; // there can be newer ones that did not come
+  /** Why the gap is not filled now, although more events come: it is too large for somebody who
+   * reads the old rows, or that has failed. */
+  #hold: "far" | "failed" | null = null;
+  #retry: ReturnType<typeof setTimeout> | undefined; // the only try after a failure
   #number = 0; // of the filter: answers for another one are not wanted any more
 
   /** For an $effect. Another `state` means that events can have been missed. */
@@ -67,6 +74,7 @@ export class Logbook {
       if (isSame && state === this.#state) return;
       this.#state = state;
       this.#hasGap = true;
+      this.#release();
       if (!isSame) {
         this.#about = about;
         this.#filter = filter;
@@ -101,6 +109,7 @@ export class Logbook {
       }
       if (this.#anchor === null) return;
       this.#anchor = null;
+      if (this.#hold === "far") this.#hold = null;
       this.#cut();
       this.#fillGap();
     });
@@ -121,6 +130,12 @@ export class Logbook {
     else void this.#refill();
   }
 
+  /** The same for the newer ones. If it fails once more, that is told at once. */
+  fill(): void {
+    this.#hold = this.gapFailure = null;
+    this.#fillGap();
+  }
+
   #begin(): void {
     this.#number++;
     this.isLoaded = this.hasMore = this.isBusy = false;
@@ -130,8 +145,14 @@ export class Logbook {
     this.#heard = undefined; // those of before can be missing in a server that cannot store
   }
 
+  #release(): void {
+    clearTimeout(this.#retry);
+    this.#retry = undefined;
+    this.#hold = this.gapFailure = null;
+  }
+
   #fillGap(): void {
-    if (this.#hasGap && this.isLoaded && !this.isBusy) void this.#refill();
+    if (this.#hasGap && !this.#hold && this.isLoaded && !this.isBusy) void this.#refill();
   }
 
   /** The first page, also once more: it then has what was missed. */
@@ -141,10 +162,32 @@ export class Logbook {
     this.#unstored = 0;
     const page = await this.#ask({ limit });
     if (page === undefined) return;
-    const isDone = page !== null && this.#join(page, limit);
-    if (!isDone) this.#hasGap = true; // for the next event, or follow()
+    if (typeof page === "string") {
+      this.#hasGap = true;
+      if (this.isLoaded) this.#missGap(page);
+      else this.failure = page;
+    } else {
+      this.#release();
+      if (!this.#join(page, limit)) {
+        this.#hasGap = true;
+        this.#hold = "far";
+      }
+    }
     this.isBusy = false; // not before the rows are there: the page then asks for more
-    if (isDone) this.#fillGap(); // there can be another one by now
+    this.#fillGap(); // there can be another one by now
+  }
+
+  /** The gap could not be filled, because of `reason`. */
+  #missGap(reason: string): void {
+    this.#hold = "failed";
+    if (this.#retry !== undefined) {
+      this.gapFailure = reason;
+      return;
+    }
+    this.#retry = setTimeout(() => {
+      this.#hold = null;
+      this.#fillGap();
+    }, PAUSE);
   }
 
   /** Bring the newest `page` together with what is there. Returns whether that could be done. */
@@ -170,7 +213,9 @@ export class Logbook {
   async #addPage(): Promise<void> {
     const page = await this.#ask({ limit: PAGE, before: this.#stored.at(-1)?.id });
     if (page === undefined) return;
-    if (page) {
+    if (typeof page === "string") {
+      this.failure = page;
+    } else {
       this.#stored = [...this.#stored, ...page];
       this.hasMore = page.length === PAGE;
     }
@@ -178,23 +223,19 @@ export class Logbook {
     this.#fillGap();
   }
 
-  /** Null if it failed, undefined if nobody waits for the answer any more. */
-  async #ask(which: { limit: number; before?: number }): Promise<Stored[] | null | undefined> {
+  /** A text if it failed, undefined if nobody waits for the answer any more. */
+  async #ask(which: { limit: number; before?: number }): Promise<Stored[] | string | undefined> {
     const number = this.#number;
     const query = queryOf(this.#filter!);
     for (const [name, value] of Object.entries(which)) query.set(name, `${value}`);
     this.isBusy = true;
-    let page: Stored[] | null = null;
-    let failure: string | null = null;
+    let answer: Stored[] | string;
     try {
-      page = await askLog(query);
+      answer = await askLog(query);
     } catch (error) {
-      failure = textOf(error);
+      answer = textOf(error);
     }
-    if (number !== this.#number) return undefined;
-    // While there are rows, a failure to get newer ones is that of the connection.
-    if (!this.isLoaded || "before" in which) this.failure = failure;
-    return page;
+    return number === this.#number ? answer : undefined;
   }
 
   /** Let go of the oldest ones, they can be loaded again. */

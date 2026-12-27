@@ -26,7 +26,7 @@ class FakeSocket {
 
 const HOME = { id: "1234567890123456789", name: "Ev", icon: "" };
 const OTHER = { id: "9876543210987654321", name: "Diğer", icon: "" };
-const HELLO = { type: "hello", build: "one" } as const;
+const HELLO = { type: "hello", build: "one", now: 0 } as const;
 
 const bootOf = (changes: Partial<Bootstrap> = {}): Bootstrap => ({
   build: "one",
@@ -107,6 +107,23 @@ test("replaces state and keeps 500 events", async () => {
   expect(live.events).toHaveLength(500);
   expect(live.events[0]?.ts).toBe(10);
   expect(live.events.at(-1)?.ts).toBe(509);
+});
+
+test("knows by how much the clock of the bot is ahead", async () => {
+  await open();
+  socket().receive({ ...HELLO, now: Date.now() / 1000 + 90 });
+  expect(live.ahead).toBeCloseTo(90_000, 0);
+  await pass(5);
+  socket().receive({ type: "queue", items: [] });
+  expect(live.ahead).toBeCloseTo(90_000, 0);
+});
+
+test("another guild has other events, also for a page that was left before", async () => {
+  await open(bootOf({ guilds: [HOME, OTHER] }));
+  const { events } = live.changes;
+  live.choose(OTHER.id);
+  live.choose(HOME.id);
+  expect(live.changes.events).toBe(events + 2);
 });
 
 test("a message it does not know yet is no problem", async () => {
@@ -191,7 +208,7 @@ test("another build is outdated", async () => {
   answer = () => json(bootOf({ build: "two" }));
   socket().drop();
   await pass(1);
-  socket().receive({ type: "hello", build: "two" });
+  socket().receive({ ...HELLO, build: "two" });
   expect(live.outdated).toBe(true);
   expect(live.status).toBe("open");
 });
@@ -320,7 +337,7 @@ test("pages of a guild that was just chosen are not told to load again", async (
   live.choose(OTHER.id);
   socket().receive(HELLO);
   await pass(0);
-  expect(live.changes).toEqual(before);
+  expect(live.changes).toEqual({ ...before, events: before.events + 1 }); // by the choice alone
 
   live.choose(HOME.id);
   socket().drop(); // what the page asked for meanwhile may have failed

@@ -322,7 +322,7 @@ async def test_log_days(site):
     assert changed.guild_id == site.of_kind("command")[-1].guild_id == BOT
     assert site.made == []  # above all no player for guild 0
     for guild in (GUILD, OTHER, 0):
-        assert "🎮 Komut: log_days = 3 (Panel)" in await site.messages(guild=guild)
+        assert "🎮 Komut: Log saklama süresi = 3 (Panel)" in await site.messages(guild=guild)
 
 
 # --- The log ---
@@ -481,7 +481,7 @@ async def test_cookies_are_uploaded(site):
     assert (status, answer) == (200, {"text": "🍪 Yeni çerez dosyası çalışıyor."})
     assert site.cookies.read_text("utf-8") == NEW and site.youtube.calls == ["renew", "check"]
     (command,) = await site.log(kind="command")
-    assert command["message"] == "🎮 Komut: cookies (ali)"
+    assert command["message"] == "🎮 Komut: Çerez yükle (ali)"
     assert command["data"]["action"] == "cookies" and "error" not in command["data"]
 
 
@@ -499,7 +499,7 @@ async def test_refused_cookies_are_told_and_recorded(site):
     assert "eskisini kullanmaya devam" in answer["error"]
     assert site.cookies.read_text("utf-8") == LINE.format("old")
     (command,) = await site.log(kind="command")
-    assert command["message"] == f"🎮 Komut: cookies (ali): {answer['error']}"
+    assert command["message"] == f"🎮 Komut: Çerez yükle (ali): {answer['error']}"
 
 
 async def test_cookies_that_could_not_be_tried_are_accepted(site):

@@ -257,27 +257,21 @@ def _channel(empty: str) -> Callable[[int | None], str]:
     return lambda channel_id: empty if channel_id is None else f"<#{channel_id}>"
 
 
-# What each setting is called and how its value reads.
-_SETTING_LINES: dict[str, tuple[str, Callable[[Any], str]]] = {
-    "volume": ("Ses seviyesi", lambda level: f"%{level}"),
-    "crossfade": ("Şarkı geçişi", lambda seconds: f"{seconds} sn" if seconds else "kapalı"),
-    "normalize": ("Ses eşitleme", _switch),
-    "autoplay": ("Autoplay", _switch),
-    "loop": ("Döngü", _LOOP_NAMES.get),
-    "filter": ("Filtre", lambda name: FILTERS[name][0] if name else "kapalı"),
-    "leave_after": (
-        "Boş kanaldan ayrılma",
-        lambda minutes: f"{minutes} dakika sonra" if minutes else "hiç",
-    ),
-    "leave_channel": ("Ayrılma mesajının kanalı", _channel("yok, mesaj yazılmaz")),
-    "leave_message": ("Ayrılma mesajı", lambda text: safe(text, 1000)),
-    "card_channel": ("Kartın kanalı", _channel(_LAST_CHANNEL)),
-    "alert_channel": ("Uyarı kanalı", _channel(_LAST_CHANNEL)),
-    "alert_user": (
-        "Uyarıda etiketlenen",
-        lambda user_id: "kimse" if user_id is None else f"<@{user_id}>",
-    ),
-    "timezone": ("Saat dilimi", lambda name: f"`{name}`"),
+# How the value of each setting reads.
+_SETTING_VALUES: dict[str, Callable[[Any], str]] = {
+    "volume": lambda level: f"%{level}",
+    "crossfade": lambda seconds: f"{seconds} sn" if seconds else "kapalı",
+    "normalize": _switch,
+    "autoplay": _switch,
+    "loop": _LOOP_NAMES.get,
+    "filter": lambda name: FILTERS[name][0] if name else "kapalı",
+    "leave_after": lambda minutes: f"{minutes} dakika sonra" if minutes else "hiç",
+    "leave_channel": _channel("yok, mesaj yazılmaz"),
+    "leave_message": lambda text: safe(text, 1000),
+    "card_channel": _channel(_LAST_CHANNEL),
+    "alert_channel": _channel(_LAST_CHANNEL),
+    "alert_user": lambda user_id: "kimse" if user_id is None else f"<@{user_id}>",
+    "timezone": lambda name: f"`{name}`",
 }
 
 
@@ -294,9 +288,8 @@ def settings_embed(
     """`values` has all of GUILD_SETTINGS. `problem` is that with YouTube."""
     lines = []
     for key, setting in GUILD_SETTINGS.items():
-        label, show = _SETTING_LINES[key]
         default = " (varsayılan)" if values[key] == setting.default else ""
-        lines.append(f"**{label}:** {show(values[key])}{default}")
+        lines.append(f"**{setting.name}:** {_SETTING_VALUES[key](values[key])}{default}")
     youtube = "bilinen bir sorun yok"
     if problem is not None:
         youtube = f"{_YOUTUBE_PROBLEMS[problem]} (<t:{int(since)}:R>)"

@@ -148,9 +148,11 @@ async def site(tmp_path, monkeypatch):
 
 async def test_first_messages(site):
     await site.rig.play(song("A"), song("B"))
+    began = time.time()
     watcher = await site.watch(fresh=True)
     await until(lambda: len(watcher.got) == 6)
     hello, player, queue, jobs, health, voice = watcher.got
+    assert began <= hello.pop("now") <= time.time()  # the clock of the panel can be wrong
     assert hello == {"type": "hello", "build": ""}
     assert player == {"type": "player", **player_view(site.rig.player)}
     assert [item["track"]["title"] for item in queue.pop("items")] == ["B"]

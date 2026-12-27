@@ -42,8 +42,9 @@ export function spanOf(seconds: number): string {
   return `${large} ${units[0]}${small ? ` ${small} ${units[1]}` : ""}`;
 }
 
-/** "bugün", "dün" or "25 Ara", where this browser is. */
-export function dayOf(moment: number, now = Date.now()): string {
+/** "bugün", "dün" or "25 Ara", where this browser is. `now` is now.today for a time that the bot
+ * tells. */
+export function dayOf(moment: number, now: number): string {
   const [then, today, yesterday] = [new Date(moment), new Date(now), new Date(now)];
   yesterday.setDate(today.getDate() - 1);
   if (then.toDateString() === today.toDateString()) return "bugün";
@@ -51,7 +52,7 @@ export function dayOf(moment: number, now = Date.now()): string {
   return (then.getFullYear() === today.getFullYear() ? DAY : DATE).format(then);
 }
 
-/** Day and time, "dün 22:43" or "25 Ara 22:43", where this browser is. */
-export function whenOf(moment: number, now = Date.now()): string {
+/** Day and time, "dün 22:43" or "25 Ara 22:43", as dayOf(). */
+export function whenOf(moment: number, now: number): string {
   return `${dayOf(moment, now)} ${timeOf(moment)}`;
 }

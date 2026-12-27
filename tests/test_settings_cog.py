@@ -282,7 +282,7 @@ async def test_changed_settings_are_one_line_in_the_log(rig):
     await rig.configure("leave", minutes=3, channel=rig.chosen)
     events = [event for event in rig.events if event.level != "debug"]
     assert [event.message for event in events] == [
-        "🎮 Komut: leave_after = 3, leave_channel = 90 (Ali)",
+        "🎮 Komut: Boş kanaldan ayrılma = 3, Ayrılma mesajının kanalı = 90 (Ali)",
     ]
 
 

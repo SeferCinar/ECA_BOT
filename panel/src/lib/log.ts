@@ -157,18 +157,12 @@ export function kindsOf(topic: Topic | null): string[] {
   return topic ? TOPICS[topic].kinds : [];
 }
 
-/** One that only a newer bot knows is about the bot. */
-export function topicOf(kind: string): Topic {
-  const topics = Object.keys(TOPICS) as Topic[];
-  return topics.find((topic) => TOPICS[topic].kinds.includes(kind)) ?? "bot";
-}
-
 /** Whether the server would give this event for the filter: live ones come all. */
 export function fits(event: LiveEvent, { level, topic, q }: Filter): boolean {
   const levels = Object.keys(LEVELS);
   const isTooLow = levels.indexOf(event.level) < levels.indexOf(level);
   if (isTooLow && levels.includes(event.level)) return false;
-  if (topic && topicOf(event.kind) !== topic) return false;
+  if (topic && !kindsOf(topic).includes(event.kind)) return false;
   return !q || fold(event.message).includes(fold(q));
 }
 
@@ -180,8 +174,8 @@ function fold(text: string): string {
 
 // --- Days ---
 
-/** The entries day by day, in their order. */
-export function daysOf(entries: Entry[], now = Date.now()): { day: string; entries: Entry[] }[] {
+/** The entries day by day, in their order. `now` as for dayOf(). */
+export function daysOf(entries: Entry[], now: number): { day: string; entries: Entry[] }[] {
   const days: { day: string; entries: Entry[] }[] = [];
   for (const entry of entries) {
     const day = dayOf(entry.ts * 1000, now);

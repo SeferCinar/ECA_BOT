@@ -37,6 +37,17 @@ _AUTH_TEXTS = {
     "bot_check": "YouTube bot doğrulaması istiyor, oturumun yenilenmesi gerekiyor.",
 }
 
+# How the log calls each job.
+JOB_NAMES = {
+    "resolve": "Şarkı bilgisi",
+    "search": "Arama",
+    "collection": "Liste",
+    "home": "Keşfet sayfası",
+    "find": "Keşfet'te arama",
+    "related": "Benzer şarkılar",
+    "check": "Erişim denemesi",
+}
+
 
 class Access(NamedTuple):
     """What a check found out."""
@@ -373,7 +384,7 @@ class YouTube:
             call.started = time.time()
             self._bus.emit(
                 "youtube_job_started",
-                f"YouTube işi başladı: {call.name}",
+                f"YouTube işi başladı: {JOB_NAMES[call.name]}",
                 op=call.op,
                 name=call.name,
             )
@@ -414,7 +425,7 @@ class YouTube:
             call.timer.cancel()
             self._bus.emit(
                 "youtube_job_finished",
-                f"YouTube işi bitti: {call.name} ({call.seconds:.1f} sn)",
+                f"YouTube işi bitti: {JOB_NAMES[call.name]} ({call.seconds:.1f} sn)",
                 op=call.op,
                 name=call.name,
                 seconds=call.seconds,
@@ -429,7 +440,7 @@ class YouTube:
             call.timer.cancel()
         self._bus.emit(
             "youtube_job_failed",
-            _clean(f"YouTube işi başarısız: {call.name}: {error.message}"),
+            _clean(f"YouTube işi başarısız: {JOB_NAMES[call.name]}: {error.message}"),
             level="warning",
             op=call.op,
             name=call.name,

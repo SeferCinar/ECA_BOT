@@ -42,6 +42,28 @@ test("details are words, without what is empty and without the song", () => {
   ]);
 });
 
+test("details are in Turkish, without numbers of people and what the message says", () => {
+  const ids = { requester_id: 1, user_id: 2, by_id: 3 };
+  const said = { action: "skip", name: "resolve", key: "volume", value: 65 };
+  const words = (data: object) =>
+    detailsOf(eventOf({ data: { ...ids, ...said, ...data } })).slice(1);
+  expect(words({ reason: "skipped", via: "card", by_name: "Ali" })).toEqual([
+    ["Neden", "geçildi"],
+    ["Nereden", "Discord'daki kart"],
+    ["Geçen", "Ali"],
+  ]);
+  expect(words({ kind: "bot_check", change: "rename", file: "no login" })).toEqual([
+    ["Hata türü", "bot doğrulaması isteniyor"],
+    ["Değişiklik", "yeniden adlandırma"],
+    ["Dosya", "oturum açılmamış"],
+  ]);
+  // A text of the bot, and what only a newer one knows.
+  expect(words({ reason: "❌ Olmaz", via: "constructor" })).toEqual([
+    ["Neden", "❌ Olmaz"],
+    ["Nereden", "constructor"],
+  ]);
+});
+
 test("the text for whoever fixes the bot, the oldest first", () => {
   const later = eventOf({ ts: failed.ts + 1, kind: "command", message: "🎮 Komut: skip" });
   expect(linesOf(merge([], [failed, later]))).toBe(

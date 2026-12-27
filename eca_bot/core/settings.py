@@ -28,6 +28,7 @@ MIN_LOG_DAYS, MAX_LOG_DAYS = 1, 90
 
 @dataclass(frozen=True, slots=True)
 class Setting:
+    name: str  # for users and in the log
     default: Any
     fits: Callable[[Any], bool]  # gets anything, also what somebody wrote into the database
     refusal: str
@@ -68,38 +69,55 @@ _SWITCH = "❌ Bu ayar yalnızca açık ya da kapalı olabilir!"
 _CHANNEL = "❌ Geçersiz kanal!"
 
 SETTINGS = {
-    "volume": Setting(50, _up_to(MAX_VOLUME), f"❌ Ses seviyesi 0-{MAX_VOLUME} arasında olmalı!"),
-    "crossfade": Setting(
-        6, _up_to(MAX_CROSSFADE), f"❌ Şarkı geçişi 0-{MAX_CROSSFADE} saniye arasında olmalı!"
+    "volume": Setting(
+        "Ses seviyesi", 50, _up_to(MAX_VOLUME), f"❌ Ses seviyesi 0-{MAX_VOLUME} arasında olmalı!"
     ),
-    "normalize": Setting(True, _is_switch, _SWITCH),
-    "autoplay": Setting(False, _is_switch, _SWITCH),
+    "crossfade": Setting(
+        "Şarkı geçişi",
+        6,
+        _up_to(MAX_CROSSFADE),
+        f"❌ Şarkı geçişi 0-{MAX_CROSSFADE} saniye arasında olmalı!",
+    ),
+    "normalize": Setting("Ses eşitleme", True, _is_switch, _SWITCH),
+    "autoplay": Setting("Autoplay", False, _is_switch, _SWITCH),
     "loop": Setting(
+        "Döngü",
         "off",
         lambda value: value in LOOP_MODES,
         f"❌ Geçersiz döngü modu! Seçenekler: {', '.join(LOOP_MODES)}",
     ),
     "filter": Setting(
-        None, _is_filter_or_none, f"❌ Geçersiz filtre! Seçenekler: off, {', '.join(FILTERS)}"
+        "Filtre",
+        None,
+        _is_filter_or_none,
+        f"❌ Geçersiz filtre! Seçenekler: off, {', '.join(FILTERS)}",
     ),
     # Minutes alone in the voice channel; 0: never leave it.
     "leave_after": Setting(
-        5, _up_to(MAX_LEAVE_AFTER), f"❌ Ayrılma süresi 0-{MAX_LEAVE_AFTER} dakika arasında olmalı!"
+        "Boş kanaldan ayrılma",
+        5,
+        _up_to(MAX_LEAVE_AFTER),
+        f"❌ Ayrılma süresi 0-{MAX_LEAVE_AFTER} dakika arasında olmalı!",
     ),
-    "leave_channel": Setting(None, _is_id_or_none, _CHANNEL),
+    "leave_channel": Setting("Ayrılma mesajının kanalı", None, _is_id_or_none, _CHANNEL),
     "leave_message": Setting(
+        "Ayrılma mesajı",
         "👋 **{channel}** kanalında {minutes} dakika kimse olmadığı için ayrıldım.",
         _is_message,
         f"❌ Ayrılma mesajı boş ya da {MAX_LEAVE_MESSAGE} karakterden uzun olamaz!",
     ),
-    "card_channel": Setting(None, _is_id_or_none, _CHANNEL),
-    "alert_channel": Setting(None, _is_id_or_none, _CHANNEL),
-    "alert_user": Setting(None, _is_id_or_none, "❌ Geçersiz kullanıcı!"),
+    "card_channel": Setting("Kartın kanalı", None, _is_id_or_none, _CHANNEL),
+    "alert_channel": Setting("Uyarı kanalı", None, _is_id_or_none, _CHANNEL),
+    "alert_user": Setting("Uyarıda etiketlenen", None, _is_id_or_none, "❌ Geçersiz kullanıcı!"),
     "timezone": Setting(
-        "Europe/Istanbul", _is_timezone, "❌ Böyle bir saat dilimi yok! Örnek: `Europe/Istanbul`"
+        "Saat dilimi",
+        "Europe/Istanbul",
+        _is_timezone,
+        "❌ Böyle bir saat dilimi yok! Örnek: `Europe/Istanbul`",
     ),
     # How long events are kept.
     "log_days": Setting(
+        "Log saklama süresi",
         14,
         _up_to(MAX_LOG_DAYS, MIN_LOG_DAYS),
         f"❌ Loglar {MIN_LOG_DAYS}-{MAX_LOG_DAYS} gün saklanabilir!",
@@ -206,7 +224,9 @@ class Settings:
         who = actor.requester if actor else None
         self._bus.emit(
             "setting_changed",
-            redact(f"⚙️ Ayar: {key} = {shown(value)}{f' ({who.name})' if who else ''}"),
+            redact(
+                f"⚙️ Ayar: {SETTINGS[key].name} = {shown(value)}{f' ({who.name})' if who else ''}"
+            ),
             level="debug",  # the event of the command says the same
             guild_id=guild_id,
             key=key,

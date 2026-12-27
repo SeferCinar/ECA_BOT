@@ -10,37 +10,35 @@
 
 <script lang="ts">
   import { asks } from "../lib/asks.svelte";
-  import { clockOf } from "../lib/format";
+  import { clockOf, dayOf } from "../lib/format";
   import { elapsedOf } from "../lib/jobs";
   import { live } from "../lib/live.svelte";
   import { merge } from "../lib/log";
   import { songIn } from "../lib/logtext";
   import { escaped } from "../lib/markup";
   import { now } from "../lib/now.svelte";
-  import { doingNow, stepsOf } from "../lib/steps";
+  import { doingNow, failureIn, stepsOf } from "../lib/steps";
   import type { LiveEvent } from "../lib/types";
   import Text from "./Text.svelte";
 
-  /** What happened to the current song so far. If playing has come to a halt: to the last one,
-   * and why it could not be played. `isShort`: only what is not as it should be. */
+  /** What happened to the current song so far. If nothing plays because the last one failed: to
+   * that one, and why it could not be played. `isShort`: only what is not as it should be. */
   let { isShort = false }: { isShort?: boolean } = $props();
 
   const player = $derived(live.player);
   const current = $derived(player?.current ?? null);
-  const isHalted = $derived(!!player && player.state === "idle" && !current && player.waiting > 0);
+  const isIdle = $derived(player?.state === "idle" && !current);
 
   // The song that failed last. The panel can have been opened after that.
   const isEnd = ({ kind }: LiveEvent) => kind === "play_ended";
   const heardEnd = $derived(live.events.findLast(isEnd) ?? null);
   $effect(() => {
-    if (!isHalted || heardEnd) return;
+    if (!isIdle || heardEnd) return;
     const query = new URLSearchParams({ kind: "play_ended", limit: "1" });
     lastEnd.ask(live.guild, () => askLog(query), live.changes.events);
   });
-  const failed = $derived.by(() => {
-    const end = heardEnd ?? lastEnd.answer?.[0] ?? null;
-    return isHalted && end?.data.reason === "failed" ? end : null;
-  });
+  const failed = $derived(failureIn(player, heardEnd ?? lastEnd.answer?.[0] ?? null));
+  const day = $derived(failed && dayOf(failed.ts * 1000, now.today));
 
   const op = $derived(current?.id ?? failed?.op ?? null);
   $effect(() => {
@@ -74,7 +72,10 @@
 {#if op && (shown.length || waiting)}
   <section aria-label="Şarkının adımları">
     {#if failed}
-      <h2>Çalınamayan son şarkı: <bdi>{songIn(failed)?.title}</bdi></h2>
+      <h2>
+        Çalınamayan son şarkı{day === "bugün" ? "" : `, ${day}`}:
+        <bdi>{songIn(failed)?.title}</bdi>
+      </h2>
     {:else if !isShort}
       <h2>Bu şarkının adımları</h2>
     {/if}
@@ -88,7 +89,7 @@
       {#if waiting}
         <li>
           <time class="digits">
-            {waiting.since === null ? "" : elapsedOf(0, waiting.since * 1000, now.moment)}
+            {waiting.since === null ? "" : elapsedOf(0, waiting.since * 1000, now.ofBot)}
           </time>
           <span>{waiting.text}</span>
         </li>

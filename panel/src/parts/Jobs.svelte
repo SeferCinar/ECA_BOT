@@ -45,7 +45,7 @@
     {/if}
     {#if error}
       <p class="mute">
-        Son hata, <span class="digits">{whenOf(error.ts * 1000)}</span>
+        Son hata, <span class="digits">{whenOf(error.ts * 1000, now.today)}</span>
         <a href={hrefOf("logs", { level: "warning" })}>Loglarda gör</a>
       </p>
       <p class="error" title={error.message}><Text text={error.message} /></p>

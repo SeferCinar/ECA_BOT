@@ -45,7 +45,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from eca_bot.core.commands import Commands
+from eca_bot.core.commands import Commands, action_name
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import Event, EventBus
 from eca_bot.core.playlists import Playlists, list_address
@@ -81,7 +81,7 @@ from eca_bot.web import live, server
 from eca_bot.web.catalog import Catalog
 from eca_bot.web.interfaces import Guild, Parts, TextChannel, VoiceChannel
 from eca_bot.youtube import cookie_file, health
-from eca_bot.youtube.client import YouTube
+from eca_bot.youtube.client import JOB_NAMES, YouTube
 from eca_bot.youtube.errors import TEXTS as ERROR_TEXTS
 from eca_bot.youtube.errors import YouTubeError
 from eca_bot.youtube.worker import has_login
@@ -728,7 +728,7 @@ class Past(EventBus):
 
     def _start(self, item: QueueItem) -> None:
         self.now += 1.2
-        text = "YouTube işi bitti: resolve (1.2 sn)"
+        text = f"YouTube işi bitti: {JOB_NAMES['resolve']} (1.2 sn)"
         self.emit(
             "youtube_job_finished", text, op=item.id, name="resolve", seconds=1.2, youtube=True
         )
@@ -744,7 +744,8 @@ class Past(EventBus):
         self._announce.ended(Play(item), "failed", None)
 
     def _job_started(self, item: QueueItem) -> None:
-        self.emit("youtube_job_started", "YouTube işi başladı: resolve", op=item.id, name="resolve")
+        text = f"YouTube işi başladı: {JOB_NAMES['resolve']}"
+        self.emit("youtube_job_started", text, op=item.id, name="resolve")
 
     def _job_failed(
         self, name: str, error: YouTubeError, seconds: float, item: QueueItem | None = None
@@ -752,7 +753,7 @@ class Past(EventBus):
         self.now += seconds
         self.emit(
             "youtube_job_failed",
-            f"YouTube işi başarısız: {name}: {error}",
+            f"YouTube işi başarısız: {JOB_NAMES[name]}: {error}",
             level="warning",
             op=item.id if item else None,
             name=name,
@@ -774,7 +775,8 @@ class Past(EventBus):
         """Like the event of Commands. `settings` are those that were changed, as it tells them."""
         self.emit(
             "command",
-            f"🎮 Komut: {settings or action} ({who.name})" + (f": {error}" if error else ""),
+            f"🎮 Komut: {settings or action_name(action)} ({who.name})"
+            + (f": {error}" if error else ""),
             level="error" if error == UNEXPECTED else "info",
             guild_id=GUILD,
             op=op,
@@ -828,10 +830,10 @@ class Past(EventBus):
         text = "📃 Listeye eklendi: Yol Şarkıları: Deniz Feneri (Panel)"
         about = {"change": "add", "playlist": "Yol Şarkıları", "count": 1}
         self.emit("playlist_changed", text, guild_id=GUILD, **about, **who)
-        text = "⚙️ Ayar: volume = 65 (Panel)"
+        text = "⚙️ Ayar: Ses seviyesi = 65 (Panel)"
         about = {"key": "volume", "value": 65}
         self.emit("setting_changed", text, level="debug", guild_id=GUILD, **about, **who)
-        self.command("volume", PANEL, settings="volume = 65")
+        self.command("volume", PANEL, settings="Ses seviyesi = 65")
 
         item = QueueItem(OTHERS[20], PANEL)
         self.command("save", PANEL, op=item.id)

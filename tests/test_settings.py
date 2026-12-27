@@ -199,13 +199,13 @@ async def test_command_tells_what_was_set(bot, store, caplog):
     await refused(bot.do("loop", mode="song"))
     texts = [event.message for event in bot.of_kind("command")]
     assert texts[:5] == [
-        "🎮 Komut: volume = 30 (Ali)",
-        "🎮 Komut: autoplay = açık (Veli)",
-        "🎮 Komut: filter = boş (Ali)",
-        "🎮 Komut: leave_after = 0 (Ali)",
-        "🎮 Komut: card_channel = 80 (Ali)",
+        "🎮 Komut: Ses seviyesi = 30 (Ali)",
+        "🎮 Komut: Autoplay = açık (Veli)",
+        "🎮 Komut: Filtre = boş (Ali)",
+        "🎮 Komut: Boş kanaldan ayrılma = 0 (Ali)",
+        "🎮 Komut: Kartın kanalı = 80 (Ali)",
     ]
-    assert texts[5].startswith("🎮 Komut: loop = song (Ali): ⚠️ Şimdi geçerli ama")
+    assert texts[5].startswith("🎮 Komut: Döngü = song (Ali): ⚠️ Şimdi geçerli ama")
     actions = [event.data["action"] for event in bot.of_kind("command")]
     assert actions[2:5] == ["filter", "set_setting", "set_setting"]
 
@@ -277,7 +277,7 @@ async def test_cancelled_filter_is_still_saved(bot, store):
     await settle()
     assert bot.player.filter == bot.get("filter") == store.saved[GUILD]["filter"] == "8d"
     (event,) = bot.of_kind("command")  # it was carried out, so the log does not say otherwise
-    assert "error" not in event.data and "filter = 8d" in event.message
+    assert "error" not in event.data and "Filtre = 8d" in event.message
     await bot.player.detach()
 
 
@@ -443,7 +443,7 @@ async def test_settings_of_one_command_are_saved_together(db):
     assert bot.changes == list(values.items())
     assert await SettingsStore(db).load() == {GUILD: values}
     texts = [event.message for event in bot.of_kind("command")]
-    assert len(texts) == 2 and "alert_channel = 80, alert_user = 7 (Ali)" in texts[1]
+    assert len(texts) == 2 and "Uyarı kanalı = 80, Uyarıda etiketlenen = 7 (Ali)" in texts[1]
 
 
 async def test_only_changed_settings_of_a_command_are_told(bot, store):

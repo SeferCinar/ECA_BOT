@@ -162,7 +162,7 @@ export interface Note {
 export type Change = "playlists" | "settings" | "library" | "events";
 
 export type Message =
-  | { type: "hello"; build: string }
+  | { type: "hello"; build: string; now: number }
   | ({ type: "player" } & PlayerView)
   | { type: "queue"; items: Item[] }
   | ({ type: "jobs" } & Jobs)

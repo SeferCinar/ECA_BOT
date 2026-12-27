@@ -6,6 +6,7 @@
   import type { Entry, Filter, Level, Topic } from "../lib/log";
   import { logbook } from "../lib/logbook.svelte";
   import { linesOf, songBeside, songIn } from "../lib/logtext";
+  import { now } from "../lib/now.svelte";
   import { go, hrefOf, route } from "../lib/route.svelte";
   import { say } from "../lib/toasts.svelte";
   import Failure from "../parts/Failure.svelte";
@@ -124,8 +125,13 @@
     <div class="new"><button class="pill on" onclick={showNew}>{fresh} yeni</button></div>
   {/if}
 
+  {#if logbook.gapFailure !== null}
+    <p>Yeni kayıtlar eksik olabilir.</p>
+    <Failure text={logbook.gapFailure} onretry={() => logbook.fill()} />
+  {/if}
+
   {#if entries.length && logbook.isLoaded}
-    {#each daysOf(entries) as { day, entries: ofDay } (day)}
+    {#each daysOf(entries, now.today) as { day, entries: ofDay } (day)}
       <h2 class="mute">{day}</h2>
       <ol>
         {#each ofDay as entry (entry.key)}

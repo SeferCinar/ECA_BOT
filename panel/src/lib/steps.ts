@@ -2,7 +2,7 @@
 
 import { spanOf } from "./format";
 import type { Entry } from "./log";
-import type { LiveEvent } from "./types";
+import type { LiveEvent, PlayerView } from "./types";
 
 export interface Step {
   key: string;
@@ -34,12 +34,22 @@ export function stepsOf(events: Entry[], asked: string, isOver: boolean): Step[]
   // In a loop the same song begins again and again. How it ended the time before is no news.
   const ends = inOrder.flatMap(({ kind }, index) => (kind === "play_ended" ? [index] : []));
   const start = (isOver ? ends.at(-2) : ends.at(-1)) ?? -1;
+  const begin = inOrder.findIndex(({ kind }, index) => index > start && kind === "track_started");
   return inOrder.flatMap((event, index) => {
     const words = Object.hasOwn(STEPS, event.kind) ? STEPS[event.kind] : undefined;
     if (!words || (index < start && event.kind !== "track_added")) return [];
+    // From then on they can be those of saving the song. If its audio breaks off, others tell.
+    if (begin >= 0 && index > begin && event.kind.startsWith("youtube_job_")) return [];
     const [text, isBad = false] = words(event, asked);
     return [{ key: event.key, ts: event.ts, text, isBad }];
   });
+}
+
+/** If nothing plays because the last song could not be played: the event that told its end. `end`
+ * is that of the last song. */
+export function failureIn<T extends LiveEvent>(player: PlayerView | null, end: T | null): T | null {
+  const isIdle = player?.state === "idle" && !player.current;
+  return isIdle && end?.data.reason === "failed" ? end : null;
 }
 
 /** What a song that is being prepared waits for, and since when (in seconds, null if unknown).

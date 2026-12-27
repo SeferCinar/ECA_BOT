@@ -10,7 +10,7 @@ export interface Alert {
   text: string;
   /** The same in the words of the bot, which can be long. */
   details?: string;
-  /** Since when, as Date.now() has it. */
+  /** Since when, in milliseconds by the clock of the bot. */
   since?: number;
   /** A button that loads the page again. */
   reload?: string;

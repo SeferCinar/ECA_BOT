@@ -6,6 +6,7 @@
   import { daysOf, isSame, LEVELS, merge, type Entry, type Level } from "../lib/log";
   import { askLog } from "../lib/logbook.svelte";
   import { gapsOf, linesOf, songIn } from "../lib/logtext";
+  import { now } from "../lib/now.svelte";
   import { Question } from "../lib/question.svelte";
   import { say } from "../lib/toasts.svelte";
   import type { Stored } from "../lib/types";
@@ -79,7 +80,7 @@
 
 <!-- Made anew with the answer, so that the row that was clicked comes into sight. -->
 {#key stored.answer !== null}
-  {#each daysOf(inOrder) as { day, entries: ofDay } (day)}
+  {#each daysOf(inOrder, now.today) as { day, entries: ofDay } (day)}
     <h3 class="mute">{day}</h3>
     <ol>
       {#each ofDay as entry (entry.key)}

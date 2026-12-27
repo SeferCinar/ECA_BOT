@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { merge } from "./log";
-import { doingNow, stepsOf } from "./steps";
-import { eventOf } from "./testing";
+import { doingNow, failureIn, stepsOf } from "./steps";
+import { eventOf, playerOf } from "./testing";
 
 const at = (ts: number, kind: string, data = {}, message = "") =>
   eventOf({ ts, kind, data, message, op: "a" });
@@ -40,6 +40,30 @@ test("in a loop only the last time counts, and who wanted it", () => {
   expect(texts([...events, at(12, "track_failed", {}, "Olmadı"), at(13, "play_ended")], true)).toEqual(
     ["tost istedi", "Çalmaya başladı", "Olmadı"],
   );
+});
+
+test("saving the song has the same jobs, which are no steps of one that plays", () => {
+  const saved = at(6, "youtube_job_failed", { name: "resolve", seconds: 1 });
+  expect(texts([ASKED, PREPARING, SEARCHING, FOUND, STARTED, saved])).toEqual([
+    "tost istedi",
+    "Bulundu, 2,8 sn sürdü",
+    "Çalmaya başladı",
+  ]);
+  // The next time it is looked for again.
+  const again = [at(9, "play_ended"), { ...saved, ts: 10 }];
+  expect(texts([ASKED, STARTED, saved, ...again])).toEqual(["tost istedi", "Bulunamadı, 1 sn sürdü"]);
+});
+
+test("the song that failed last is told while nothing plays", () => {
+  const failed = at(9, "play_ended", { reason: "failed" });
+  const idle = { state: "idle", current: null } as const;
+  expect(failureIn(playerOf(idle), failed)).toBe(failed); // it was the only one
+  expect(failureIn(playerOf({ ...idle, waiting: 3 }), failed)).toBe(failed);
+  expect(failureIn(playerOf(), failed)).toBeNull();
+  expect(failureIn(playerOf({ state: "preparing" }), failed)).toBeNull();
+  expect(failureIn(playerOf(idle), at(9, "play_ended", { reason: "stopped" }))).toBeNull();
+  expect(failureIn(playerOf(idle), null)).toBeNull();
+  expect(failureIn(null, failed)).toBeNull();
 });
 
 test("what a song waits for, and since when", () => {

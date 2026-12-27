@@ -13,18 +13,18 @@ const NAMES: Record<string, string> = {
   seconds: "Süre",
   listened: "Dinlenen",
   position: "Kaldığı yer",
-  name: "İş",
   youtube: "YouTube'a soruldu",
   song: "Şarkının anahtarı",
-  action: "Komut",
   via: "Nereden",
-  key: "Ayar",
-  value: "Değer",
   user_name: "Kim",
   requester_name: "Ekleyen",
   by_name: "Geçen",
   autoplay: "Autoplay",
   count: "Şarkı sayısı",
+  songs: "Şarkı sayısı",
+  playlists: "Liste sayısı",
+  plays: "Çalma sayısı",
+  missing: "Bulunamayan",
   playlist: "Liste",
   old_name: "Eski adı",
   change: "Değişiklik",
@@ -32,6 +32,64 @@ const NAMES: Record<string, string> = {
   minutes: "Dakika",
   file: "Dosya",
   names: "Adlar",
+  about: "Konu",
+  told: "Haber verildi",
+};
+/** Numbers of people, and what the message says already, in better words. */
+const HIDDEN = ["requester_id", "user_id", "by_id", "action", "name", "key", "value"];
+
+const PROBLEMS = {
+  cookies: "çerezler geçersiz",
+  bot_check: "bot doğrulaması isteniyor",
+  blocked: "istekler engelleniyor",
+  timeout: "zamanında yanıt gelmedi",
+};
+/** The values that the bot has for some fields. The others are texts already. */
+const VALUES: Record<string, Record<string, string>> = {
+  reason: {
+    ...PROBLEMS,
+    crash: "beklenmedik şekilde kapandı",
+    ended: "bitti",
+    skipped: "geçildi",
+    failed: "çalınamadı",
+    stopped: "durduruldu",
+    back: "önceki şarkıya dönüldü",
+  },
+  kind: {
+    ...PROBLEMS,
+    unavailable: "içerik açılamıyor",
+    network: "bağlanılamadı",
+    file_missing: "dosya artık yok",
+    file_unreadable: "müzik klasörü okunamıyor",
+    other: "bilinmiyor",
+  },
+  via: {
+    discord: "Discord",
+    card: "Discord'daki kart",
+    web: "Panel",
+    system: "Bot kendisi",
+  },
+  change: {
+    create: "oluşturma",
+    link: "bağlama",
+    import: "aktarma",
+    add: "ekleme",
+    remove: "çıkarma",
+    move: "taşıma",
+    rename: "yeniden adlandırma",
+    delete: "silme",
+  },
+  file: {
+    usable: "kullanılabilir",
+    "no login": "oturum açılmamış",
+    useless: "kullanılamaz",
+    missing: "yok",
+  },
+  about: {
+    youtube_alert: "YouTube sorunu",
+    youtube_recovered: "sorunun çözülmesi",
+    cookies_changed: "çerez dosyası",
+  },
 };
 const SPANS = ["seconds", "listened", "position"];
 
@@ -52,13 +110,17 @@ export function songBeside(event: LiveEvent, titles: ReadonlyMap<string, string>
 /** What else is known about the event: names and values, without the song. */
 export function detailsOf(event: LiveEvent): [string, string][] {
   const fields = Object.entries(event.data)
-    .filter(([name, value]) => value !== null && value !== "" && !(name === "track" && songIn(event)))
+    .filter(([name, value]) => value !== null && value !== "" && !HIDDEN.includes(name))
+    .filter(([name]) => name !== "track" || !songIn(event))
     .map(([name, value]): [string, string] => [NAMES[name] ?? name, wordsOf(name, value)]);
   return [["Olay", event.kind], ...fields];
 }
 
 function wordsOf(name: string, value: unknown): string {
-  if (typeof value === "string") return value;
+  if (typeof value === "string") {
+    const words = VALUES[name] ?? {};
+    return Object.hasOwn(words, value) ? words[value]! : value;
+  }
   if (typeof value === "boolean") return value ? "evet" : "hayır";
   if (typeof value === "number" && SPANS.includes(name)) return spanOf(value);
   if (Array.isArray(value)) return value.map((part) => wordsOf("", part)).join(", ");

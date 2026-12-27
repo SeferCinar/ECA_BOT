@@ -36,6 +36,11 @@ export function startTimes(
   });
 }
 
+/** Milliseconds until the next day begins, where this browser is. */
+export function untilTomorrow(now: number): number {
+  return new Date(now).setHours(24, 0, 0, 0) - now;
+}
+
 /** Milliseconds that this many seconds of a song take. */
 function toWait(seconds: number, player: PlayerView): number {
   return (seconds / player.rate) * 1000;

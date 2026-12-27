@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 import sys
 import time
 from pathlib import Path
@@ -7,10 +8,10 @@ from pathlib import Path
 import pytest
 from fakes import FakeLibrary, FakeResolver, MemoryStore, Rig, settle, song, stream_of
 
-from eca_bot.core.commands import ACTIONS, Commands, parse_seek
+from eca_bot.core.commands import ACTION_NAMES, ACTIONS, Commands, parse_seek
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
-from eca_bot.core.settings import Settings
+from eca_bot.core.settings import SETTINGS, Settings
 from eca_bot.core.texts import UNEXPECTED
 from eca_bot.model import Actor, Priority, Requester, Track
 from eca_bot.player.player import State
@@ -921,3 +922,31 @@ async def test_recorded_command(rig, caplog):
     with pytest.raises(UserError), rig.commands.recorded("join", GUILD, ALI):
         raise RuntimeError("boom")
     assert last_command(rig).level == "error" and "boom" in caplog.text
+
+
+# --- The log ---
+
+
+def test_every_command_has_a_name():
+    folder = Path(__file__).parents[1] / "eca_bot"
+    source = "\n".join(path.read_text(encoding="utf-8") for path in folder.rglob("*.py"))
+    call = r"(?:recorded|_Call|_checking)\(\s*(?:inter, |interaction, )?|\baction="
+    used = set(re.findall(rf'(?:{call})"(\w+)"', source)) | ACTIONS.keys()
+    # Those of the playlists get only the end of it.
+    playlists = (folder / "core/playlists.py").read_text(encoding="utf-8")
+    ends = set(re.findall(r'_checking\("(\w+)"', playlists))
+    used = (used - ends) | ACTIONS.keys() | {f"playlist_{end}" for end in ends}
+    assert {"play", "add_track", "cookies", "playlist_import", "playlist_play", "join"} <= used
+    assert used - ACTION_NAMES.keys() - SETTINGS.keys() == set()
+    assert ACTION_NAMES.keys() - used == set()
+
+
+async def test_the_log_calls_a_command_by_its_name(rig):
+    rig.youtube.found = tracks("A")
+    await rig.commands.search("a", ALI, GUILD)
+    assert last_command(rig).message == f"🎮 Komut: Şarkı ara ({ALI.requester.name})"
+    assert last_command(rig).data["action"] == "search"
+    rig.events.clear()
+    with rig.commands.recorded("something new", GUILD, ALI):
+        pass
+    assert last_command(rig).message.startswith("🎮 Komut: something new")

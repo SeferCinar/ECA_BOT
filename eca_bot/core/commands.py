@@ -13,7 +13,7 @@ from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
 from eca_bot.core.redact import redact
 from eca_bot.core.saves import Saves
-from eca_bot.core.settings import Settings, check, shown
+from eca_bot.core.settings import SETTINGS, Settings, check, shown
 from eca_bot.core.texts import UNEXPECTED
 from eca_bot.model import Actor, Priority, QueueItem, Track
 from eca_bot.player.interfaces import State
@@ -411,9 +411,10 @@ class Commands:
     def _report(self, call: _Call, error: str | None, level: str, seconds: float) -> None:
         requester = call.actor.requester if call.actor else None
         who = f" ({requester.name})" if requester else ""
-        what = call.action
+        what = action_name(call.action)
         if call.settings:
-            what = ", ".join(f"{key} = {shown(value)}" for key, value in call.settings.items())
+            values = call.settings.items()
+            what = ", ".join(f"{action_name(key)} = {shown(value)}" for key, value in values)
         message = f"🎮 Komut: {what}{who}"
         if error:
             message += f": {error}"
@@ -430,6 +431,13 @@ class Commands:
             seconds=round(seconds, 2),
             **({"error": redact(error)} if error else {}),
         )
+
+
+def action_name(action: str) -> str:
+    """What the log calls it: its data has `action` itself."""
+    if action in SETTINGS:
+        return SETTINGS[action].name
+    return ACTION_NAMES.get(action, action)
 
 
 def parse_seek(text: str, current: float) -> float:
@@ -619,4 +627,39 @@ ACTIONS: dict[str, Callable[..., Awaitable[Any]]] = {
     "remove": _remove,
     "move": _move,
     "clear": _clear,
+}
+
+# How the log calls all that is recorded, besides the settings.
+ACTION_NAMES = {
+    "play": "Şarkı çal",
+    "add_track": "Şarkı ekle",
+    "search": "Şarkı ara",
+    "save": "MP3 olarak kaydet",
+    "skip": "Şarkıyı geç",
+    "previous": "Önceki şarkı",
+    "pause": "Duraklat",
+    "resume": "Devam et",
+    "stop": "Durdur",
+    "seek": "Şarkıda konum değiştir",
+    "shuffle": "Kuyruğu karıştır",
+    "remove": "Kuyruktan çıkar",
+    "move": "Kuyrukta taşı",
+    "clear": "Kuyruğu temizle",
+    "set_setting": "Ayar değiştir",
+    "join": "Kanala katıl",
+    "leave": "Kanaldan ayrıl",
+    "cookies": "Çerez yükle",
+    "playlist_show": "Listeyi göster",
+    "playlist_play": "Listeyi çal",
+    "playlist_create": "Liste oluştur",
+    "playlist_link": "Liste bağla",
+    "playlist_import": "Listeye aktar",
+    "playlist_add": "Listeye ekle",
+    "playlist_remove": "Listeden çıkar",
+    "playlist_move": "Listede taşı",
+    "playlist_rename": "Listeyi yeniden adlandır",
+    "playlist_delete": "Listeyi sil",
+    "explore_home": "Keşfet'i aç",
+    "explore_search": "Keşfet'te ara",
+    "explore_collection": "Keşfet'te liste aç",
 }

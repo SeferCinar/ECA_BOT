@@ -610,7 +610,7 @@ async def test_logs_show_what_is_about_the_whole_bot(rig, tmp_path):
     rig.bus.emit("odd", "başka sunucu", guild_id=GUILD + 1)
     await rig.commands.set_settings(BOT, {"log_days": 3}, Actor(Requester(0, "Panel"), "web"))
     lines = (await rig.run("logs")).last["embed"].description.splitlines()
-    assert len(lines) == 15 and "log\\_days = 3 (Panel)" in lines[0]
+    assert len(lines) == 15 and "Log saklama süresi = 3 (Panel)" in lines[0]
     assert [line.split()[-1] for line in lines[1:]] == [str(n) for n in range(19, 5, -1)]
     await recorder.close()
     await db.close()

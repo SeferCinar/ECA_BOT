@@ -67,7 +67,9 @@ class Live:
         sending = asyncio.create_task(client.send())
         self._clients.add(client)
         try:
-            client.put("hello", _dump("hello", {"build": request.app[BUILD]}))
+            # The clock of the device can be wrong, so the panel compares it with this one.
+            hello = {"build": request.app[BUILD], "now": time.time()}
+            client.put("hello", _dump("hello", hello))
             for part in _STATE:
                 self._update(part, self._watching(guild_id, part) & {client})
             self._start("repeat", REPEAT_SECONDS, self._repeat)

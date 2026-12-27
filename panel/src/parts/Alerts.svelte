@@ -2,6 +2,7 @@
   import { alertsOf } from "../lib/alerts";
   import { whenOf } from "../lib/format";
   import { live } from "../lib/live.svelte";
+  import { now } from "../lib/now.svelte";
   import { screen } from "../lib/screen.svelte";
   import Text from "./Text.svelte";
 
@@ -22,7 +23,7 @@
       <p>
         <b>{alert.title}</b>
         {alert.text}
-        {#if alert.since}<span class="digits">Başlangıcı: {whenOf(alert.since)}.</span>{/if}
+        {#if alert.since}<span class="digits">Başlangıcı: {whenOf(alert.since, now.today)}.</span>{/if}
         {#if alert.details && !isShort}<Text text={alert.details} />{/if}
       </p>
       <div class="buttons">

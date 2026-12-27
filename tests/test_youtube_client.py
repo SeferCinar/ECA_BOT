@@ -2,6 +2,7 @@ import asyncio
 import gc
 import logging
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -933,3 +934,20 @@ async def test_failure_nobody_waits_for_is_silent(start, caplog):
     task.cancel()
     await wait_until(lambda: not youtube.jobs)
     assert "Traceback" not in caplog.text
+
+
+# --- The log ---
+
+
+def test_every_job_has_a_name():
+    source = Path(client.__file__).read_text(encoding="utf-8")
+    assert set(re.findall(r'self\._run\(\s*"(\w+)"', source)) == client.JOB_NAMES.keys()
+
+
+async def test_the_log_calls_a_job_by_its_name(start):
+    youtube = start()
+    await youtube.search("ok")
+    started, finished = (event.message for event in youtube.seen)
+    assert started == "YouTube işi başladı: Arama"
+    assert finished.startswith("YouTube işi bitti: Arama (")
+    assert [event.data["name"] for event in youtube.seen] == ["search", "search"]

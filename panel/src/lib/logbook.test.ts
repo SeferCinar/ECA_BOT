@@ -44,7 +44,10 @@ beforeEach(() => {
   live.guild = "1";
   live.events = [];
   log = new Logbook();
-  return () => vi.unstubAllGlobals();
+  return () => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  };
 });
 
 async function open() {
@@ -129,6 +132,39 @@ test("a gap that is too large takes nothing from whoever reads", async () => {
   expect(log.hasMore).toBe(true);
 });
 
+test("what comes after such a gap asks for nothing until somebody is at the top", async () => {
+  await open();
+  log.follow(false);
+  last = 5000;
+  log.open(ALL, 1);
+  await settle();
+  expect(asked).toHaveLength(2);
+  for (let id = 5001; id <= 5150; id++) {
+    happen(said(id), eventOf({ ts: id, level: "debug" }));
+    await settle();
+  }
+  log.older();
+  await settle();
+  expect(asked).toHaveLength(3); // the older page alone
+  expect([shown()[0], log.fresh]).toEqual([250, 150]);
+  last = 5150;
+  log.follow(true);
+  await settle();
+  expect(asked).toHaveLength(4);
+  expect(shown()).toEqual(numbers(5150, 4951));
+});
+
+test("after such a gap another lost connection asks once more", async () => {
+  await open();
+  log.follow(false);
+  for (const state of [1, 2]) {
+    last = 5000 * state;
+    log.open(ALL, state);
+    await settle();
+  }
+  expect(asked).toHaveLength(3);
+});
+
 test("a log that began anew takes the place of the old one", async () => {
   await open();
   last = 3;
@@ -205,6 +241,54 @@ test("coming back to the page asks nothing and misses nothing", async () => {
   log.hear(live.events);
   await settle();
   expect(asked).toHaveLength(2);
+});
+
+test("a gap that cannot be filled is tried once more, then told", async () => {
+  await open();
+  vi.useFakeTimers();
+  isDown = true;
+  last = 260;
+  log.open(ALL, 1);
+  await vi.advanceTimersByTimeAsync(0);
+  happen(said(261));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect([asked.length, log.gapFailure]).toEqual([2, null]);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(asked).toHaveLength(3);
+  expect(log.gapFailure).not.toBeNull();
+  expect(log.failure).toBeNull();
+  happen(said(262));
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(asked).toHaveLength(3); // from now on by hand
+  [isDown, last] = [false, 262];
+  log.fill();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(log.gapFailure).toBeNull();
+  expect(shown()).toEqual(numbers(262, 63));
+});
+
+test("the second try can fill the gap", async () => {
+  await open();
+  vi.useFakeTimers();
+  [isDown, last] = [true, 260];
+  log.open(ALL, 1);
+  await vi.advanceTimersByTimeAsync(0);
+  isDown = false;
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect([asked.length, log.gapFailure]).toEqual([3, null]);
+  expect(shown()).toEqual(numbers(260, 61));
+});
+
+test("another filter has nothing to do with the gap of the one before", async () => {
+  await open();
+  vi.useFakeTimers();
+  isDown = true;
+  log.open(ALL, 1);
+  await vi.advanceTimersByTimeAsync(0);
+  isDown = false;
+  log.open({ ...ALL, level: "error" }, 1);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect([asked.length, log.gapFailure]).toEqual([3, null]);
 });
 
 test("a failure is told, and tried again by hand only", async () => {
