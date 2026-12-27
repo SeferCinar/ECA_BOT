@@ -149,10 +149,13 @@ def an_event(message="x", *, ts=1000.0, level="info", guild_id=GUILD, **data):
 async def test_settings_are_shown(site):
     await site.settings.set_all(GUILD, {"alert_user": BIG, "volume": 20})
     status, answer = await site.get("settings")
-    assert status == 200 and list(answer) == ["values", "bounds", "text_channels", "people"]
+    parts = ["values", "names", "of_the_bot", "bounds", "text_channels", "people"]
+    assert status == 200 and list(answer) == parts
     defaults = {key: setting.default for key, setting in SETTINGS.items()}
     assert answer["values"] == defaults | {"alert_user": str(BIG), "volume": 20}
     assert answer["values"]["log_days"] == 14
+    assert answer["names"] == {key: setting.name for key, setting in SETTINGS.items()}
+    assert answer["of_the_bot"] == ["log_days"]
     assert answer["bounds"] == {
         "volume": {"min": 0, "max": 100},
         "crossfade": {"min": 0, "max": 12},
@@ -509,7 +512,7 @@ async def test_cookies_that_could_not_be_tried_are_accepted(site):
 
 
 async def test_too_large(site):
-    limit = 1024 * 1024
+    limit = (await (await site.client.get("/api/bootstrap")).json())["max_upload"]
     comment = b"#" * (limit - len(NEW) - 1) + b"\n"
     assert (await site.upload(comment + NEW.encode() + b"\n"))[0] == 413
     assert not site.cookies.exists() and site.youtube.calls == []

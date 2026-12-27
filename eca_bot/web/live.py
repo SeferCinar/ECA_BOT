@@ -233,7 +233,11 @@ class Live:
                     "problem": health.problem,
                     "since": health.since,
                     "text": health.text,
-                    "cookies": {"present": changed_at is not None, "changed_at": changed_at},
+                    "cookies": {
+                        "present": changed_at is not None,
+                        "changed_at": changed_at,
+                        "state": health.cookies_state,
+                    },
                 }
             case "voice":
                 discord = parts.discord

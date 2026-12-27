@@ -30,6 +30,7 @@ FIRST_CHECK = 300.0  # seconds after the very first start
 ALERT_INTERVAL = 24 * 3600.0  # between two alerts about the same problem
 BLOCKED_SONGS = 3  # so many in a row are suspicious
 KEY = "youtube_health"
+UNTESTED = "untested"
 
 _UPLOAD = "Panelde Ayarlar → YouTube çerezi bölümünden yeni `cookies.txt` yükle."
 _ALERTS = {
@@ -114,6 +115,7 @@ class _State:
     # The cookie file
     file: Stamp  # the one that was used last
     untested: bool = False  # nobody knows yet whether it works
+    unproven: bool = False  # the same, but no news: it was there at the very first start
 
     # What is wrong
     found: str | None = None  # by the last check that had a result
@@ -198,6 +200,15 @@ class Health:
         """When the cookie file was written. None if there is none, or before load()."""
         return self._file[1] / 1e9 if self._state and self._file is not None else None
 
+    @property
+    def cookies_state(self) -> str | None:
+        """What is known of the cookie file: UNTESTED, or its condition. Whether YouTube takes a
+        usable one, `problem` tells. None if nothing is known."""
+        if self._state is None:
+            return None
+        is_new = self._state.untested or self._state.unproven
+        return UNTESTED if is_new and self._condition == USABLE else self._condition
+
     async def load(self) -> None:
         """Find out what was known before the last end, without asking YouTube. If that fails,
         run() tries it again."""
@@ -259,6 +270,7 @@ class Health:
             state = _State(
                 self._before_first_check(),
                 await asyncio.to_thread(cookie_file.stamp, self._cookies),
+                unproven=True,
             )
             self._first_start = True
             self._unsaved.set()
@@ -551,6 +563,7 @@ class Health:
         state, before = self._state, self.problem
         # Also what came up during the check: it has the same reason.
         in_trouble, state.trouble, state.fruitless = bool(state.trouble), [], 0
+        state.unproven = False
         self._learn(found, state.songs_blocked)
         problem = self.problem
         if problem is not None:

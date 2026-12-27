@@ -232,6 +232,37 @@ async def test_first_check_comes_some_minutes_after_the_first_start(rig):
     assert rig.checks == 1
 
 
+async def test_file_of_the_first_start_is_unproven_until_a_check_had_a_result(rig):
+    await rig.load()
+    assert rig.health.cookies_state == "untested"
+    await rig.connect()
+    rig.youtube.answer = OFFLINE
+    await rig.later(6 * MINUTE)
+    await rig.restart()
+    assert rig.checks == 1 and rig.health.cookies_state == "untested"
+    rig.youtube.answer = None
+    await rig.later(25 * HOUR)
+    assert rig.health.cookies_state == "usable"
+    await rig.restart()
+    assert rig.health.cookies_state == "usable"
+
+
+async def test_state_of_the_cookie_file(rig):
+    rig.path.unlink()
+    await rig.start()
+    assert rig.health.cookies_state == "missing"
+    for text, state in (("x", "useless"), (NO_LOGIN, "no login")):
+        rig.write(text)
+        await rig.turns()
+        assert rig.health.cookies_state == state
+    rig.youtube.answer = OFFLINE
+    await rig.upload(NEW)
+    assert rig.health.cookies_state == "untested"
+    rig.youtube.answer = "cookies"  # that is for `problem` to tell
+    await rig.later(7 * HOUR)
+    assert (rig.health.cookies_state, rig.health.problem) == ("usable", "cookies")
+
+
 async def test_checks_once_a_day(rig):
     await rig.start()
     await rig.later(5 * MINUTE)

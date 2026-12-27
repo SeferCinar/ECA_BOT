@@ -163,7 +163,7 @@ async def test_first_messages(site):
         "problem": None,
         "since": None,
         "text": None,
-        "cookies": {"present": True, "changed_at": 1000.0},
+        "cookies": {"present": True, "changed_at": 1000.0, "state": "usable"},
     }
     assert voice == {"type": "voice", "connected": True, "channel": None, "channels": []}
     watcher.got.clear()
@@ -270,10 +270,10 @@ async def test_health_is_sent_when_it_changed(site, monkeypatch):
     monkeypatch.setattr(live_module, "REPEAT_SECONDS", 0.05)
     watcher = await site.watch()
     site.health.problem, site.health.since, site.health.text = "cookies", 5.0, "🍪 Geçersiz"
-    site.health.cookies_changed_at = None
+    site.health.cookies_changed_at, site.health.cookies_state = None, "missing"
     told = await watcher.next("health")  # without an event: a check may find it silently
     assert (told["problem"], told["since"], told["text"]) == ("cookies", 5.0, "🍪 Geçersiz")
-    assert told["cookies"] == {"present": False, "changed_at": None}
+    assert told["cookies"] == {"present": False, "changed_at": None, "state": "missing"}
     assert await watcher.rest() == []
 
 

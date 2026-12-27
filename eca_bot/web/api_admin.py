@@ -61,6 +61,8 @@ async def _settings(request: web.Request) -> web.Response:
     return web.json_response(
         {
             "values": values,
+            "names": {key: setting.name for key, setting in SETTINGS.items()},
+            "of_the_bot": [key for key, setting in SETTINGS.items() if setting.of_the_bot],
             "bounds": {key: {"min": least, "max": most} for key, (least, most) in _BOUNDS.items()},
             "text_channels": [
                 {

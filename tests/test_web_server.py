@@ -2,6 +2,8 @@ import asyncio
 import hashlib
 import logging
 import os
+import time
+from importlib.metadata import version
 from types import SimpleNamespace
 
 import aiohttp
@@ -49,7 +51,9 @@ class FakeDiscord:
 
 def healthy():
     """Health without a problem, with a cookie file."""
-    return SimpleNamespace(problem=None, since=None, text=None, cookies_changed_at=1000.0)
+    return SimpleNamespace(
+        problem=None, since=None, text=None, cookies_changed_at=1000.0, cookies_state="usable"
+    )
 
 
 def parts_of(*guilds, connected=True):
@@ -162,6 +166,7 @@ async def test_port_in_use():
 
 async def test_bootstrap(site):
     told = await (await site.client.get("/api/bootstrap")).json()
+    assert 0 <= time.time() - told.pop("started_at") < 60
     assert told.pop("filters") == [
         {"name": name, "label": label} for name, (label, *_) in FILTERS.items()
     ]
@@ -175,6 +180,8 @@ async def test_bootstrap(site):
         "loops": ["off", "song", "queue"],
         "max_volume": 100,
         "max_crossfade": 12,
+        "max_upload": 1024 * 1024,
+        "version": version("eca-bot"),
     }
 
 

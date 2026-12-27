@@ -1,7 +1,9 @@
 """The web server: `/health` for Docker and Coolify, the API, and the panel that uses it."""
 
 import hashlib
+import time
 from collections.abc import Callable
+from importlib.metadata import version
 from pathlib import Path
 
 from aiohttp import web
@@ -17,6 +19,8 @@ from eca_bot.web.interfaces import BUILD, PARTS, Parts
 from eca_bot.web.live import LIVE, Live
 
 STATIC = Path(__file__).with_name("static")  # the built panel
+
+_STARTED_AT = web.AppKey("started_at", float)
 
 
 class _Connection(web.RequestHandler):
@@ -72,6 +76,7 @@ def make_app(parts: Parts, static: Path) -> web.Application:
     app = web.Application(middlewares=[guard])
     app.on_response_prepare.append(add_headers)
     app[PARTS] = parts
+    app[_STARTED_AT] = time.time()  # it is made when the bot starts
     app.router.add_get("/health", _health)
     app.router.add_get("/api/bootstrap", _bootstrap)
     api_player.add_routes(app)
@@ -110,6 +115,9 @@ async def _bootstrap(request: web.Request) -> web.Response:
             "loops": LOOP_MODES,
             "max_volume": MAX_VOLUME,
             "max_crossfade": MAX_CROSSFADE,
+            "max_upload": request.client_max_size,  # bytes
+            "version": version("eca-bot"),
+            "started_at": request.app[_STARTED_AT],
         }
     )
 
