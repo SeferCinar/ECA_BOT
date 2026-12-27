@@ -151,9 +151,10 @@ class App:
                 file=moved,
             )
 
-        _check_cookies(config)
         self.youtube = YouTube(self.bus, cookies=config.cookies, pot_url=config.pot_url)
         self.health = Health(self.youtube, self.bus, Meta(self.database), config.cookies)
+        await self.health.load()  # the panel shows it, also without Discord
+        _check_cookies(config)
         self._watching = asyncio.create_task(self._watch_youtube())
         library = Library(_music_folder(config))
         await asyncio.to_thread(library.remove_leftovers)

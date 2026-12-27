@@ -1,4 +1,4 @@
-"""The settings and the log."""
+"""The settings, the log and the cookies of YouTube."""
 
 import re
 from typing import Any
@@ -18,7 +18,7 @@ from eca_bot.core.settings import (
 )
 from eca_bot.player.player import MAX_CROSSFADE, MAX_VOLUME
 from eca_bot.storage.recorder import LEVELS
-from eca_bot.web.guard import actor_of, body_of, guild_of, id_in
+from eca_bot.web.guard import Refused, actor_of, body_of, guild_of, id_in
 from eca_bot.web.interfaces import PARTS
 from eca_bot.web.views import stored_view
 
@@ -39,6 +39,7 @@ _IDS = (*_CHANNELS, "alert_user")  # as text, like all ids
 _NUMBER = re.compile(r"[0-9]{1,19}")
 
 _REST_CHANGED = "Diğer ayarlar değişti."
+_TOO_LARGE = "❌ Dosya çok büyük! (en fazla 1 MB)"
 _NO_LEVEL = f"❌ Geçersiz log düzeyi! Seçenekler: {', '.join(LEVELS)}"
 
 
@@ -47,6 +48,7 @@ def add_routes(app: web.Application) -> None:
     app.router.add_get(f"{guild}/settings", _settings)
     app.router.add_patch(f"{guild}/settings", _change_settings)
     app.router.add_get(f"{guild}/events", _events)
+    app.router.add_post("/api/cookies", _upload_cookies)
 
 
 # --- The settings ---
@@ -148,3 +150,20 @@ def _number_in(request: web.Request, name: str, most: int) -> int | None:
     if not _NUMBER.fullmatch(text) or not 1 <= int(text) <= most:
         raise UserError(f"❌ Geçersiz sayı! ({name}: 1-{most})")
     return int(text)
+
+
+# --- The cookies ---
+
+
+async def _upload_cookies(request: web.Request) -> web.Response:
+    """The body is the file. It is the login of an account, so nothing of it may be told on."""
+    parts = request.app[PARTS]
+    try:
+        body = await request.read()
+    except web.HTTPRequestEntityTooLarge:  # over 1 MB, as for every request
+        body = None
+    with parts.commands.recorded("cookies", BOT, actor_of(request)):
+        if body is None:
+            raise Refused(413, _TOO_LARGE)
+        text = await parts.health.replace_cookies(body.decode("utf-8-sig", "replace"))
+    return web.json_response({"text": text})

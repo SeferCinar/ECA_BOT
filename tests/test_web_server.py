@@ -90,7 +90,6 @@ class Site:
             parts_of(Guild(5, "Ev", ""), Guild(BIG, "Büyük", "https://i/1")), static
         )
         self.app.router.add_post("/api/act", self._act)
-        self.app.router.add_post("/api/cookies", self._act)
         self.app.router.add_post("/api/body", self._body)
         self.app.router.add_get("/api/fail/{kind}", self._fail)
         self.app.router.add_get("/api/late/{kind}", self._fail_late)
@@ -232,11 +231,10 @@ async def test_websocket_of_another_page_is_refused(site):
 
 async def test_body_has_to_be_json(site):
     form = {"Content-Type": "text/plain"}
-    refused = await site.post(data='{"a": 1}', headers=dict(form))
+    refused = await site.post(data='{"a": 1}', headers=form)
     assert refused.status == 415 and list(await refused.json()) == ["error"]
     assert site.calls == []
     assert (await site.post(json={"a": 1})).status == 200
-    assert (await site.post("/api/cookies", data="# Netscape", headers=dict(form))).status == 200
 
 
 async def test_fields_of_a_body(site):

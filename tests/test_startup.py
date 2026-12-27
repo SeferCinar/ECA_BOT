@@ -21,6 +21,7 @@ from disnake.ext import commands as ext
 from fakes import FakeOutput, Rig, settle, song
 from test_web_server import get
 from test_youtube_client import FAKE, is_gone
+from test_youtube_health import LINE
 
 from eca_bot import main as main_module
 from eca_bot.config import Config
@@ -568,6 +569,34 @@ async def test_new_cookie_file_is_used_without_a_restart(program, tmp_path, monk
     assert await again.end() == 0
     assert len(again.rows(checks)) == 1
     assert len(again.rows(told)) == 2  # again, as there was no server to tell it in
+
+
+async def test_cookies_can_be_uploaded_while_discord_is_unreachable(program):
+    class Bot(OfflineBot):
+        async def _static_login(self, token):
+            await asyncio.get_running_loop().create_future()
+
+    program.bot = Bot()
+    program.config.data_dir.mkdir()
+    program.config.cookies.write_text(LINE.format("old"), "utf-8")
+    program.start()
+    await until(lambda: program.app.web is not None)
+    health = program.app.health
+    assert health.cookies_changed_at is not None and program.app.youtube.jobs == []
+
+    address = f"http://127.0.0.1:{program.config.port}"
+    async with (
+        aiohttp.ClientSession(headers={"Origin": address}) as session,
+        session.post(f"{address}/api/cookies", data=LINE.format("new")) as answer,
+    ):
+        assert (answer.status, await answer.json()) == (
+            200,
+            {"text": "🍪 Yeni çerez dosyası çalışıyor."},
+        )
+    assert program.config.cookies.read_text("utf-8") == LINE.format("new")
+    assert await program.end() == 0
+    checks = "SELECT data FROM events WHERE kind = 'youtube_job_started'"
+    assert len(program.rows(checks)) == 1
 
 
 @pytest.mark.parametrize("news", ["ready", "resumed"])

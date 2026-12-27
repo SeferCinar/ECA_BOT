@@ -1,7 +1,8 @@
-"""The settings and the log over the API, with a real database."""
+"""The settings, the log and the cookies over the API, with a real database."""
 
 import asyncio
 import json
+import logging
 import time
 
 import pytest
@@ -9,7 +10,9 @@ from aiohttp.test_utils import TestClient, TestServer
 from fakes import FakeLibrary, Rig, song
 from test_commands import FakeYouTube
 from test_web_live import until
-from test_web_server import FakeDiscord, healthy
+from test_web_server import FakeDiscord
+from test_youtube_health import LINE, OFFLINE
+from test_youtube_health import FakeYouTube as CheckedYouTube
 from yarl import URL
 
 from eca_bot.core.commands import Commands
@@ -19,11 +22,13 @@ from eca_bot.model import Actor, QueueItem, Requester, Track
 from eca_bot.player.audio import DeckError
 from eca_bot.storage.db import Database
 from eca_bot.storage.events import Events, Stored
+from eca_bot.storage.meta import Meta
 from eca_bot.storage.recorder import Recorder
 from eca_bot.storage.settings import SettingsStore
 from eca_bot.web.interfaces import Guild, Parts, TextChannel
 from eca_bot.web.server import make_app
 from eca_bot.web.views import event_view, stored_view, track_view
+from eca_bot.youtube.health import Health
 
 GUILD, OTHER = 5, 6
 BIG = 2**60 + 1  # JavaScript would round it
@@ -58,13 +63,16 @@ class Site:
             TextChannel(81, "duyuru", writable=False, embeds=False),
             TextChannel(82, "sade", writable=True, embeds=False),
         ]
+        self.youtube, self.cookies = CheckedYouTube(), folder / "cookies.txt"
+        self.health = Health(self.youtube, self.bus, Meta(self.db), self.cookies)
+        await self.health.load()
         parts = Parts(
             self.commands,
             self.settings,
             self.discord,
             None,
             youtube,
-            healthy(),
+            self.health,
             Events(self.db, self.recorder),
         )
         self.client = TestClient(TestServer(make_app(parts, folder / "none")))
@@ -89,6 +97,11 @@ class Site:
         headers = {"Origin": str(self.client.make_url("/").origin())}
         path = f"/api/guilds/{guild}/settings"
         async with self.client.patch(path, json=body, headers=headers) as answer:
+            return answer.status, await answer.json()
+
+    async def upload(self, body, **headers):
+        headers = {"Origin": str(self.client.make_url("/").origin())} | headers
+        async with self.client.post("/api/cookies", data=body, headers=headers) as answer:
             return answer.status, await answer.json()
 
     async def values(self):
@@ -435,3 +448,85 @@ async def test_broken_characters_in_the_question(site):
         address = URL(f"/api/guilds/{GUILD}/events?{name}=%ED%A0%80%00", encoded=True)
         async with site.client.get(address) as answer:
             assert (answer.status, await answer.json()) == (200, {"events": []})
+
+
+# --- The cookies ---
+
+
+NEW = LINE.format("GIZLI123")
+EMAIL = {"Cf-Access-Authenticated-User-Email": "ali@example.com"}
+
+
+async def test_cookies_are_uploaded(site):
+    status, answer = await site.upload(NEW.encode(), **EMAIL)
+    assert (status, answer) == (200, {"text": "🍪 Yeni çerez dosyası çalışıyor."})
+    assert site.cookies.read_text("utf-8") == NEW and site.youtube.calls == ["renew", "check"]
+    (command,) = await site.log(kind="command")
+    assert command["message"] == "🎮 Komut: cookies (ali)"
+    assert command["data"]["action"] == "cookies" and "error" not in command["data"]
+
+
+async def test_file_of_an_editor_is_accepted(site):
+    body = b"\xef\xbb\xbf# Netscape HTTP Cookie File\r\n" + NEW.replace("\n", "\r\n").encode()
+    assert (await site.upload(body, **{"Content-Type": "text/plain; charset=nonsense"}))[0] == 200
+
+
+async def test_refused_cookies_are_told_and_recorded(site):
+    site.cookies.write_text(LINE.format("old"), "utf-8")
+    await site.health.load()
+    site.youtube.answer = "cookies"
+    status, answer = await site.upload(NEW.encode(), **EMAIL)
+    assert status == 400 and list(answer) == ["error"]
+    assert "eskisini kullanmaya devam" in answer["error"]
+    assert site.cookies.read_text("utf-8") == LINE.format("old")
+    (command,) = await site.log(kind="command")
+    assert command["message"] == f"🎮 Komut: cookies (ali): {answer['error']}"
+
+
+async def test_cookies_that_could_not_be_tried_are_accepted(site):
+    site.youtube.answer = OFFLINE
+    status, answer = await site.upload(NEW.encode())
+    assert status == 200 and "deneyemedim" in answer["text"]
+
+
+async def test_too_large(site):
+    limit = 1024 * 1024
+    comment = b"#" * (limit - len(NEW) - 1) + b"\n"
+    assert (await site.upload(comment + NEW.encode() + b"\n"))[0] == 413
+    assert not site.cookies.exists() and site.youtube.calls == []
+    (command,) = await site.log(kind="command")
+    assert "çok büyük" in command["message"]
+    assert (await site.upload(comment + NEW.encode()))[0] == 200
+
+
+async def test_uploads_come_from_the_panel_only(site):
+    for origin in ("https://evil.example", ""):
+        assert (await site.upload(NEW.encode(), Origin=origin))[0] == 403
+    assert not site.cookies.exists()
+
+
+async def test_cookie_text_never_leaves(site, caplog, tmp_path):
+    caplog.set_level(logging.DEBUG)
+    broken = NEW.replace(".youtube.com\tTRUE", ".youtube.com\tFALSE")
+    attempts = [
+        (NEW, {}),
+        (NEW, {"Origin": "https://evil.example"}),
+        (NEW * 20_000, {}),
+        (NEW.replace("LOGIN_INFO", "PREF"), {}),
+        (broken, {}),
+        ("Cookie: SID=GIZLI123", {}),
+        (json.dumps({"cookies": NEW}), {"Content-Type": "application/json"}),
+    ]
+    told = []
+    for answer in (None, "cookies", "blocked", OFFLINE, RuntimeError("boom")):
+        site.youtube.answer = answer
+        told += [await site.upload(body.encode(), **headers) for body, headers in attempts]
+    assert {status for status, _ in told} == {200, 400, 403, 413}
+    await until(lambda: len(site.of_kind("command")) >= 5 * 6)
+    told.append(await site.log())
+    told.append(await site.upload(NEW.encode(), **{"Content-Encoding": "gzip"}))  # which it is not
+    seen = json.dumps(told) + caplog.text + str(site.rig.events)
+    assert "GIZLI123" not in seen
+    stored = b"".join(file.read_bytes() for file in tmp_path.glob("bot.db*"))
+    assert b"cookies_changed" in stored and b"GIZLI123" not in stored
+    assert [file.name for file in tmp_path.glob("cookies*")] == ["cookies.txt"]

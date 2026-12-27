@@ -350,6 +350,8 @@ LIVE = web.AppKey("live", Live)
 
 
 def _is_about_youtube(event: Event) -> bool:
+    if event.kind == "command":
+        return event.data["action"] == "cookies"
     return event.kind.startswith("youtube_") or event.kind == "cookies_changed"
 
 

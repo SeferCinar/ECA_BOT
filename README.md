@@ -92,8 +92,15 @@ da yalnızca yazan görür.
 
 ### YouTube çerezi ve uyarılar
 
-`cookies.txt` dosyasını `data` klasörüne yükle. Yenisini yüklerken de yeniden başlatma gerekmez: bot
-dosyayı iki dakika içinde kendisi kullanır ve çalışıp çalışmadığını yazar. Dosyayı değiştirmez.
+Çerezleri YouTube'da oturum açıkken Netscape biçiminde (`cookies.txt`) dışa aktar. İki yolu var, ikisinde
+de yeniden başlatma gerekmez:
+
+- **Panelden:** Ayarlar → YouTube çerezi bölümünden yükle. Bot dosyayı hemen dener ve sonucu yazar.
+  YouTube çerezleri geçersiz sayarsa eskisini kullanmaya devam eder. En fazla 1 MB.
+- **Coolify'dan:** dosyayı `data` klasörüne yükle. Bot iki dakika içinde kendisi kullanır ve çalışıp
+  çalışmadığını Discord'a yazar. Bu yolda eskisine geri dönmez.
+
+Çerezler hesabının oturumudur, dosyayı kimseyle paylaşma. Bot içeriğini hiçbir yerde göstermez.
 
 Çerez geçersiz olursa ya da YouTube botu engellerse bot uyarır, aynı sorun için günde en fazla bir kez.
 Uyarının nereye gideceğini ve kimin etiketleneceğini `/settings alerts channel:#kanal user:@kişi` ile

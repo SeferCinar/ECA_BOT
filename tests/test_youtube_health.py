@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import os
 import sqlite3
 from types import SimpleNamespace
 
@@ -11,6 +12,7 @@ from discord_fakes import FakeTextChannel, forbidden
 from discord_rig import GUILD, DiscordRig, until
 from fakes import settle
 
+from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
 from eca_bot.discord_ui import notices
 from eca_bot.youtube import health
@@ -19,7 +21,10 @@ from eca_bot.youtube.errors import YouTubeError
 from eca_bot.youtube.health import Health
 
 MINUTE, HOUR = 60, 3600
-LINE = ".youtube.com\tTRUE\t/\tTRUE\t4000000000\tSID\t{}\n"
+# Of an account. The value is in the place of {}.
+LINE = "".join(
+    f".youtube.com\tTRUE\t/\tTRUE\t4000000000\t{name}\t{{}}\n" for name in ("LOGIN_INFO", "SAPISID")
+).replace("SAPISID\t{}", "SAPISID\tx")
 OFFLINE = YouTubeError("network", "<urlopen error x>")
 
 
@@ -92,9 +97,29 @@ class HealthRig:
 
     async def start(self):
         """Like the start of the bot."""
+        await self.load()
+        await self.connect()
+
+    async def load(self):
+        """What the bot does before it is connected to Discord."""
         self.health = Health(self.youtube, self.bus, self.meta, self.path, clock=lambda: self.now)
+        await self.health.load()
+
+    async def connect(self):
         self.task = asyncio.create_task(self.health.run())
         await self.turns()
+
+    async def upload(self, text):
+        """Returns the text for the uploader, and whether the file was accepted."""
+        try:
+            return await self.health.replace_cookies(text), True
+        except UserError as error:
+            return str(error), False
+
+    @property
+    def files(self):
+        """The cookie file and what is beside it."""
+        return {file.name: file.read_text("utf-8") for file in self.path.parent.iterdir()}
 
     async def end(self):
         if self.task is not None:
@@ -357,8 +382,8 @@ async def test_invalid_cookies_are_told_once_a_day(rig):
     (alert,) = [event for event in rig.events if event.kind == "youtube_alert"]
     assert (alert.level, alert.guild_id, alert.data) == ("warning", None, {"reason": "cookies"})
     assert alert.message == (
-        "🍪 YouTube çerezleri geçersiz. Yeni `cookies.txt` dosyasını Coolify'da Files → data "
-        "klasörüne yükle, iki dakika içinde kendim kullanırım."
+        "🍪 YouTube çerezleri geçersiz. "
+        "Panelde Ayarlar → YouTube çerezi bölümünden yeni `cookies.txt` yükle."
     )
     since = rig.health.since
     for _ in range(3):
@@ -389,7 +414,18 @@ async def test_another_problem_has_its_own_alert(rig):
     assert rig.told == ["youtube_alert"] * 2 and rig.health.since == rig.now
 
 
-@pytest.mark.parametrize("content", [None, "", LINE.format("x")])
+def test_all_news_name_the_panel():
+    news = [*health._ALERTS.values(), health._BOT_CHECK_WITHOUT_COOKIES]
+    news += [health._NOT_USABLE[condition] for condition in (health._NO_LOGIN, health._USELESS)]
+    news += [health._NEW_FILE[problem] for problem in ("cookies", "bot_check")]
+    for text in news:
+        assert "anelde Ayarlar → YouTube çerezi bölümünden" in text and "Coolify" not in text
+
+
+NO_LOGIN = LINE.format("x").replace("LOGIN_INFO", "PREF")
+
+
+@pytest.mark.parametrize("content", [None, "", NO_LOGIN, LINE.format("x")])
 async def test_bot_check_asks_for_what_is_missing(rig, content):
     """Without a file there is none that could be invalid."""
     if content is None:
@@ -401,9 +437,25 @@ async def test_bot_check_asks_for_what_is_missing(rig, content):
     assert rig.told == []  # running without cookies is fine
     await rig.fails_with("bot_check")
     text = rig.events[-1].message
-    assert "bot doğrulaması" in text and "`cookies.txt`" in text and "Files → data" in text
-    assert "geçersiz" not in text
-    assert ("çerez yok" in text) == (not content)
+    assert "bot doğrulaması" in text and "`cookies.txt`" in text and "geçersiz" not in text
+    assert ("çerez yok" in text) == (content != LINE.format("x"))
+    assert rig.health.text == text
+    await rig.restart()
+    assert rig.health.text == text
+
+
+@pytest.mark.parametrize("content", ["", LINE.format("x")])
+async def test_panel_and_alert_agree_without_a_result(rig, content):
+    """The alert comes from the songs, as the check found nothing out."""
+    rig.write(content)
+    await rig.start()
+    await rig.ran_into("bot_check")
+    assert rig.told == []
+    rig.youtube.answer = OFFLINE
+    rig.suspect("bot_check")
+    await rig.later(11 * MINUTE)
+    assert rig.told == ["youtube_alert"] and rig.events[-1].message == rig.health.text
+    assert ("çerez yok" in rig.health.text) == (not content)
 
 
 async def test_what_the_panel_shows(rig):
@@ -884,6 +936,348 @@ async def test_empty_file_that_could_not_be_checked(rig):
     rig.youtube.answer = None
     await rig.later(25 * HOUR)
     assert rig.checks == 2 and rig.told == ["cookies_changed"]
+
+
+# --- Before the first connection to Discord ---
+
+
+async def test_state_is_known_before_the_connection(rig):
+    await rig.start()
+    await rig.ran_into("cookies")
+    since = rig.health.since
+    await rig.end()
+    await rig.load()
+    assert (rig.health.problem, rig.health.since) == ("cookies", since)
+    assert "geçersiz" in rig.health.text
+    assert rig.health.cookies_changed_at == pytest.approx(rig.path.stat().st_mtime)
+    rig.now += 25 * HOUR
+    rig.suspect("bot_check")
+    await settle()
+    assert rig.checks == 1 and rig.told == ["youtube_alert"]
+    await rig.connect()
+    assert rig.checks == 2
+
+
+@pytest.mark.parametrize("there", [True, False])
+async def test_file_that_changed_while_the_bot_was_off_is_shown_at_once(rig, there):
+    if there:
+        rig.path.unlink()
+    await rig.start()
+    await rig.end()
+    rig.write(LINE.format("new")) if there else rig.path.unlink()
+    await rig.load()
+    assert (rig.health.cookies_changed_at is not None) == there
+    await settle()
+    assert rig.youtube.calls == []
+    await rig.connect()
+    await rig.turns(4)
+    assert rig.youtube.calls == ["renew", "check"] and rig.told == ["cookies_changed"]
+
+
+async def test_first_check_comes_some_minutes_after_the_first_connection(rig):
+    await rig.load()
+    rig.now += HOUR
+    await rig.connect()
+    await rig.later(4 * MINUTE)
+    assert rig.checks == 0
+    await rig.later(2 * MINUTE)
+    assert rig.checks == 1
+
+
+async def test_news_wait_for_the_connection(rig):
+    rig.posts = False
+    await rig.start()
+    await rig.ran_into("cookies")
+    await rig.end()
+    await rig.load()
+    assert rig.told == ["youtube_alert"]
+    await rig.connect()
+    assert rig.told == ["youtube_alert"] * 2
+
+
+async def test_state_that_cannot_be_loaded_is_loaded_later(rig, caplog):
+    rig.meta.error = sqlite3.OperationalError("disk I/O error")
+    await rig.load()
+    assert "disk I/O error" in caplog.text and rig.health.cookies_changed_at is None
+    text, accepted = await rig.upload(LINE.format("new"))
+    assert accepted and "deneyemedim" in text and rig.youtube.calls == ["renew"]
+    assert rig.files == {"cookies.txt": LINE.format("new")}
+    rig.meta.error = None
+    await rig.connect()
+    assert rig.health.cookies_changed_at is not None
+
+
+# --- Uploads ---
+
+
+OLD, NEW = LINE.format("old"), LINE.format("GIZLI123")
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        ("", "geçerli çerez satırı yok"),
+        ("<!doctype html><title>GIZLI123</title>", "geçerli çerez satırı yok"),
+        ('[{"name": "SAPISID", "value": "GIZLI123"}]', "geçerli çerez satırı yok"),
+        (NEW.replace("LOGIN_INFO", "PREF"), "YouTube oturumu yok"),
+        (NEW.replace("youtube", "google"), "YouTube oturumu yok"),
+        (NEW.replace("4000000000", "1000000000"), "YouTube oturumu yok"),
+    ],
+)
+async def test_bad_file_leaves_the_old_one(rig, content, reason, caplog):
+    await rig.start()
+    before = rig.path.read_bytes(), rig.path.stat().st_mtime_ns
+    text, accepted = await rig.upload(content)
+    assert not accepted and reason in text
+    await rig.turns()
+    assert (rig.path.read_bytes(), rig.path.stat().st_mtime_ns) == before
+    assert list(rig.files) == ["cookies.txt"] and rig.youtube.calls == [] and rig.events == []
+    assert "GIZLI123" not in text + caplog.text
+
+
+async def test_refused_cookies_are_taken_back(rig, caplog):
+    caplog.set_level(logging.DEBUG)
+    await rig.start()
+    changed_at, stored = rig.health.cookies_changed_at, rig.stored
+    rig.youtube.answer = "cookies"
+    assert await rig.upload(NEW) == (
+        "🍪 Bu çerezleri YouTube geçersiz sayıyor, eskisini kullanmaya devam ediyorum.",
+        False,
+    )
+    assert rig.files == {"cookies.txt": OLD}
+    assert rig.youtube.calls == ["renew", "check", "renew"]
+    await rig.turns(4)
+    assert len(rig.youtube.calls) == 3 and rig.events == [] and rig.health.problem is None
+    assert rig.health.cookies_changed_at == changed_at
+    assert rig.stored == stored | {"checked": rig.now}
+    assert "GIZLI123" not in caplog.text
+
+
+async def test_refused_cookies_change_nothing_that_was_known(rig):
+    await rig.start()
+    await rig.fails_with("bot_check")
+    since, events = rig.health.since, len(rig.events)
+    held = rig.youtube.hold = asyncio.get_running_loop().create_future()
+    rig.youtube.answer = "cookies"
+    upload = asyncio.create_task(rig.upload(NEW))
+    await until(lambda: rig.checks == 2)
+    rig.suspect("cookies")  # a song that ran into the new ones
+    held.set_result(None)
+    assert not (await upload)[1]
+    await rig.later(11 * MINUTE)
+    assert (rig.health.problem, rig.health.since) == ("bot_check", since)
+    assert rig.checks == 2 and rig.told == ["youtube_alert"]
+    assert len(rig.events) == events + 1  # the suspicion
+
+
+@pytest.mark.parametrize("old", [None, "", OLD])
+async def test_refused_cookies_stay_if_there_are_no_better_ones(rig, old):
+    if old is None:
+        rig.path.unlink()
+    else:
+        rig.write(old)
+    await rig.start()
+    if old:
+        await rig.ran_into("cookies")
+    rig.youtube.answer = "cookies"
+    text, accepted = await rig.upload(NEW)
+    assert accepted and "geçersiz sayıyor" in text and "eskisini" not in text
+    assert rig.files == {"cookies.txt": NEW} and rig.health.problem == "cookies"
+    assert rig.told[-1] == "cookies_changed" and rig.events[-1].message == text
+
+
+async def test_working_cookies_are_used_at_once(rig):
+    await rig.start()
+    await rig.ran_into("cookies")
+    rig.youtube.answer = None
+    assert await rig.upload(NEW) == ("🍪 Yeni çerez dosyası çalışıyor.", True)
+    assert rig.files == {"cookies.txt": NEW}
+    assert rig.youtube.calls == ["check", "renew", "check"]
+    assert rig.told == ["youtube_alert", "youtube_recovered"]
+    assert rig.health.problem is None
+    assert rig.health.cookies_changed_at == pytest.approx(rig.path.stat().st_mtime)
+    await rig.turns(4)
+    assert len(rig.youtube.calls) == 3 and len(rig.told) == 2
+    assert "GIZLI123" not in str(rig.events) + str(rig.meta.values)
+    rig.youtube.answer = "cookies"  # these too, on the same day
+    rig.suspect("cookies")
+    await rig.later(HOUR)
+    assert rig.told[2:] == ["youtube_alert"]
+
+
+async def test_good_upload_without_a_problem_is_told_too(rig):
+    await rig.start()
+    text, _ = await rig.upload(NEW)
+    assert rig.told == ["cookies_changed"] and rig.events[-1].message == text
+
+
+async def test_good_upload_does_not_unblock_the_songs(rig):
+    await rig.start()
+    rig.blocked_songs()
+    await rig.turns()
+    text, accepted = await rig.upload(NEW)
+    assert accepted and "çalışıyor" in text and "engelleniyordu" in text
+    assert rig.health.problem == "blocked"
+    assert rig.told == ["youtube_alert", "cookies_changed"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [
+        ("blocked", "engelliyor"),
+        ("bot_check", "bot doğrulaması"),
+        (OFFLINE, "deneyemedim"),
+        (RuntimeError("boom"), "deneyemedim"),
+    ],
+)
+async def test_block_does_not_take_cookies_back(rig, answer, said):
+    await rig.start()
+    rig.youtube.answer = answer
+    text, accepted = await rig.upload(NEW)
+    assert accepted and said in text and rig.files == {"cookies.txt": NEW}
+    assert rig.told == ["cookies_changed"] and rig.events[-1].message == text
+    rig.youtube.answer = None
+    await rig.later(5 * HOUR)
+    assert rig.youtube.calls == ["renew", "check"]
+    await rig.later(2 * HOUR)
+    assert rig.checks == 2
+
+
+async def test_cookies_that_nobody_could_try_are_not_called_invalid(rig):
+    await rig.start()
+    await rig.ran_into("cookies")
+    rig.youtube.answer = OFFLINE
+    assert (await rig.upload(NEW))[1]
+    assert rig.health.problem is None and rig.stored["untested"]
+
+
+async def test_upload_before_the_connection(rig):
+    await rig.load()
+    text, accepted = await rig.upload(NEW)
+    assert accepted and "çalışıyor" in text and rig.told == []
+    assert rig.youtube.calls == ["renew", "check"]
+    await rig.load()  # the bot was restarted before Discord could be reached
+    await rig.connect()
+    assert rig.told == ["cookies_changed"] and rig.events[-1].message == text
+    await rig.later(6 * MINUTE)
+    assert rig.checks == 1
+
+
+async def test_upload_before_the_connection_that_cannot_be_tried(rig):
+    await rig.load()
+    rig.youtube.answer = OFFLINE
+    text, accepted = await rig.upload(NEW)
+    assert accepted and "deneyemedim" in text and "6 saat" not in text
+    assert rig.files == {"cookies.txt": NEW}
+    await rig.connect()
+    assert rig.checks == 1 and rig.told == ["cookies_changed"]
+    rig.youtube.answer = "cookies"
+    await rig.later(7 * HOUR)
+    assert rig.checks == 2 and rig.health.problem == "cookies"
+
+
+async def test_uploads_wait_for_each_other_and_for_a_check(rig):
+    await rig.start()
+    held = rig.youtube.hold = asyncio.get_running_loop().create_future()
+    rig.now += 25 * HOUR
+    await until(lambda: rig.checks == 1)
+    uploads = [asyncio.create_task(rig.upload(LINE.format(name))) for name in ("a", "b")]
+    await settle()
+    assert rig.files == {"cookies.txt": OLD} and rig.youtube.calls == ["check"]
+    held.set_result(None)
+    assert all(accepted for _, accepted in await asyncio.gather(*uploads))
+    await rig.turns(4)
+    assert rig.files == {"cookies.txt": LINE.format("b")}
+    assert rig.youtube.calls == ["check", *["renew", "check"] * 2]
+
+
+async def test_file_is_not_looked_at_during_an_upload(rig):
+    await rig.start()
+    held = rig.youtube.hold = asyncio.get_running_loop().create_future()
+    upload = asyncio.create_task(rig.upload(NEW))
+    await until(lambda: rig.checks)
+    looks = rig.looks
+    await asyncio.sleep(0.05)
+    assert rig.looks == looks and rig.youtube.calls == ["renew", "check"]
+    held.set_result(None)
+    assert (await upload)[1]
+
+
+@pytest.mark.parametrize(("answer", "left"), [(None, NEW), ("cookies", OLD), (OFFLINE, NEW)])
+async def test_uploader_who_goes_away_leaves_no_half_state(rig, answer, left, caplog):
+    await rig.start()
+    held = rig.youtube.hold = asyncio.get_running_loop().create_future()
+    rig.youtube.answer = answer
+    upload = asyncio.create_task(rig.upload(NEW))
+    await until(lambda: rig.checks)
+    upload.cancel()
+    await asyncio.wait([upload])
+    held.set_result(None)
+    await rig.turns(4)
+    assert rig.files == {"cookies.txt": left} and rig.youtube.calls.count("check") == 1
+    assert rig.told == ([] if left == OLD else ["cookies_changed"])
+    assert not [r for r in caplog.records if r.name.startswith("asyncio")]
+
+
+@pytest.mark.parametrize("kept", [("cookies.txt.previous",), ()])
+@pytest.mark.parametrize("current", [None, NEW])
+async def test_interrupted_upload(rig, kept, current):
+    """The bot was killed. Wherever that was, one whole file is left."""
+    await rig.start()
+    await rig.end()
+    folder = rig.path.parent
+    if kept:
+        rig.path.rename(folder / "cookies.txt.previous")
+    if current is None:
+        (folder / "cookies.txt.part").write_text(NEW[:20], "utf-8")
+    else:
+        rig.write(current)
+    await rig.start()
+    assert rig.files == {"cookies.txt": current or OLD}
+    await rig.turns(4)
+    assert rig.checks == (current is not None)
+
+
+async def test_bot_that_ends_during_an_upload(rig, caplog):
+    await rig.start()
+    held = rig.youtube.hold = asyncio.get_running_loop().create_future()
+    upload = asyncio.create_task(rig.upload(NEW))
+    await until(lambda: rig.checks)
+    await rig.end()
+    rig.meta.error = RuntimeError("the database is closed")
+    held.set_exception(YouTubeError("other", "the YouTube worker was closed"))
+    text, accepted = await upload
+    assert accepted and "deneyemedim" in text and rig.files == {"cookies.txt": NEW}
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+    rig.meta.error = rig.youtube.hold = None
+    await rig.start()
+    await rig.turns(4)
+    assert rig.checks == 2 and "çalışıyor" in rig.events[-1].message
+
+
+async def test_folder_that_cannot_be_written(rig, monkeypatch):
+    await rig.start()
+
+    def full(source, target):
+        if str(source).endswith(".part"):
+            raise OSError(28, "No space left on device")
+        rename(source, target)
+
+    rename = health.os.replace
+    monkeypatch.setattr(health.os, "replace", full)
+    text, accepted = await rig.upload(NEW)
+    assert not accepted and "yazılamadı" in text and "No space left" in text
+    await rig.turns(4)
+    assert rig.files == {"cookies.txt": OLD} and rig.youtube.calls == [] and rig.events == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows has no such permissions")
+async def test_uploaded_file_is_private(rig):
+    rig.path.chmod(0o644)
+    await rig.start()
+    await rig.upload(NEW)
+    assert rig.path.stat().st_mode & 0o777 == 0o600
 
 
 # --- When something breaks ---

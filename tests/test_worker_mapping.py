@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import socket
@@ -689,30 +690,50 @@ def test_check_without_a_result_is_an_error(outcome):
         checking(outcome).check(worker.Log())
 
 
-def cookie(name, value="SECRET", domain=".youtube.com", expires=4000000000):
-    return f"{domain}\tTRUE\t/\tTRUE\t{expires}\t{name}\t{value}\n"
+def cookie(name, value="SECRET", domain=".youtube.com", expires=4000000000, path="/"):
+    everywhere = "TRUE" if domain.startswith(".") else "FALSE"
+    return f"{domain}\t{everywhere}\t{path}\tTRUE\t{expires}\t{name}\t{value}\n"
 
 
-@pytest.mark.parametrize(
-    ("lines", "login"),
-    [
-        ([cookie("LOGIN_INFO"), cookie("SAPISID")], True),
-        ([cookie("LOGIN_INFO"), cookie("__Secure-1PAPISID")], True),
-        (["#HttpOnly_" + cookie("LOGIN_INFO"), cookie("__Secure-3PAPISID")], True),
-        ([cookie("LOGIN_INFO"), cookie("PREF")], False),
-        ([cookie("SAPISID"), cookie("PREF")], False),
-        ([cookie("LOGIN_INFO"), cookie("SAPISID", domain=".google.com")], False),
-        ([cookie("LOGIN_INFO"), cookie("SAPISID", expires=1000000000)], False),
-        ([cookie("LOGIN_INFO"), cookie("SAPISID", "")], False),
-        ([], False),
-    ],
-)
+LOGINS = [
+    ([cookie("LOGIN_INFO"), cookie("SAPISID")], True),
+    ([cookie("LOGIN_INFO"), cookie("__Secure-1PAPISID")], True),
+    (["#HttpOnly_" + cookie("LOGIN_INFO"), cookie("__Secure-3PAPISID")], True),
+    ([cookie("LOGIN_INFO", expires=0), cookie("SAPISID", expires="")], True),
+    ([cookie("LOGIN_INFO", expires="4000000000.5"), cookie("SAPISID")], True),
+    ([cookie("LOGIN_INFO", domain="www.youtube.com"), cookie("SAPISID")], True),
+    ([cookie("LOGIN_INFO", domain="youtube.com"), cookie("SAPISID")], True),
+    ([cookie("LOGIN_INFO"), cookie("PREF")], False),
+    ([cookie("SAPISID"), cookie("PREF")], False),
+    ([cookie("LOGIN_INFO"), cookie("SAPISID", domain=".google.com")], False),
+    ([cookie("LOGIN_INFO"), cookie("SAPISID", domain=".music.youtube.com")], False),
+    ([cookie("LOGIN_INFO"), cookie("SAPISID", domain=".notyoutube.com")], False),
+    ([cookie("LOGIN_INFO"), cookie("SAPISID", path="/account")], False),
+    ([cookie("LOGIN_INFO"), cookie("SAPISID", expires=1000000000)], False),
+    ([cookie("LOGIN_INFO"), cookie("SAPISID"), cookie("SAPISID", expires=1000000000)], False),
+    ([cookie("LOGIN_INFO"), cookie("SAPISID", "")], False),
+    ([], False),
+]
+
+
+@pytest.mark.parametrize(("lines", "login"), LOGINS)
 def test_check_sees_whether_there_is_a_login(tmp_path, lines, login):
     path = tmp_path / "cookies.txt"
     path.write_text(f"{worker.COOKIE_HEADER}\n{''.join(lines)}", "utf-8")
     service = checking(None)
     service._settings = worker.Settings.from_env({"ECA_YOUTUBE_COOKIES": str(path)})
     assert service.check(worker.Log()) == {"problem": None, "login": login}
+
+
+@pytest.mark.parametrize(("lines", "login"), LOGINS)
+def test_yt_dlp_sees_the_same_login(lines, login):
+    from yt_dlp.cookies import YoutubeDLCookieJar
+
+    jar = YoutubeDLCookieJar(io.StringIO(f"{worker.COOKIE_HEADER}\n{''.join(lines)}"))
+    jar.load()
+    found = jar.get_cookies_for_url("https://www.youtube.com")
+    names = {cookie.name for cookie in found if cookie.value}
+    assert ("LOGIN_INFO" in names and bool(names & {*worker.LOGIN_COOKIES})) == login
 
 
 def test_check_is_part_of_the_protocol():
@@ -729,6 +750,22 @@ def test_bad_cookie_lines_never_reach_yt_dlp():
     lines = clean_cookies(text).splitlines()
     assert lines == ["# Netscape HTTP Cookie File", good, http_only]
     assert clean_cookies('{"SID": "x"}') is None
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        cookie("SID", domain="youtube.com").replace("FALSE", "TRUE", 1),
+        cookie("SID", expires="٣"),
+        cookie("SID", expires="9" * 400),
+        cookie(" SID"),
+        cookie("SID", "SECRET\N{REPLACEMENT CHARACTER}"),
+        cookie("SID", "SECRET\0"),
+    ],
+)
+def test_line_that_yt_dlp_would_quote_in_an_error_is_left_out(bad):
+    assert clean_cookies(bad) is None
+    assert clean_cookies(bad + cookie("HSID")) == f"{worker.COOKIE_HEADER}\n{cookie('HSID')}"
 
 
 def test_yt_dlp_accepts_the_cookies_and_changes_no_file(tmp_path, monkeypatch):

@@ -9,7 +9,7 @@ from test_commands import FakeYouTube
 from test_web_server import FakeDiscord, healthy
 
 from eca_bot.core.commands import Commands
-from eca_bot.core.settings import Settings
+from eca_bot.core.settings import BOT, Settings
 from eca_bot.model import Actor, Job, QueueItem, Requester, Track
 from eca_bot.player.player import Player
 from eca_bot.web import live as live_module
@@ -244,6 +244,15 @@ async def test_last_error(site):
     assert told == {"ts": failed.ts, "message": "🚫 Açılamadı https://x/a"}
     site.bus.emit("youtube_job_failed", "resolve: olmadı", level="warning")
     assert (await watcher.next("jobs"))["last_error"]["message"] == "resolve: olmadı"
+
+
+async def test_health_is_sent_after_an_upload(site):
+    """One that was taken back is no news about YouTube."""
+    watcher = await site.watch()
+    site.health.cookies_changed_at = 2000.0
+    with site.commands.recorded("cookies", BOT, ALI):
+        pass
+    assert (await watcher.next("health"))["cookies"]["changed_at"] == 2000.0
 
 
 async def test_health_is_sent_when_it_changed(site, monkeypatch):

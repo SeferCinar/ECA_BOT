@@ -33,7 +33,6 @@ MIX_LIMIT = 50  # mixes never end
 ADDRESS_TRIES = 4  # how often YouTube is asked for an address that works
 OPENING_LIMIT = 8  # seconds to wait for an address that opens later
 COOKIE_HEADER = "# Netscape HTTP Cookie File"
-YOUTUBE = "https://www.youtube.com"
 # With LOGIN_INFO and one of these yt-dlp takes cookies for those of an account.
 LOGIN_COOKIES = ("SAPISID", "__Secure-1PAPISID", "__Secure-3PAPISID")
 CHECKED_VIDEO = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"  # one that will stay
@@ -270,16 +269,37 @@ def _tracks(found: Iterable[dict | None], limit: int) -> list[dict]:
 
 def clean_cookies(text: str) -> str | None:
     """Only the valid lines of a cookies.txt: yt-dlp prints the others, secrets included."""
-    valid = []
-    for line in text.splitlines():
-        fields = line.removeprefix("#HttpOnly_").split("\t")
-        if (
-            len(fields) == 7
-            and not fields[0].startswith("#")
-            and re.fullmatch(r"(\d+(\.\d+)?)?", fields[4])
-        ):
-            valid.append(line)
+    valid = [line for line in text.splitlines() if _cookie_fields(line) is not None]
     return "\n".join([COOKIE_HEADER, *valid, ""]) if valid else None
+
+
+def has_login(cookies: str) -> bool:
+    """Whether yt-dlp takes them for those of a YouTube account. Does not load it."""
+    values = {}
+    for line in cookies.splitlines():
+        if (fields := _cookie_fields(line)) is None:
+            continue
+        domain, _, path, _, expires, name, value = fields
+        if domain.removeprefix(".") not in ("youtube.com", "www.youtube.com") or path != "/":
+            continue
+        over = int(float(expires or 0))  # 0: with the browser
+        # Of two lines for the same cookie the last one counts.
+        values[domain, name] = value if not over or over > time.time() else ""
+    names = {name for (_, name), value in values.items() if value}
+    return "LOGIN_INFO" in names and not names.isdisjoint(LOGIN_COOKIES)
+
+
+def _cookie_fields(line: str) -> list[str] | None:
+    """None unless yt-dlp can load the line: its errors would quote it."""
+    fields = line.removeprefix("#HttpOnly_").split("\t")
+    if len(fields) != 7 or not all(text.isascii() and text.isprintable() for text in fields):
+        return None
+    domain, with_subdomains, _, _, expires, name, _ = fields
+    if domain.startswith("#") or (with_subdomains == "TRUE") != domain.startswith("."):
+        return None
+    if not re.fullmatch(r"([0-9]{1,20}(\.[0-9]{1,20})?)?", expires) or name != name.strip():
+        return None
+    return fields
 
 
 def error_text(error: Exception) -> str:
@@ -479,7 +499,7 @@ class Service:
             problem = "cookies"
         if failure is not None and problem not in ACCESS_PROBLEMS:
             raise failure
-        return {"problem": problem, "login": self._has_login()}
+        return {"problem": problem, "login": has_login(self._settings.cookies or "")}
 
     def probe(self, url: str, headers: dict) -> int:
         """HTTP status of the address; URLError if there is no answer.
@@ -535,16 +555,6 @@ class Service:
                     location="TR",
                 )
             return self._music
-
-    def _has_login(self) -> bool:
-        if not self._settings.cookies:
-            return False
-        from yt_dlp.cookies import YoutubeDLCookieJar
-
-        jar = YoutubeDLCookieJar(io.StringIO(self._settings.cookies))
-        jar.load()
-        names = {cookie.name for cookie in jar.get_cookies_for_url(YOUTUBE) if cookie.value}
-        return "LOGIN_INFO" in names and not names.isdisjoint(LOGIN_COOKIES)
 
     def _ask_default_clients(self, url: str, log: Log) -> dict:
         """With all we have: cookies and PO token."""

@@ -5,16 +5,18 @@ import asyncio
 import json
 import logging
 import math
+import os
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from eca_bot.core.errors import UserError
 from eca_bot.core.events import Event, EventBus
 from eca_bot.storage.meta import Meta
-from eca_bot.youtube.client import YouTube
+from eca_bot.youtube.client import Access, YouTube
 from eca_bot.youtube.errors import ACCESS_PROBLEMS, YouTubeError
-from eca_bot.youtube.worker import clean_cookies
+from eca_bot.youtube.worker import clean_cookies, has_login
 
 logger = logging.getLogger(__name__)
 
@@ -31,23 +33,20 @@ KEY = "youtube_health"
 # What is in the place of the cookie file.
 _USABLE, _NO_LOGIN, _USELESS, _MISSING = "usable", "no login", "useless", "missing"
 
-_UPLOAD = (
-    "Yeni `cookies.txt` dosyasını Coolify'da Files → data klasörüne yükle, "
-    "iki dakika içinde kendim kullanırım."
-)
+_UPLOAD = "Panelde Ayarlar → YouTube çerezi bölümünden yeni `cookies.txt` yükle."
 _ALERTS = {
     "cookies": f"🍪 YouTube çerezleri geçersiz. {_UPLOAD}",
     "bot_check": f"🤖 YouTube bot doğrulaması istiyor, şarkılar açılmayabilir. {_UPLOAD}",
     "blocked": (
         "🚫 YouTube şu an bu sunucunun isteklerini geri çeviriyor, şarkılar açılmayabilir. "
         "Çoğu zaman bir saat içinde kendiliğinden geçer, düzelince haber veririm. Uzun sürerse "
-        "Coolify'da Files → data klasörüne yeni bir `cookies.txt` yüklemek işe yarayabilir."
+        "panelde Ayarlar → YouTube çerezi bölümünden yeni bir `cookies.txt` yüklemek işe "
+        "yarayabilir."
     ),
 }
 _BOT_CHECK_WITHOUT_COOKIES = (
     "🤖 YouTube bot doğrulaması istiyor ve kullanabileceğim çerez yok, şarkılar açılmayabilir. "
-    "Coolify'da Files → data klasörüne bir `cookies.txt` yükle, iki dakika içinde kendim "
-    "kullanırım."
+    f"{_UPLOAD}"
 )
 _RECOVERED = "✅ YouTube sorunu çözüldü."
 
@@ -64,15 +63,28 @@ _NOT_CHECKED = (
     "🍪 Yeni çerez dosyasını kullanıyorum ama çalışıp çalışmadığını deneyemedim, "
     "6 saat içinde yine denerim."
 )
+# While nobody knows when there will be another check.
+_NOT_CHECKED_YET = (
+    "🍪 Yeni çerez dosyasını kullanıyorum ama çalışıp çalışmadığını henüz deneyemedim, "
+    "ilk fırsatta yine denerim."
+)
 _STILL_BLOCKED = " Şarkılar en son engelleniyordu, yeniden açılınca haber veririm."
 _NOT_USABLE = {
     _NO_LOGIN: "🍪 Yeni `cookies.txt` dosyasında YouTube oturumu yok. Çerezleri YouTube'da oturum "
-    "açıkken dışa aktarıp dosyayı Coolify'da Files → data klasörüne yeniden yükle.",
+    "açıkken dışa aktarıp dosyayı panelde Ayarlar → YouTube çerezi bölümünden yeniden yükle.",
     _USELESS: "🍪 Yeni `cookies.txt` dosyasında geçerli satır yok, YouTube'u çerezsiz "
-    "kullanıyorum. Çerezleri Netscape biçiminde dışa aktarıp dosyayı Coolify'da Files → data "
-    "klasörüne yeniden yükle.",
+    "kullanıyorum. Çerezleri Netscape biçiminde dışa aktarıp dosyayı panelde Ayarlar → YouTube "
+    "çerezi bölümünden yeniden yükle.",
     _MISSING: "🍪 `cookies.txt` dosyası silinmiş, YouTube'u çerezsiz kullanıyorum.",
 }
+# For the one who uploads a file that is not used.
+_REFUSED = {
+    _NO_LOGIN: "❌ Bu dosyada YouTube oturumu yok, eskisine dokunmadım. Çerezleri YouTube'da "
+    "oturum açıkken dışa aktarıp yeniden yükle.",
+    _USELESS: "❌ Bu dosyada geçerli çerez satırı yok, eskisine dokunmadım. Çerezleri Netscape "
+    "biçiminde dışa aktarıp yeniden yükle.",
+}
+_TAKEN_BACK = "🍪 Bu çerezleri YouTube geçersiz sayıyor, eskisini kullanmaya devam ediyorum."
 _TROUBLE = {
     "bot_check": " YouTube bot doğrulaması istiyor, şarkılar açılmayabilir.",
     "blocked": " YouTube şu an istekleri engelliyor, şarkılar açılmayabilir.",
@@ -121,6 +133,9 @@ class Health:
 
     Songs mostly come in another way than the video of a check. So what only a check has run into
     is no alert, except for bad cookies.
+
+    load() makes the state known, run() watches from then on. Before run() nobody can be told
+    anything: the news wait for it.
     """
 
     def __init__(
@@ -137,8 +152,15 @@ class Health:
         self._meta = meta
         self._cookies = cookies
         self._clock = clock
-        self._state: _State | None = None  # only while it runs
+        self._state: _State | None = None  # from load() to the end of run()
+        self._running = False
+        self._first_start = False  # nothing was stored, and there was no check since
         self._unsaved = asyncio.Event()
+        # What is in the place of the cookie file, as far as it is known.
+        self._file: _Stamp = None
+        self._condition = _MISSING
+        self._lock = asyncio.Lock()  # for whoever changes that file or tries it
+        self._uploads: set[asyncio.Task] = set()
         self._seen: _Stamp | str = "not looked at yet"  # the cookie file at the last look
         self._failing: set[str] = set()  # steps that failed the last time
         bus.subscribe(self._on_event)
@@ -155,27 +177,36 @@ class Health:
     @property
     def text(self) -> str | None:
         """What to tell people about the problem."""
-        if self.problem == "bot_check" and self.cookies_changed_at is None:
+        if self.problem == "bot_check" and self._condition != _USABLE:
             return _BOT_CHECK_WITHOUT_COOKIES
         return _ALERTS.get(self.problem)
 
     @property
     def cookies_changed_at(self) -> float | None:
-        """When the cookie file in use was written. None if there is none, or before run()."""
-        file = self._state.file if self._state else None
-        return file[1] / 1e9 if file is not None else None
+        """When the cookie file was written. None if there is none, or before load()."""
+        return self._file[1] / 1e9 if self._state and self._file is not None else None
+
+    async def load(self) -> None:
+        """Find out what was known before the last end, without asking YouTube. If that fails,
+        run() tries it again."""
+        await self._try(self._load)
 
     async def run(self) -> None:
         """Until it is cancelled. Nothing else ends it."""
+        self._running = True
+        if self._first_start:
+            self._state.checked = self._before_first_check()
+        self._emit_waiting()
         storing = asyncio.create_task(self._store_changes())
         try:
             while True:
-                if self._state is None:
-                    await self._try(self._load)
-                if self._state is not None:
-                    await self._try(self._look_at_the_file)
-                    await self._try(self._check_if_due)
-                    self._tell_again()
+                async with self._lock:
+                    if self._state is None:
+                        await self._try(self._load)
+                    if self._state is not None:
+                        await self._try(self._look_at_the_file)
+                        await self._try(self._check_if_due)
+                        self._tell_again()
                 await asyncio.sleep(LOOK_SECONDS)
         finally:
             storing.cancel()
@@ -183,6 +214,7 @@ class Health:
             while self._unsaved.is_set() and await self._try(self._save):
                 pass
             self._state = None  # nothing could be stored any more
+            self._running = False
 
     async def _store_changes(self) -> None:
         """At once, also while a check is going on: a restart may be near."""
@@ -207,15 +239,24 @@ class Health:
     # --- What is remembered ---
 
     async def _load(self) -> None:
+        await asyncio.to_thread(_tidy_up, self._cookies)
+        self._condition = await asyncio.to_thread(_condition, self._cookies)
         stored = await self._meta.get(KEY)
         state = _parse(stored) if stored is not None else None
-        if state is None:  # the first start
-            checked = self._clock() - CHECK_INTERVAL + FIRST_CHECK
-            state = _State(checked, await asyncio.to_thread(_stamp, self._cookies))
+        if state is None:
+            state = _State(
+                self._before_first_check(), await asyncio.to_thread(_stamp, self._cookies)
+            )
+            self._first_start = True
             self._unsaved.set()
-        self._state = state
-        if state.waiting is not None:
-            self._emit_waiting()
+        self._state, self._file = state, state.file
+        self._emit_waiting()
+        # It may be another one than before the end, which the next looks will find out too.
+        self._file = await asyncio.to_thread(_stamp, self._cookies)
+
+    def _before_first_check(self) -> float:
+        """The time of a check that never was, so that the first one is due soon."""
+        return self._clock() - CHECK_INTERVAL + FIRST_CHECK
 
     async def _save(self) -> None:
         self._unsaved.clear()
@@ -232,31 +273,129 @@ class Health:
         # One that looks different each time is still being uploaded.
         if self._seen == self._state.file or self._seen != before:
             return
-        self._state.file, self._state.untested = self._seen, True
-        if self._state.found == "cookies":
-            self._learn(None, self._state.songs_blocked)  # it was about the file before
+        self._adopt(self._seen)
+        self._condition = await asyncio.to_thread(_condition, self._cookies)
         self._youtube.renew()
         if not await self._check():
-            self._tell_not_checked(await asyncio.to_thread(_condition, self._cookies))
+            self._tell_not_checked()
 
-    def _tell_not_checked(self, condition: str) -> None:
-        if condition != _USABLE:
+    def _adopt(self, file: _Stamp) -> None:
+        """This is the cookie file now, and nobody has tried it."""
+        self._state.file, self._state.untested = file, True
+        self._file = file
+        if self._state.found == "cookies":
+            self._learn(None, self._state.songs_blocked)  # it was about the file before
+        self._unsaved.set()
+
+    def _tell_not_checked(self) -> None:
+        if self._condition != _USABLE:
             self._state.untested = False  # there is nothing to find out
-            text = _NOT_USABLE[condition] + _TROUBLE.get(self.problem, "")
-            self._tell_changed(text, condition, "warning", self.problem)
+            self._tell_changed(self._about_the_file(), "warning", self.problem)
         else:
-            self._tell_changed(_NOT_CHECKED, condition, "warning")
+            self._tell_changed(_NOT_CHECKED, "warning")
 
-    def _tell_changed(
-        self, text: str, condition: str, level: str, reason: str | None = None
-    ) -> None:
+    def _tell_changed(self, text: str, level: str, reason: str | None = None) -> None:
         """`reason` is the problem that `text` tells about."""
-        self._tell("cookies_changed", text, level, file=condition, reason=reason)
+        self._tell("cookies_changed", text, level, file=self._condition, reason=reason)
+
+    def _about_the_file(self) -> str:
+        """What came of the check of a new file. If it is not usable, there needs to be none."""
+        if self._condition != _USABLE:
+            return _NOT_USABLE[self._condition] + _TROUBLE.get(self.problem, "")
+        text = _NEW_FILE[self._state.found]
+        if self._state.found is None and self._state.songs_blocked:
+            text += _STILL_BLOCKED
+        return text
+
+    # --- Uploads ---
+
+    async def replace_cookies(self, text: str) -> str:
+        """Use `text` as the cookie file from now on, if YouTube does not refuse it. Returns what
+        came of it. Raises a UserError if the file before stays.
+
+        It is carried out to its end even if nobody waits for that any more.
+        """
+        condition = _condition_of(text)
+        if condition != _USABLE:
+            raise UserError(_REFUSED[condition])
+        work = asyncio.create_task(self._replace(text))
+        self._uploads.add(work)
+        work.add_done_callback(self._uploads.discard)
+        await asyncio.wait([work])  # if this is cancelled, the work is not
+        message, accepted = work.result()
+        if not accepted:
+            raise UserError(message)
+        return message
+
+    async def _replace(self, text: str) -> tuple[str, bool]:
+        """Returns what to tell the uploader, and whether the new file stays."""
+        async with self._lock:
+            old = await asyncio.to_thread(_inspect, self._cookies)
+            try:
+                try:
+                    new = await asyncio.to_thread(_put_in_place, self._cookies, text)
+                except OSError as error:
+                    logger.warning("cannot write the cookie file: %s", type(error).__name__)
+                    return f"❌ Çerez dosyası yazılamadı: {error.strerror}", False
+                self._youtube.renew()
+                return await self._try_out(old, new)
+            finally:
+                await asyncio.to_thread(_tidy_up, self._cookies)
+                # run() does it if it is there. If it has ended, there is no state.
+                if not self._running and self._state is not None:
+                    await self._try(self._save)
+
+    async def _try_out(self, old: tuple[_Stamp, str], new: _Stamp) -> tuple[str, bool]:
+        """Until it is known what comes of the new file, the state is that of the old one. So if
+        the bot is killed meanwhile, it finds a file that it does not know."""
+        state = self._state
+        if state is None:
+            return _NOT_CHECKED_YET, True  # run() will find the file
+        trouble = list(state.trouble)
+        try:
+            access = await self._ask()
+        except Exception:
+            logger.exception("trying new cookies failed")
+            access = None
+        if self._state is None:  # the bot ends
+            return _NOT_CHECKED_YET, True
+        if access is None:
+            self._adopt(new)
+            self._found_nothing_out()
+            self._tell_not_checked()
+            return (_NOT_CHECKED if self._running else _NOT_CHECKED_YET), True
+
+        file, condition = old
+        known_as_bad = state.found == "cookies" and state.file == file
+        if access.problem == "cookies" and condition in (_USABLE, _NO_LOGIN) and not known_as_bad:
+            await self._take_back(condition, trouble)
+            return _TAKEN_BACK, False
+
+        ends = access.problem is None and self.problem is not None and not state.songs_blocked
+        state.file = self._file = new
+        state.untested = not ends  # the end of a problem is the better news
+        if ends:
+            state.alerts.pop("cookies", None)  # that was about others
+        self._conclude(access.problem)
+        return self._about_the_file(), True
+
+    async def _take_back(self, condition: str, trouble: list[str]) -> None:
+        """Use the old file again, which was in this condition."""
+        await asyncio.to_thread(os.replace, _beside(self._cookies)[1], self._cookies)
+        self._youtube.renew()
+        self._condition = condition
+        # Songs that ran into bad cookies meanwhile had the new ones.
+        state = self._state
+        if state is not None:
+            state.trouble = [
+                reason for reason in state.trouble if reason in trouble or reason == "blocked"
+            ]
+            self._unsaved.set()
 
     # --- Events ---
 
     def _on_event(self, event: Event) -> None:
-        if self._state is None:
+        if not self._running or self._state is None:
             return
         if event.kind == "youtube_auth_problem":
             self._suspect(event.data["reason"])
@@ -336,23 +475,32 @@ class Health:
 
     async def _check(self) -> bool:
         """Returns whether anything was found out."""
-        state = self._state
-        state.checked = self._clock()
+        try:
+            access = await self._ask()
+        except Exception:
+            self._found_nothing_out()
+            raise
+        if access is None:
+            self._found_nothing_out()
+            return False
+        self._conclude(access.problem)
+        return True
+
+    async def _ask(self) -> Access | None:
+        """A single request to YouTube. None if it had no result."""
+        self._first_start = False
+        self._state.checked = self._clock()
         await self._try(self._save)  # before the request: a restart must not repeat it
         try:
             access = await self._youtube.check()
         except YouTubeError as error:
             logger.info("could not check the access to YouTube: %s", error)
-            self._found_nothing_out()
-            return False
-        except Exception:
-            self._found_nothing_out()
-            raise
+            return None
         condition = await asyncio.to_thread(_condition, self._cookies)
         if condition == _USABLE and not access.login:
             condition = _NO_LOGIN
-        self._conclude(access.problem, condition)
-        return True
+        self._condition = condition
+        return access
 
     def _found_nothing_out(self) -> None:
         """What songs ran into stays to be checked."""
@@ -365,7 +513,7 @@ class Health:
             state.serious = True
             self._alert()
 
-    def _conclude(self, found: str | None, condition: str) -> None:
+    def _conclude(self, found: str | None) -> None:
         state, before = self._state, self.problem
         # Also what came up during the check: it has the same reason.
         in_trouble, state.trouble, state.fruitless = bool(state.trouble), [], 0
@@ -374,14 +522,14 @@ class Health:
         if problem is not None:
             state.serious = state.serious or in_trouble or state.songs_blocked
         if state.untested:
-            self._tell_new_file(condition)
+            self._tell_new_file()
         elif problem is None:
             if before is not None:
                 self._recover(before)
         elif found is None and problem == before and not in_trouble:
             pass  # songs were blocked, and none was tried since
         elif problem == "cookies" or state.serious:
-            self._alert(condition)
+            self._alert()
         else:
             logger.warning("a check ran into a problem, but no song did: %s", problem)
 
@@ -396,23 +544,17 @@ class Health:
 
     # --- Telling ---
 
-    def _tell_new_file(self, condition: str) -> None:
+    def _tell_new_file(self) -> None:
         state, problem = self._state, self.problem
         state.untested = False
         if problem is not None:  # this message is as good as an alert
             state.serious = True
-        if condition != _USABLE:
-            text = _NOT_USABLE[condition] + _TROUBLE.get(problem, "")
-        else:
-            text = _NEW_FILE[state.found]
-            if state.found is None:
-                state.alerts.pop("cookies", None)  # that was about others
-                if state.songs_blocked:
-                    text += _STILL_BLOCKED
-        fine = problem is None and condition in (_USABLE, _MISSING)
-        self._tell_changed(text, condition, "info" if fine else "warning", problem)
+        if self._condition == _USABLE and state.found is None:
+            state.alerts.pop("cookies", None)  # that was about others
+        fine = problem is None and self._condition in (_USABLE, _MISSING)
+        self._tell_changed(self._about_the_file(), "info" if fine else "warning", problem)
 
-    def _alert(self, condition: str = _USABLE) -> None:
+    def _alert(self) -> None:
         """Once a day for each problem."""
         state, problem, waiting = self._state, self.problem, self._state.waiting
         if waiting and waiting["data"]["reason"] == problem and not waiting["end"]:
@@ -429,10 +571,7 @@ class Health:
                     reason=problem,
                 )
             return
-        text = _ALERTS[problem]
-        if problem == "bot_check" and condition != _USABLE:
-            text = _BOT_CHECK_WITHOUT_COOKIES
-        self._tell("youtube_alert", text, "warning", reason=problem)
+        self._tell("youtube_alert", self.text, "warning", reason=problem)
 
     def _recover(self, problem: str) -> None:
         """`problem` is over, and there is no other."""
@@ -453,10 +592,14 @@ class Health:
         # With no problem left the news are the end of the last one.
         news = {"kind": kind, "text": text, "level": level, "data": data}
         self._state.waiting = news | {"end": self.problem is None}
+        self._unsaved.set()
         self._emit_waiting()
 
     def _emit_waiting(self) -> None:
-        news = self._state.waiting
+        """The news, if there are some and somebody could take them."""
+        news = self._state.waiting if self._state else None
+        if news is None or not self._running:
+            return
         news["handed_over"] = self._clock()
         self._unsaved.set()
         self._bus.emit(news["kind"], news["text"], level=news["level"], **news["data"])
@@ -526,4 +669,54 @@ def _condition(path: Path) -> str:
     except OSError as error:
         logger.warning("cannot read the cookie file: %s", type(error).__name__)
         return _USELESS
-    return _USELESS if clean_cookies(text) is None else _USABLE
+    return _condition_of(text)
+
+
+def _condition_of(text: str) -> str:
+    if clean_cookies(text) is None:
+        return _USELESS
+    return _USABLE if has_login(text) else _NO_LOGIN
+
+
+def _inspect(path: Path) -> tuple[_Stamp, str]:
+    return _stamp(path), _condition(path)
+
+
+# --- Replacing the cookie file ---
+
+
+def _beside(path: Path) -> tuple[Path, Path]:
+    """Where the next one is written, and where the one before is kept meanwhile."""
+    return path.with_name(f"{path.name}.part"), path.with_name(f"{path.name}.previous")
+
+
+def _put_in_place(path: Path, text: str) -> _Stamp:
+    """_tidy_up() has to follow. If this fails, the file before is there again."""
+    part, previous = _beside(path)
+    try:
+        with open(part, "xb", opener=_open_private) as file:
+            file.write(text.encode("utf-8", "replace"))
+        if path.exists():
+            os.replace(path, previous)
+        os.replace(part, path)
+    except OSError:
+        _tidy_up(path)
+        raise
+    return _stamp(path)
+
+
+def _open_private(path: str, flags: int) -> int:
+    """Nobody else on the machine may read the file."""
+    return os.open(path, flags, 0o600)
+
+
+def _tidy_up(path: Path) -> None:
+    """Wherever a replacement has stopped: one whole file stays, and nothing beside it."""
+    part, previous = _beside(path)
+    try:
+        if previous.exists() and not path.exists():
+            os.replace(previous, path)
+        for file in (part, previous):
+            file.unlink(missing_ok=True)
+    except OSError as error:
+        logger.warning("cannot tidy up beside the cookie file: %s", type(error).__name__)
