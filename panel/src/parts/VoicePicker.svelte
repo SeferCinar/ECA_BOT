@@ -1,43 +1,29 @@
 <script lang="ts">
-  import { nameIn } from "../lib/added";
-  import { send } from "../lib/api";
+  import { joinChannel } from "../lib/answers";
+  import { asks, type AskVoice } from "../lib/asks.svelte";
   import { live } from "../lib/live.svelte";
-  import { fail, say } from "../lib/toasts.svelte";
   import type { VoiceChannel } from "../lib/types";
   import Text from "./Text.svelte";
 
-  interface Props {
-    /** Why the bot could not come by itself, or "". */
-    why: string;
-    ondone: () => void;
-  }
-
   /** Sends the bot into a voice channel. For the inside of a dialog. */
-  let { why, ondone }: Props = $props();
+  let { ask }: { ask: AskVoice } = $props();
 
   const channels = $derived(live.voice?.channels ?? []);
   const isThere = $derived(channels.some((channel) => channel.here));
   const waiting = $derived(live.player?.waiting || live.player?.current);
   let joining = $state(""); // the id of the channel
 
-  async function join({ id, name, here }: VoiceChannel) {
+  async function join(channel: VoiceChannel) {
     if (joining) return;
-    if (here) return ondone();
-    joining = id;
-    try {
-      await send(live.path("/voice/join"), { channel_id: id });
-      say(`Bot ${nameIn(name)} kanalında.`);
-      ondone();
-    } catch (error) {
-      fail(error);
-    } finally {
-      joining = "";
-    }
+    if (channel.here) return asks.end(ask);
+    joining = channel.id;
+    await joinChannel(ask, channel);
+    joining = "";
   }
 </script>
 
 <h2>Bot hangi kanala gelsin?</h2>
-{#if why}<p class="why"><Text text={why} /></p>{/if}
+{#if ask.why}<p class="why"><Text text={ask.why} /></p>{/if}
 {#if !isThere && waiting}
   <p class="mute">Şarkılar kuyrukta, bot bir ses kanalına gelince çalar.</p>
 {/if}
@@ -61,9 +47,13 @@
     </li>
   {:else}
     <li>
-      {live.discord === false
-        ? "Discord'a şu anda ulaşılamıyor. Bağlanınca kanallar burada görünür."
-        : "Sunucuda ses kanalı yok. Discord'da bir tane açınca burada görünür."}
+      {#if live.discord === false}
+        Discord'a şu anda ulaşılamıyor. Bağlanınca kanallar burada görünür.
+      {:else if !live.voice}
+        Kanallar yükleniyor.
+      {:else}
+        Sunucuda ses kanalı yok. Discord'da bir tane açınca burada görünür.
+      {/if}
     </li>
   {/each}
 </ul>

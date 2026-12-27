@@ -18,7 +18,7 @@ beforeEach(() => {
   fetch.mockClear();
   vi.stubGlobal("fetch", fetch);
   live.guild = "1";
-  asks.voice = asks.song = null;
+  asks.clear();
   for (const toast of toasts.shown) dismiss(toast.id);
 });
 afterEach(() => void vi.unstubAllGlobals());

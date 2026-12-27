@@ -154,23 +154,42 @@ class Playlists:
             self._tell("import", guild_id, name, actor, len(done.added))
             return Imported(name, len(done.added), done.repeated, done.cut or longer)
 
-    async def add(self, guild_id: int, name: str, text: str, actor: Actor) -> tuple[str, Track]:
-        """Put the song that `text` stands for at the end: a link, a file or the first result."""
+    async def add(
+        self, guild_id: int, name: str, text: str, actor: Actor, *, create: bool = False
+    ) -> tuple[str, Track]:
+        """Put the song that `text` stands for at the end: a link, a file or the first result.
+
+        With `create`, the list is made for it, and only if there is a song.
+        """
         with self._checking("add", guild_id, actor):
             if isinstance(links.parse(text), links.Collection):
                 raise UserError(_ONE_SONG)
-            playlist = _require_room(await self._store.find(guild_id, name))
+            found = await self._store.find(guild_id, _new_name(name) if create else name)
+            if create and found is not None:
+                raise UserError(_TAKEN)
+            playlist = name if create else _require_room(found)
             _, tracks = await self._commands.find(text)
             # Anything can have happened to the list meanwhile.
-            return await self._append(guild_id, playlist, tracks[0], actor), tracks[0]
+            return await self._append(guild_id, playlist, tracks[0], actor, create), tracks[0]
 
-    async def add_track(self, guild_id: int, name: str, track: Track, actor: Actor) -> str:
-        """Put a song at the end that is known already: its address is not checked."""
+    async def add_track(
+        self, guild_id: int, name: str, track: Track, actor: Actor, *, create: bool = False
+    ) -> str:
+        """Like add(), for a song that is known already: its address is not checked."""
         with self._checking("add", guild_id, actor):
-            return await self._append(guild_id, name, track, actor)
+            return await self._append(guild_id, name, track, actor, create)
 
-    async def _append(self, guild_id: int, name: str | Playlist, track: Track, actor: Actor) -> str:
-        done = await self._store.append(guild_id, name, [track], LIMIT)
+    async def _append(
+        self, guild_id: int, name: str | Playlist, track: Track, actor: Actor, create: bool
+    ) -> str:
+        if create:
+            name = _new_name(name)
+        # In one transaction, so that there is never a new list without its song.
+        done = await self._store.append(
+            guild_id, name, [track], LIMIT, create=create, only_new=create
+        )
+        if create and done is None:
+            raise UserError(_TAKEN)
         playlist = _require_saved(done.playlist if done is not None else None)
         if not done.added:
             raise UserError(_FULL if done.cut else _KNOWN)

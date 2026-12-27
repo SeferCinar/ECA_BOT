@@ -3,28 +3,35 @@
   import { screen } from "../lib/screen.svelte";
   import AddToList from "./AddToList.svelte";
   import Dialog from "./Dialog.svelte";
+  import NameList, { WAYS } from "./NameList.svelte";
   import VoicePicker from "./VoicePicker.svelte";
 
-  const endSong = () => (asks.song = null);
-  const endVoice = () => (asks.voice = null);
+  $effect(() => asks.arrive());
 </script>
 
 <!-- The dialogs of lib/asks.svelte.ts. -->
 <Dialog
-  bind:open={() => asks.song !== null, (open) => open || endSong()}
+  bind:open={() => asks.list !== null, (open) => open || (asks.list = null)}
   label="Listeye ekle"
   isSheet={screen.isPhone}
 >
-  {#if asks.song}<AddToList track={asks.song} ondone={endSong} />{/if}
+  {#if asks.list}<AddToList ask={asks.list} />{/if}
 </Dialog>
 
 <Dialog
-  bind:open={() => asks.voice !== null, (open) => open || endVoice()}
+  bind:open={() => asks.name !== null, (open) => open || (asks.name = null)}
+  label={WAYS[asks.name?.way ?? "link"].title}
+>
+  {#if asks.name}<NameList ask={asks.name} />{/if}
+</Dialog>
+
+<Dialog
+  bind:open={() => asks.voice !== null, (open) => open || (asks.voice = null)}
   label="Ses kanalı"
   isSheet={screen.isPhone}
 >
-  {#if asks.voice}<VoicePicker why={asks.voice.why} ondone={endVoice} />{/if}
-  <button class="quiet" onclick={endVoice}>Vazgeç</button>
+  {#if asks.voice}<VoicePicker ask={asks.voice} />{/if}
+  <button class="quiet" onclick={() => (asks.voice = null)}>Vazgeç</button>
 </Dialog>
 
 <style>

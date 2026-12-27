@@ -243,6 +243,8 @@ async def test_broken_requests(site):
         ("add", {"name": "Yaz"}),
         ("add", {"name": "Yaz", "text": None}),
         ("add", {"name": "Yaz", "key": 1}),
+        ("add", {"name": "Yeni", "key": "yt:A", "create": 1}),
+        ("add", {"name": "Yeni", "key": "yt:A", "create": None}),
         ("remove", {"name": "Yaz", "position": 1}),
         ("move", {"name": "Yaz", "key": "yt:A"}),
         ("move", {"name": "Yaz", "key": "yt:A", "before": 1}),
@@ -317,6 +319,33 @@ async def test_add_by_key(site, music):  # noqa: F811
     assert await site.titles("Yaz") == ["A", "Yeni", "Gülpembe: canlı"]
     assert site.youtube.asked == site.youtube.calls == []
     assert site.told[-1] == ("playlist_add", "Panel")
+
+
+async def test_add_to_a_new_list(site):
+    new = Track("yt:B", "Yeni", "Biri", 100, "https://y/B")
+    site.catalog.remember([new])
+    assert "bir liste yok" in await site.refused("add", name=ODD, key="yt:B", create=False)
+    assert await site.change("add", name=ODD, key="yt:B", create=True) == {
+        "name": ODD,
+        "title": "Yeni",
+    }
+    taken = await site.refused("create", name=ODD)
+    assert await site.refused("add", name=ODD, key="yt:B", create=True) == taken
+    assert "tanımıyor" in await site.refused("add", name="Yaz", key="yt:kısa", create=True)
+    assert await site.names() == [ODD] and await site.titles(ODD) == ["Yeni"]
+
+
+async def test_new_list_for_a_song_without_details(site):
+    full = Track(f"yt:{ID}", "Başlık", "Sanatçı", 200, f"https://www.youtube.com/watch?v={ID}")
+    site.youtube.results[full.key] = YouTubeError("unavailable", "gone")
+    assert await site.refused("add", name="Yaz", key=full.key, create=True)
+    assert await site.names() == []
+    site.youtube.results[full.key] = stream_of(full)
+    assert await site.change("add", name="Yaz", key=full.key, create=True) == {
+        "name": "Yaz",
+        "title": "Başlık",
+    }
+    assert await site.titles("Yaz") == ["Başlık"]
 
 
 @pytest.mark.parametrize("known", [False, True])

@@ -187,21 +187,23 @@ def _handler(
 
 
 async def _add(request: web.Request) -> web.Response:
-    """A song that the panel was shown, by its `key`, or what `text` stands for."""
+    """A song that the panel was shown, by its `key`, or what `text` stands for. With `create`,
+    which can be left out, the list is made for it."""
     parts, guild_id, actor = request.app[PARTS], guild_of(request), actor_of(request)
     body = await json_of(request)
     given = "key" if "key" in body else "text"
     name, text = fields_in(body, name=str, **{given: str}).values()
+    create = fields_in({"create": False} | body, create=bool)["create"]
     if given == "text":
         require_short(text)
     else:
         with parts.commands.recorded("playlist_add", guild_id, actor, only_failure=True):
             track = await find_track(parts.catalog, text)
         if not track.url or track.title != track.url:
-            name = await parts.playlists.add_track(guild_id, name, track, actor)
+            name = await parts.playlists.add_track(guild_id, name, track, actor, create=create)
             return web.json_response(_with_song(name, track))
         text = track.url  # nothing else is known yet, so it is looked up first
-    added = await parts.playlists.add(guild_id, name, text, actor)
+    added = await parts.playlists.add(guild_id, name, text, actor, create=create)
     return web.json_response(_with_song(*added))
 
 

@@ -322,6 +322,52 @@ async def test_adding_a_known_song(rig):
     assert rig.youtube.calls == [] and len(await rig.titles("Yaz")) == 500
 
 
+async def test_song_in_a_list_made_for_it(rig):
+    name = "\u202eYaz  Şarkıları "
+    assert await rig.lists.add_track(GUILD, name, tracks("A")[0], ALI, create=True) == (
+        "Yaz Şarkıları"
+    )
+    rig.youtube.found = tracks("B")
+    assert (await rig.lists.add(GUILD, "Kış", "b", VELI, create=True))[0] == "Kış"
+    assert await rig.titles("Yaz Şarkıları") == ["A"] and await rig.titles("Kış") == ["B"]
+    # One event each, as for an import into a new list.
+    told = [(e.kind, e.data["change"], e.data["playlist"]) for e in rig.events]
+    assert told == [
+        ("playlist_changed", "add", "Yaz Şarkıları"),
+        ("playlist_changed", "add", "Kış"),
+    ]
+
+
+@pytest.mark.parametrize("name", ["yaz", "bağlı", "", "x" * 61, "\u200b"])
+async def test_list_for_a_song_needs_a_free_and_good_name(rig, name):
+    rig.youtube.lists["PL1"] = ("", tracks("A"))
+    await rig.lists.link(GUILD, "Bağlı", LIST, ALI)
+    await rig.fill("Yaz", "A")
+    rig.youtube.asked.clear()
+    song = tracks("B")[0]
+    text = await refused(rig.lists.create(GUILD, name, ALI))
+    assert await refused(rig.lists.add_track(GUILD, name, song, ALI, create=True)) == text
+    assert await refused(rig.lists.add(GUILD, name, "b", ALI, create=True)) == text
+    assert rig.youtube.asked == []
+    assert await rig.titles("Yaz") == ["A"] and len(await rig.lists.all(GUILD)) == 2
+
+
+async def test_no_list_is_made_for_a_song_that_is_not_found(rig):
+    rig.youtube.found = []
+    assert await refused(rig.lists.add(GUILD, "Yaz", "b", ALI, create=True))
+    assert await rig.lists.all(GUILD) == []
+
+
+async def test_name_that_is_taken_while_its_song_is_searched(rig):
+    found = rig.youtube.found = asyncio.get_running_loop().create_future()
+    adding = asyncio.create_task(rig.lists.add(GUILD, "Yaz", "b", ALI, create=True))
+    await until_asked(rig)
+    await rig.lists.create(GUILD, "yaz", VELI)
+    found.set_result(tracks("B"))
+    assert "zaten" in await refused(adding)
+    assert await rig.titles("Yaz") == []
+
+
 # --- Another name ---
 
 

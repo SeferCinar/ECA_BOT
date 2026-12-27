@@ -2,6 +2,7 @@
   import { untrack, type Component } from "svelte";
   import { live } from "./lib/live.svelte";
   import { runClock } from "./lib/now.svelte";
+  import { pressOnce } from "./lib/press";
   import { PAGES, route, type Page } from "./lib/route.svelte";
   import { screen } from "./lib/screen.svelte";
   import Collection from "./pages/Collection.svelte";
@@ -53,6 +54,8 @@
     places.delete(entry);
   });
 </script>
+
+<svelte:window onkeydown={pressOnce} />
 
 <svelte:head>
   <title>{route.page === "play" ? "ECA-BOT" : `${PAGES[route.page]} - ECA-BOT`}</title>

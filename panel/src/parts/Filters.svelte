@@ -7,6 +7,16 @@
     { name: null, label: "Filtre yok" },
     ...(live.boot?.filters ?? []),
   ]);
+  // What was asked for and is not answered yet.
+  let sent = $state.raw<{ name: string | null } | null>(null);
+
+  async function choose(event: MouseEvent, name: string | null) {
+    if (event.detail > 1) return; // a double click means it once
+    if (name === (sent ? sent.name : chosen)) return;
+    const own = (sent = { name });
+    await act("filter", own);
+    if (sent === own) sent = null;
+  }
 </script>
 
 <div class="filters" role="group" aria-label="Filtre">
@@ -14,7 +24,7 @@
     <button
       class={["pill", name === chosen && "on"]}
       aria-pressed={name === chosen}
-      onclick={() => name === chosen || act("filter", { name })}>{label}</button
+      onclick={(event) => choose(event, name)}>{label}</button
     >
   {/each}
 </div>

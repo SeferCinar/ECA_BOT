@@ -115,14 +115,18 @@ class PlaylistStore:
         limit: int,
         *,
         create: bool = False,
+        only_new: bool = False,
     ) -> Appended | None:
         """Put those `tracks` at the end that are not in the list, until it has `limit` songs.
 
-        With `create`, a list that does not exist is made. A linked list is left as it is.
+        With `create`, a list that does not exist is made; with `only_new` too, one that does
+        exist gives None. A linked list is left as it is.
         """
 
         def write(connection: sqlite3.Connection) -> Appended | None:
             found = _find(connection, guild_id, name)
+            if found is not None and only_new:
+                return None
             if found is None and create:
                 new_name = name.name if isinstance(name, Playlist) else name
                 _create(connection, guild_id, new_name, None)

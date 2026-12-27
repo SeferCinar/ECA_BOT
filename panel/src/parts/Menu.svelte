@@ -8,6 +8,7 @@
 
 <script lang="ts">
   import { tick } from "svelte";
+  import { swallowClick } from "../lib/press";
   import Icon from "./Icon.svelte";
 
   /** The button "⋮" and its menu. `entries` is only asked for when the menu opens. */
@@ -38,7 +39,9 @@
     const options = { signal: listening.signal, capture: true };
     const leave = () => close(false);
     const press = ({ target }: Event) => {
-      if (!menu.contains(target as Node) && !button.contains(target as Node)) leave();
+      if (menu.contains(target as Node) || button.contains(target as Node)) return;
+      leave();
+      swallowClick(); // it was for closing the menu, not for the song under the pointer
     };
     window.addEventListener("pointerdown", press, options);
     window.addEventListener("scroll", leave, options);

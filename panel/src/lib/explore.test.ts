@@ -3,7 +3,9 @@ import * as explore from "./explore";
 import { live } from "./live.svelte";
 import { json } from "./testing";
 
-const fetch = vi.fn(async (_address: string) => json({ cards: [], names: [], sections: [] }));
+const CARD = { kind: "album", ref: "MPRE", title: "Yol", subtitle: "", thumbnail: "", track: null };
+const ANSWER = { cards: [], names: [], sections: [{ title: "", cards: [CARD] }] };
+const fetch = vi.fn(async (_address: string) => json(ANSWER));
 const settle = () => new Promise((resolve) => setTimeout(resolve));
 const asked = () => fetch.mock.calls.map(([address]) => address);
 
@@ -50,4 +52,16 @@ test("an unknown kind in the address means songs", () => {
   expect(explore.kindIn(new URLSearchParams("kind=albums"))).toBe("albums");
   expect(explore.kindIn(new URLSearchParams("kind=toString"))).toBe("songs");
   expect(explore.kindIn(new URLSearchParams())).toBe("songs");
+});
+
+test("a home page with nothing on it is a failure, and asked for again", async () => {
+  explore.home.ask("other", async () => ({ sections: [] })); // forget the kept one
+  await settle();
+  fetch.mockImplementation(async () => json({ sections: [{ title: "Boş", cards: [] }] }));
+  explore.openHome();
+  await settle();
+  expect(explore.home.answer).toBeNull();
+  expect(explore.home.failure).toMatch(/boş/);
+  explore.openHome();
+  expect(asked()).toHaveLength(2);
 });

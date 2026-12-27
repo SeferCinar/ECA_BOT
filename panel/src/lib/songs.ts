@@ -49,7 +49,7 @@ export async function saveSong(item: Item): Promise<boolean> {
 export function songEntries(track: Track, item?: Item): MenuEntry[] {
   const entries = [
     { label: "Kuyruğa ekle", onselect: () => void addSong(track) },
-    { label: "Listeye ekle", onselect: () => void (asks.song = track) },
+    { label: "Listeye ekle", onselect: () => void (asks.list = { track }) },
   ];
   if (item) entries.push({ label: "MP3 kaydet", onselect: () => void saveSong(item) });
   return entries;

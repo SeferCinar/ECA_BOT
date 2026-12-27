@@ -1,66 +1,27 @@
 <script lang="ts">
-  import { importedText, nameIn, type Imported } from "../lib/added";
-  import { send } from "../lib/api";
+  import { asks } from "../lib/asks.svelte";
   import { collection, openCollection } from "../lib/explore";
-  import { live } from "../lib/live.svelte";
   import { route } from "../lib/route.svelte";
   import { addLink } from "../lib/songs";
-  import { fail, say } from "../lib/toasts.svelte";
-  import Dialog from "../parts/Dialog.svelte";
   import Failure from "../parts/Failure.svelte";
-  import NameForm from "../parts/NameForm.svelte";
   import SongList from "../parts/SongList.svelte";
   import Waiting from "../parts/Waiting.svelte";
-
-  const LONGEST_NAME = 60; // characters, MAX_NAME in eca_bot/core/playlists.py
-  const WAYS = {
-    link: {
-      title: "Listeyi bağla",
-      action: "Bağla",
-      text: "Şarkılar YouTube'dan gelir: liste orada değişince burada da değişir.",
-    },
-    import: {
-      title: "Kayıtlı listeye aktar",
-      action: "Aktar",
-      text: "Şarkılar kopyalanır. Bu adda kayıtlı bir liste varsa sonuna eklenir.",
-    },
-  };
 
   const ref = $derived(route.query.get("ref") ?? "");
   $effect(() => openCollection(ref));
   const list = $derived(collection.answer);
-  const proposal = $derived([...(list?.title ?? "")].slice(0, LONGEST_NAME).join("").trim());
 
   let isAdding = $state(false);
-  let isNaming = $state(false);
-  let way = $state<keyof typeof WAYS>("link");
 
-  async function add() {
-    if (!list) return;
+  async function add(event: MouseEvent) {
+    if (!list || event.detail > 1) return; // a double click means it once
     isAdding = true;
     await addLink(list.link, true);
     isAdding = false;
   }
 
-  function askName(chosen: keyof typeof WAYS) {
-    way = chosen;
-    isNaming = true;
-  }
-
-  async function keep(name: string) {
-    if (!list) return;
-    const body = { name, url: list.link };
-    try {
-      if (way === "link") {
-        const done = await send<{ name: string }>(live.path("/playlists/link"), body);
-        say(`${nameIn(done.name)} bağlandı. Çalınca YouTube'daki güncel şarkılar gelir.`);
-      } else {
-        say(importedText(await send<Imported>(live.path("/playlists/import"), body)));
-      }
-      isNaming = false;
-    } catch (error) {
-      fail(error);
-    }
+  function askName(way: "link" | "import") {
+    if (list) asks.name = { list, way };
   }
 </script>
 
@@ -90,19 +51,6 @@
   </div>
   {#if list}<SongList songs={list.songs} />{:else}<Waiting of="songs" count={8} />{/if}
 {/if}
-
-<Dialog bind:open={isNaming} label={WAYS[way].title}>
-  <h2>{WAYS[way].title}</h2>
-  <p class="mute">{WAYS[way].text}</p>
-  <NameForm
-    label="Liste adı"
-    {proposal}
-    action={WAYS[way].action}
-    isFirst
-    onname={keep}
-    oncancel={() => (isNaming = false)}
-  />
-</Dialog>
 
 <style>
   .wait {

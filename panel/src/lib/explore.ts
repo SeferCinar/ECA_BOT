@@ -1,7 +1,7 @@
 // YouTube Music. It is asked rarely: what is here stays while the panel is open.
 
 import { untrack } from "svelte";
-import { get } from "./api";
+import { ApiError, get } from "./api";
 import { live } from "./live.svelte";
 import { Question } from "./question.svelte";
 import type { Card, Collection, Section, Track } from "./types";
@@ -15,6 +15,8 @@ export function kindIn(query: URLSearchParams): Kind {
   return Object.hasOwn(KINDS, kind) ? (kind as Kind) : "songs";
 }
 
+const NOTHING =
+  "YouTube Music boş bir sayfa gönderdi. Tekrar dene ya da yukarıdan bir şarkı ara.";
 const MOST_FILES = 5;
 const FILES_PATIENCE = 5; // seconds; the folder is on the bot's own disk
 
@@ -24,7 +26,12 @@ export const files = new Question<{ names: string[] }>();
 export const collection = new Question<Collection>();
 
 export function openHome(): void {
-  home.ask("home", () => get(live.path("/explore/home")));
+  home.ask("home", async () => {
+    const answer = await get<{ sections: Section[] }>(live.path("/explore/home"));
+    // As a failure it is told, can be tried again, and is not kept.
+    if (!answer.sections.some((section) => section.cards.length)) throw new ApiError(NOTHING);
+    return answer;
+  });
 }
 
 export function search(q: string, kind: Kind): void {

@@ -13,7 +13,6 @@
   import CardGrid from "./CardGrid.svelte";
   import Failure from "./Failure.svelte";
   import SongList from "./SongList.svelte";
-  import Text from "./Text.svelte";
   import Waiting from "./Waiting.svelte";
 
   let { q, kind }: { q: string; kind: Kind } = $props();
@@ -47,7 +46,10 @@
   <SongList songs={own} />
   <h2>YouTube Music</h2>
 {:else if files.failure && kind === "songs"}
-  <p class="mute">Kendi dosyaların aranamadı: <Text text={files.failure} /></p>
+  <Failure
+    text="Kendi dosyaların aranamadı: {files.failure}"
+    onretry={() => files.again()}
+  />
 {/if}
 
 <p class="mute" role="status">
