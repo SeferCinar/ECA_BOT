@@ -8,10 +8,12 @@
     value: string;
     /** Gets the text on Enter, or after a pause in typing. */
     onfind: (text: string) => void;
+    /** Fewer characters than this count as none. */
+    least?: number;
   }
 
   /** Searches in what the page shows. */
-  let { label, value, onfind }: Props = $props();
+  let { label, value, onfind, least = 1 }: Props = $props();
 
   let text = $state(untrack(() => value));
   let found = untrack(() => value); // the text that was given last
@@ -28,7 +30,8 @@
     });
   });
 
-  function find(wanted: string) {
+  function find(text: string) {
+    const wanted = [...text].length < least ? "" : text;
     if (wanted === found) return;
     found = wanted;
     onfind(wanted);

@@ -1,7 +1,7 @@
 // Songs and answers for the tests.
 
 import { vi } from "vitest";
-import type { Item, PlayerView } from "./types";
+import type { Item, LiveEvent, PlayerView, Stored } from "./types";
 
 export function itemOf(id: string, duration: number | null = 200): Item {
   const track = {
@@ -32,6 +32,14 @@ export function playerOf(changes: Partial<PlayerView> = {}): PlayerView {
     waiting: 0,
     ...changes,
   };
+}
+
+export function eventOf(changes: Partial<LiveEvent> = {}): LiveEvent {
+  return { ts: 0, level: "info", kind: "track_started", op: null, message: "", data: {}, ...changes };
+}
+
+export function storedOf(id: number, changes: Partial<LiveEvent> = {}): Stored {
+  return { id, ...eventOf(changes) };
 }
 
 export function json(body: unknown, status = 200): Response {

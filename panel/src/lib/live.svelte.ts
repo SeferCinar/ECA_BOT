@@ -30,6 +30,8 @@ export class Live {
   receivedAt = $state(0);
   queue = $state.raw<Types.Item[] | null>(null);
   jobs = $state.raw<Types.Jobs | null>(null);
+  /** When `jobs` came, for elapsedOf(). */
+  jobsAt = $state(0);
   health = $state.raw<Types.Health | null>(null);
   voice = $state.raw<Types.Voice | null>(null);
 
@@ -183,6 +185,7 @@ export class Live {
         break;
       case "jobs":
         this.jobs = message;
+        this.jobsAt = this.#heardAt;
         break;
       case "health":
         this.health = message;

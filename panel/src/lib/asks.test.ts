@@ -23,9 +23,10 @@ function openAfter(change: () => void) {
   asks.source = {};
   asks.rename = { name: "Yol" };
   asks.drop = { name: "Yol", details: "" };
+  asks.steps = { op: "a" };
   change();
   asks.arrive();
-  const kinds = ["list", "name", "voice", "create", "source", "rename", "drop"] as const;
+  const kinds = ["list", "name", "voice", "create", "source", "rename", "drop", "steps"] as const;
   return kinds.filter((kind) => asks[kind] !== null);
 }
 
@@ -46,7 +47,7 @@ test("another server ends them also together with another page", () => {
 });
 
 test("nothing else does", () => {
-  expect(openAfter(() => live.changes.playlists++)).toHaveLength(7);
+  expect(openAfter(() => live.changes.playlists++)).toHaveLength(8);
 });
 
 test("only the question that was answered ends", () => {

@@ -1,60 +1,41 @@
 <script lang="ts">
+  import { alertsOf } from "../lib/alerts";
+  import { whenOf } from "../lib/format";
   import { live } from "../lib/live.svelte";
-  import { hrefOf } from "../lib/route.svelte";
+  import { screen } from "../lib/screen.svelte";
+  import Text from "./Text.svelte";
 
-  interface Alert {
-    title: string;
-    text: string;
-    /** A button that loads the page again. */
-    reload?: string;
-    link?: { label: string; href: string };
-  }
-
-  const PROBLEMS: Record<string, string> = {
-    cookies: "YouTube çerezi geçersiz",
-    bot_check: "YouTube bot doğrulaması istiyor",
-    blocked: "YouTube botu engelliyor",
-  };
-
-  // They stay until what they tell of is over.
-  const alerts = $derived.by((): Alert[] => {
-    // Without a connection nobody knows how the rest is by now.
-    if (live.status === "expired") {
-      const text = "Yeniden giriş yapmak için sayfayı yenile.";
-      return [{ title: "Oturum doldu", text, reload: "Sayfayı yenile" }];
-    }
-    if (live.status === "lost") {
-      return [{ title: "Bota ulaşılamıyor", text: "Yeniden deneniyor." }];
-    }
-    const found: Alert[] = [];
-    if (live.outdated) {
-      const text = "Bot güncellendi.";
-      found.push({ title: "Panelin yeni sürümü var", text, reload: "Yeni sürümü aç" });
-    }
-    if (live.guild !== "0" && live.discord === false) {
-      found.push({ title: "Discord bağlantısı koptu", text: "Bot yeniden bağlanmayı deniyor." });
-    }
-    // Null stands for "all is well" as well as for "not known yet".
-    const problem = live.health?.problem ?? null;
-    if (problem !== null) {
-      found.push({
-        title: PROBLEMS[problem] ?? "YouTube ile sorun var",
-        text: "Bazı şarkılar açılmayabilir.",
-        link: { label: "Çerez yükle", href: hrefOf("settings") },
-      });
-    }
-    return found;
+  const alerts = $derived(alertsOf(live));
+  // The strip stays short: the most important one, on a phone without its details.
+  let isOpen = $state(false);
+  const others = $derived(alerts.length - 1);
+  const isShort = $derived(screen.isPhone && !isOpen);
+  const hasMore = $derived(others > 0 || (screen.isPhone && !!alerts[0]?.details));
+  $effect(() => {
+    if (!alerts.length) isOpen = false; // the next problem is another one
   });
 </script>
 
 <div class="alerts" role="status">
-  {#each alerts as alert (alert.title)}
+  {#each isOpen ? alerts : alerts.slice(0, 1) as alert, index (alert.id)}
     <div class="alert">
-      <p><b>{alert.title}</b> <span>{alert.text}</span></p>
-      {#if alert.reload}
-        <button onclick={() => location.reload()}>{alert.reload}</button>
-      {/if}
-      {#if alert.link}<a href={alert.link.href}>{alert.link.label}</a>{/if}
+      <p>
+        <b>{alert.title}</b>
+        {alert.text}
+        {#if alert.since}<span class="digits">Başlangıcı: {whenOf(alert.since)}.</span>{/if}
+        {#if alert.details && !isShort}<Text text={alert.details} />{/if}
+      </p>
+      <div class="buttons">
+        {#if index === 0 && hasMore}
+          <button class="more" aria-expanded={isOpen} onclick={() => (isOpen = !isOpen)}>
+            {#if isOpen}Daralt{:else if others > 0}{others} uyarı daha{:else}Ayrıntı{/if}
+          </button>
+        {/if}
+        {#if alert.reload}
+          <button class="full" onclick={() => location.reload()}>{alert.reload}</button>
+        {/if}
+        {#if alert.link}<a class="full" href={alert.link.href}>{alert.link.label}</a>{/if}
+      </div>
     </div>
   {/each}
 </div>
@@ -67,9 +48,10 @@
 
   .alert {
     display: flex;
-    gap: 12px;
+    flex-wrap: wrap;
+    gap: 4px 12px;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-end;
     min-height: 46px;
     padding: 7px 7px 7px 18px;
     border-radius: 23px;
@@ -81,22 +63,40 @@
     margin-top: var(--gap);
   }
 
+  p {
+    flex: 1 1 240px;
+    overflow-wrap: anywhere;
+  }
+
   b {
-    margin-inline-end: 6px;
+    margin-inline-end: 2px;
+  }
+
+  .buttons {
+    display: flex;
+    flex: none;
+    gap: 6px;
   }
 
   button,
   a {
     display: flex;
-    flex: none;
     align-items: center;
-    min-height: max(32px, var(--touch) - 4px);
+    min-height: max(32px, var(--touch));
     padding: 0 14px;
-    border-radius: 20px;
-    background: var(--strip-ink);
-    color: var(--strip);
+    border-radius: 22px;
     font-weight: 600;
     text-decoration: none;
+  }
+
+  .more {
+    padding-inline: 8px;
+    text-decoration: underline;
+  }
+
+  .full {
+    background: var(--strip-ink);
+    color: var(--strip);
   }
 
   @media (hover: hover) {

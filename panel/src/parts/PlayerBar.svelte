@@ -4,11 +4,14 @@
   import { lengthOf } from "../lib/format";
   import { live } from "../lib/live.svelte";
   import { now } from "../lib/now.svelte";
+  import { route } from "../lib/route.svelte";
   import { screen } from "../lib/screen.svelte";
   import Controls from "./Controls.svelte";
   import Cover from "./Cover.svelte";
   import Dialog from "./Dialog.svelte";
   import Icon from "./Icon.svelte";
+  import Jobs from "./Jobs.svelte";
+  import NowSteps from "./NowSteps.svelte";
   import PlayButton from "./PlayButton.svelte";
   import Seek from "./Seek.svelte";
   import Sound from "./Sound.svelte";
@@ -26,6 +29,11 @@
   // Else it would come back when a window gets narrow again, or a phone is turned.
   $effect(() => {
     if (!screen.isPhone) isOpen = false;
+  });
+  // A link in it leads to another page.
+  $effect(() => {
+    void route.visit;
+    isOpen = false;
   });
 </script>
 
@@ -73,6 +81,8 @@
       <Sound />
       <Tuning />
       <Voice />
+      <NowSteps />
+      <Jobs />
       <button class="quiet" onclick={() => (isOpen = false)}>Kapat</button>
     </div>
   </Dialog>

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { positionAt, startTimes } from "./clock";
+import { needsClock, positionAt, startTimes } from "./clock";
 import { itemOf, playerOf } from "./testing";
 
 const NOW = 1_000_000;
@@ -58,4 +58,17 @@ test("a song of unknown length has a start time, those after it have none", () =
     NOW + 160_000,
     null,
   ]);
+});
+
+test("the clock only runs for what changes with time", () => {
+  const job = { name: "resolve", title: null, seconds: 1 };
+  const jobs = (count: number) => ({ running: Array(count).fill(job), saving: [], last_error: null });
+  expect(needsClock("open", playerOf(), jobs(0))).toBe(true);
+  expect(needsClock("open", playerOf({ state: "preparing" }), jobs(0))).toBe(true);
+  expect(needsClock("open", playerOf({ state: "paused" }), jobs(1))).toBe(true);
+  expect(needsClock("open", playerOf({ state: "paused" }), jobs(0))).toBe(false);
+  expect(needsClock("open", null, null)).toBe(false);
+  // Nobody knows whether they still run.
+  expect(needsClock("lost", playerOf({ state: "preparing" }), jobs(1))).toBe(false);
+  expect(needsClock("lost", playerOf(), jobs(1))).toBe(true);
 });

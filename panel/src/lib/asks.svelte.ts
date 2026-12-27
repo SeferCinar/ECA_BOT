@@ -1,6 +1,6 @@
 import { live } from "./live.svelte";
 import { route } from "./route.svelte";
-import type { Collection, Track } from "./types";
+import type { Collection, LiveEvent, Track } from "./types";
 
 // What the panel asks in a dialog of its own, whatever page is open: see parts/Asks.svelte. The
 // row that led there can be gone meanwhile. Each question is an object of its own: an answer that
@@ -31,6 +31,14 @@ export interface AskDrop extends AskRename {
   details: string;
 }
 
+/** What happened to one song. */
+export interface AskSteps {
+  /** Ties its events together, null if there is only `event`. */
+  op: string | null;
+  /** The one that was clicked. */
+  event?: LiveEvent;
+}
+
 class Asks {
   /** Into which saved list the song goes. */
   list = $state.raw<AskList | null>(null);
@@ -46,6 +54,8 @@ class Asks {
   rename = $state.raw<AskRename | null>(null);
   /** Whether the list may be deleted. */
   drop = $state.raw<AskDrop | null>(null);
+  /** Not a question: which song's steps are shown. */
+  steps = $state.raw<AskSteps | null>(null);
 
   /** Close the dialog of this question, if it is still open. */
   end(ask: object): void {
@@ -56,6 +66,7 @@ class Asks {
     if (this.source === ask) this.source = null;
     if (this.rename === ask) this.rename = null;
     if (this.drop === ask) this.drop = null;
+    if (this.steps === ask) this.steps = null;
   }
 
   clear(): void {
@@ -65,7 +76,7 @@ class Asks {
 
   #clearPage(): void {
     this.list = this.name = null;
-    this.create = this.source = this.rename = this.drop = null;
+    this.create = this.source = this.rename = this.drop = this.steps = null;
   }
 
   // Not for the page, like what Question remembers.

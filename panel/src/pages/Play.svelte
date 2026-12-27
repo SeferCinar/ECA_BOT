@@ -8,11 +8,11 @@
   import Cover from "../parts/Cover.svelte";
   import Filters from "../parts/Filters.svelte";
   import Menu from "../parts/Menu.svelte";
+  import NowSteps from "../parts/NowSteps.svelte";
   import Tuning from "../parts/Tuning.svelte";
   import Voice from "../parts/Voice.svelte";
 
   const STATES: Partial<Record<PlayerState, string>> = {
-    preparing: "Hazırlanıyor",
     paused: "Duraklatıldı",
     reconnecting: "Ses kanalına yeniden bağlanıyor",
   };
@@ -63,6 +63,7 @@
     <Voice />
   </div>
 {/if}
+<NowSteps isShort={screen.isPhone} />
 
 <style>
   .room {

@@ -8,6 +8,7 @@
   import NameList, { WAYS } from "./NameList.svelte";
   import NewList from "./NewList.svelte";
   import RenameList from "./RenameList.svelte";
+  import SongSteps from "./SongSteps.svelte";
   import VoicePicker from "./VoicePicker.svelte";
 
   $effect(() => asks.arrive());
@@ -64,6 +65,15 @@
   label="Listeyi sil"
 >
   {#if asks.drop}<DropList ask={asks.drop} />{/if}
+</Dialog>
+
+<Dialog
+  bind:open={() => asks.steps !== null, (open) => open || (asks.steps = null)}
+  label="Adımlar"
+  isSheet={screen.isPhone}
+  isWide
+>
+  {#if asks.steps}<SongSteps ask={asks.steps} />{/if}
 </Dialog>
 
 <style>

@@ -77,6 +77,12 @@ export interface LiveEvent {
   data: Record<string, unknown>;
 }
 
+/** An event of the log. */
+export interface Stored extends LiveEvent {
+  /** A later one has a higher id, but once the log is empty they start again at 1. */
+  id: number;
+}
+
 export interface Guild {
   id: string;
   name: string;

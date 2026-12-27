@@ -95,6 +95,9 @@ test("replaces state and keeps 500 events", async () => {
   socket().receive({ type: "queue", items: [itemOf("b")] });
   expect(live.player?.volume).toBe(20);
   expect(live.receivedAt).toBe(Date.now());
+  await pass(1);
+  socket().receive({ type: "jobs", running: [], saving: [], last_error: null });
+  expect(live.jobsAt).toBe(Date.now());
   expect(live.queue?.map((item) => item.id)).toEqual(["b"]);
 
   for (let number = 0; number < 510; number++) {

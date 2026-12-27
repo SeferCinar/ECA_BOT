@@ -8,6 +8,7 @@
   import Collection from "./pages/Collection.svelte";
   import Explore from "./pages/Explore.svelte";
   import History from "./pages/History.svelte";
+  import Logs from "./pages/Logs.svelte";
   import More from "./pages/More.svelte";
   import Play from "./pages/Play.svelte";
   import Playlist from "./pages/Playlist.svelte";
@@ -18,6 +19,7 @@
   import Backdrop from "./parts/Backdrop.svelte";
   import { dialogs } from "./parts/Dialog.svelte";
   import GuildPicker from "./parts/GuildPicker.svelte";
+  import Jobs from "./parts/Jobs.svelte";
   import Nav from "./parts/Nav.svelte";
   import PlayerBar from "./parts/PlayerBar.svelte";
   import Queue from "./parts/Queue.svelte";
@@ -31,7 +33,7 @@
     playlists: Playlists,
     playlist: Playlist,
     history: History,
-    logs: Soon,
+    logs: Logs,
     settings: Soon,
     more: More,
   };
@@ -79,8 +81,14 @@
     {#if hasGuild}
       {#key live.guild}
         <Open />
-        {#if !screen.isWide && route.page === "play"}<Queue />{/if}
+        {#if !screen.isWide && route.page === "play"}
+          <Queue />
+          {#if !screen.isPhone}<Jobs />{/if}
+        {/if}
       {/key}
+    {:else if live.boot && route.page === "logs"}
+      <!-- They tell why there is no server. -->
+      <Logs />
     {:else if live.boot && live.discord}
       <h1>Bot hiçbir sunucuda değil</h1>
       <p>Botu Discord sunucuna davet et, panel kendiliğinden açılır.</p>
@@ -93,12 +101,15 @@
   </main>
   {#if hasGuild}
     {#if screen.isWide}
-      <aside>{#key live.guild}<Queue />{/key}</aside>
+      <aside>
+        <div class="queue">{#key live.guild}<Queue />{/key}</div>
+        <Jobs />
+      </aside>
     {/if}
     <PlayerBar />
   {/if}
 </div>
-{#if hasGuild}<Asks />{/if}
+<Asks />
 <!-- An open dialog has them itself, only there they can be seen and closed. -->
 {#if !dialogs.areOpen}<Toasts />{/if}
 
@@ -137,12 +148,28 @@
   }
 
   aside {
+    display: flex;
     grid-area: side;
+    flex-direction: column;
     width: 326px;
+    background: var(--veil);
+  }
+
+  .queue {
+    flex: 1;
+    min-height: 0;
     padding-inline: 18px;
     overflow: hidden auto;
     overscroll-behavior: contain;
-    background: var(--veil);
+  }
+
+  /* In sight also if the queue is long. */
+  aside :global(.jobs) {
+    flex: none;
+    max-height: 40%;
+    padding: 12px 18px 14px;
+    overflow: hidden auto;
+    border-top: 1px solid var(--track);
   }
 
   @media (max-width: 759px) {

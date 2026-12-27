@@ -1,3 +1,4 @@
+import { needsClock } from "./clock";
 import { live } from "./live.svelte";
 
 const TICK = 250; // ms
@@ -5,8 +6,8 @@ const TICK = 250; // ms
 let moment = $state(Date.now());
 let isSeen = $state(true);
 
-/** The only clock of the page. `now.moment` is Date.now(), and moves only while a song plays and
- * somebody can see it. Do not count its ticks: a tab that sleeps gets none. */
+/** The only clock of the page. `now.moment` is Date.now(), and moves only while something needs it
+ * (needsClock()) and somebody can see it. Do not count its ticks: a tab that sleeps gets none. */
 export const now = {
   get moment() {
     return moment;
@@ -21,7 +22,7 @@ export function runClock(): void {
     document.addEventListener("visibilitychange", look);
     return () => document.removeEventListener("visibilitychange", look);
   });
-  const isRunning = $derived(isSeen && live.player?.state === "playing");
+  const isRunning = $derived(isSeen && needsClock(live.status, live.player, live.jobs));
   $effect(() => {
     if (!isRunning) return;
     moment = Date.now();

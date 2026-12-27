@@ -1,5 +1,7 @@
 const DAY = new Intl.DateTimeFormat("tr", { day: "numeric", month: "short" });
 const DATE = new Intl.DateTimeFormat("tr", { day: "numeric", month: "short", year: "numeric" });
+const CLOCK = new Intl.DateTimeFormat("tr", { timeStyle: "medium", hour12: false });
+const NUMBER = new Intl.NumberFormat("tr", { maximumFractionDigits: 1 });
 const TIME = new Intl.DateTimeFormat("tr", { hour: "2-digit", minute: "2-digit", hour12: false });
 
 /** 90 -> "1:30", 3723 -> "1:02:03", like the bot writes it. */
@@ -22,13 +24,34 @@ export function timeOf(moment: number): string {
   return TIME.format(moment);
 }
 
+/** The time of day to the second, "22:43:05", where this browser is. */
+export function clockOf(moment: number): string {
+  return CLOCK.format(moment);
+}
+
+/** How long something took: "0,8 sn", "12 sn", "1 dk 5 sn", "1 sa 2 dk". */
+export function spanOf(seconds: number): string {
+  const tenths = Math.max(0, Math.round(seconds * 10) / 10);
+  if (tenths < 10) return `${NUMBER.format(tenths)} sn`;
+  const whole = Math.round(tenths);
+  if (whole < 60) return `${whole} sn`;
+  const [large, small, units] =
+    whole < 3600
+      ? [Math.floor(whole / 60), whole % 60, ["dk", "sn"]]
+      : [Math.floor(whole / 3600), Math.floor((whole % 3600) / 60), ["sa", "dk"]];
+  return `${large} ${units[0]}${small ? ` ${small} ${units[1]}` : ""}`;
+}
+
+/** "bugün", "dün" or "25 Ara", where this browser is. */
+export function dayOf(moment: number, now = Date.now()): string {
+  const [then, today, yesterday] = [new Date(moment), new Date(now), new Date(now)];
+  yesterday.setDate(today.getDate() - 1);
+  if (then.toDateString() === today.toDateString()) return "bugün";
+  if (then.toDateString() === yesterday.toDateString()) return "dün";
+  return (then.getFullYear() === today.getFullYear() ? DAY : DATE).format(then);
+}
+
 /** Day and time, "dün 22:43" or "25 Ara 22:43", where this browser is. */
 export function whenOf(moment: number, now = Date.now()): string {
-  const [then, today] = [new Date(moment), new Date(now)];
-  const yesterday = new Date(now);
-  yesterday.setDate(today.getDate() - 1);
-  let day = (then.getFullYear() === today.getFullYear() ? DAY : DATE).format(then);
-  if (then.toDateString() === today.toDateString()) day = "bugün";
-  if (then.toDateString() === yesterday.toDateString()) day = "dün";
-  return `${day} ${timeOf(moment)}`;
+  return `${dayOf(moment, now)} ${timeOf(moment)}`;
 }

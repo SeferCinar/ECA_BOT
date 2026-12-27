@@ -1,6 +1,6 @@
 // Where a song is, and when the next ones begin. All moments are Date.now().
 
-import type { Item, PlayerView } from "./types";
+import type { Item, Jobs, PlayerView } from "./types";
 
 const MIN_FADED = 30; // seconds; shorter songs do not fade, as in eca_bot/player/player.py
 
@@ -39,4 +39,12 @@ export function startTimes(
 /** Milliseconds that this many seconds of a song take. */
 function toWait(seconds: number, player: PlayerView): number {
   return (seconds / player.rate) * 1000;
+}
+
+/** Whether anything on the page changes with time alone: the place in the song, or for how long a
+ * song has been loading or a job running. */
+export function needsClock(status: string, player: PlayerView | null, jobs: Jobs | null): boolean {
+  if (player?.state === "playing") return true;
+  if (status !== "open") return false; // how the rest goes on, nobody knows then
+  return player?.state === "preparing" || !!jobs?.running.length;
 }

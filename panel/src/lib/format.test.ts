@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { addedBy, lengthOf, timeOf, whenOf } from "./format";
+import { addedBy, clockOf, lengthOf, spanOf, timeOf, whenOf } from "./format";
 
 test("lengths", () => {
   expect(lengthOf(0)).toBe("0:00");
@@ -28,4 +28,24 @@ test("who added a song", () => {
   expect(addedBy("Autoplay", false)).toBe("ekleyen Autoplay"); // somebody of that name
   expect(addedBy("Autoplay", true)).toBe("autoplay");
   expect(addedBy("Autoplay")).toBe("autoplay"); // the history has only the name
+});
+
+test("the time of day to the second", () => {
+  expect(clockOf(new Date(2026, 0, 1, 9, 5, 7, 999).getTime())).toBe("09:05:07");
+});
+
+test("how long something took", () => {
+  const spans = [0.04, 0.84, 3, 9.96, 12.4, 59.7, 65, 120, 3725, -1].map(spanOf);
+  expect(spans).toEqual([
+    "0 sn",
+    "0,8 sn",
+    "3 sn",
+    "10 sn",
+    "12 sn",
+    "1 dk",
+    "1 dk 5 sn",
+    "2 dk",
+    "1 sa 2 dk",
+    "0 sn",
+  ]);
 });

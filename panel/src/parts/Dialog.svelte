@@ -19,10 +19,12 @@
     label: string;
     /** From the lower edge of the screen, for phones. */
     isSheet?: boolean;
+    /** For text to read rather than a question. */
+    isWide?: boolean;
     children: Snippet;
   }
 
-  let { open = $bindable(), label, isSheet = false, children }: Props = $props();
+  let { open = $bindable(), label, isSheet = false, isWide = false, children }: Props = $props();
   let dialog = $state<HTMLDialogElement>();
   let content = $state<HTMLElement>();
 
@@ -49,7 +51,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <dialog
   bind:this={dialog}
-  class={{ sheet: isSheet }}
+  class={{ sheet: isSheet, wide: isWide }}
   aria-label={label}
   onclose={() => (open = false)}
   onclick={(event) => event.target === dialog && (open = false)}
@@ -70,6 +72,10 @@
     border-radius: 16px;
     background: var(--bg);
     color: var(--ink);
+  }
+
+  .wide {
+    width: min(680px, calc(100vw - 28px));
   }
 
   dialog::backdrop {
