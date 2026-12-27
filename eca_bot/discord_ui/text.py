@@ -2,12 +2,10 @@
 
 import re
 
+from eca_bot.core.tracks import is_address, public_address, raw_title
 from eca_bot.model import Track
-from eca_bot.youtube.links import YOUTUBE_HOSTS
 
 _SPECIAL = re.compile(r"[\\*_~`|\[\]<>#]")
-_ADDRESS = re.compile(r"https?://\S+", re.IGNORECASE)
-_NO_TITLE = "Adsız şarkı"
 
 
 def clip(text: str, limit: int) -> str:
@@ -30,32 +28,6 @@ def safe(text: str, limit: int) -> str:
     return "".join(kept) + "…"
 
 
-def public_address(address: str) -> tuple[str, bool]:
-    """A link as everybody may see it, and whether it may be clickable.
-
-    Whoever pasted a link may not know that its query or its user part is a key to the file.
-    Such a link is only named, without "https://", or Discord would make it clickable.
-    """
-    scheme, _, rest = address.partition("://")
-    if rest.split("/")[0].lower() in YOUTUBE_HOSTS:
-        return address, True
-    rest, _, _ = rest.partition("#")
-    rest, query, _ = rest.partition("?")
-    host, slash, path = rest.partition("/")
-    user, at, host = host.rpartition("@")
-    if query or at:
-        return f"{host}{slash}{path}", False
-    return f"{scheme}://{rest}", True
-
-
-def raw_title(track: Track) -> str:
-    """The title for places without markdown. An address is shown without its secrets."""
-    title = track.title.strip()
-    if _ADDRESS.fullmatch(title):
-        title, _ = public_address(title)
-    return title or _NO_TITLE
-
-
 def plain_title(track: Track, limit: int) -> str:
     """The title for places where an address does not become a link."""
     return safe(raw_title(track), limit)
@@ -66,7 +38,7 @@ def title_of(track: Track, limit: int = 200, address_limit: int = 400) -> str:
     title = track.title.strip()
     # A queued link is called like its address until it was looked up. The brackets keep
     # Discord from adding a preview.
-    if title == track.url and _ADDRESS.fullmatch(title):
+    if title == track.url and is_address(title):
         shown, clickable = public_address(title)
         if clickable and len(shown) <= address_limit and not re.search("[<>]", shown):
             return f"<{shown}>"

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from eca_bot.core.texts import fold
 from eca_bot.model import Track
 from eca_bot.storage.db import Database
+from eca_bot.storage.recorder import storable
 
 # What failed before anything was heard was not played.
 HEARD = "NOT (reason = 'failed' AND listened <= 0)"
@@ -53,6 +54,8 @@ FROM found JOIN plays ON plays.id = latest_id JOIN tracks ON key = found.track_k
     LEFT JOIN resumed ON resumed.track_key = key
 ORDER BY found.ended_at DESC, latest_id DESC"""
 
+_TRACKS = "SELECT key, title, artist, duration, url, thumbnail, source FROM tracks"
+
 
 @dataclass(frozen=True, slots=True)
 class Heard:
@@ -65,6 +68,18 @@ class Heard:
 class History:
     def __init__(self, db: Database) -> None:
         self._db = db
+
+    async def track(self, key: str) -> Track | None:
+        """Any song that was played in any guild, or was in a queue or a list."""
+        query = f"{_TRACKS} WHERE key = ?"
+        row = await self._db.run(lambda con: con.execute(query, (storable(key),)).fetchone())
+        return Track(*row) if row else None
+
+    async def links(self) -> list[Track]:
+        """Like track(), all those that are not from YouTube and no local files."""
+        query = f"{_TRACKS} WHERE key GLOB 'url:*'"
+        rows = await self._db.run(lambda con: con.execute(query).fetchall())
+        return [Track(*row) for row in rows]
 
     async def page(
         self, guild_id: int, query: str = "", number: int = 0, size: int = 10

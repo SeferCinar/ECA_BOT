@@ -1,0 +1,51 @@
+"""What of a song everybody may see. The address of one can be a key to its file."""
+
+import hashlib
+import re
+
+from eca_bot.model import Track
+from eca_bot.youtube.links import YOUTUBE_HOSTS
+
+_ADDRESS = re.compile(r"https?://\S+", re.IGNORECASE)
+_NO_TITLE = "Adsız şarkı"
+
+
+def is_address(text: str) -> bool:
+    return _ADDRESS.fullmatch(text) is not None
+
+
+def public_address(address: str) -> tuple[str, bool]:
+    """A link as everybody may see it, and whether it may be clickable.
+
+    Whoever pasted a link may not know that its query or its user part is a key to the file.
+    Such a link is only named, without "https://", or Discord would make it clickable.
+    """
+    scheme, _, rest = address.partition("://")
+    if rest.split("/")[0].lower() in YOUTUBE_HOSTS:
+        return address, True
+    rest, _, _ = rest.partition("#")
+    rest, query, _ = rest.partition("?")
+    host, slash, path = rest.partition("/")
+    user, at, host = host.rpartition("@")
+    if query or at:
+        return f"{host}{slash}{path}", False
+    return f"{scheme}://{rest}", True
+
+
+def public_key(key: str) -> str:
+    """The key of a song as everybody may see it: that of a link contains the whole address.
+
+    One that says too much becomes a hash, which always is the same for the same key.
+    """
+    address = key.removeprefix("url:")
+    if address == key or public_address(address)[0] == address:
+        return key
+    return "url#" + hashlib.sha256(key.encode("utf-8", "replace")).hexdigest()
+
+
+def raw_title(track: Track) -> str:
+    """The title for places without markdown. An address is shown without its secrets."""
+    title = track.title.strip()
+    if is_address(title):
+        title, _ = public_address(title)
+    return title or _NO_TITLE

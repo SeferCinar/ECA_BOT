@@ -29,7 +29,8 @@ class FakeDiscord:
 
 
 def parts_of(*guilds, connected=True):
-    return Parts(commands=None, settings=None, discord=FakeDiscord(*guilds, connected=connected))
+    discord = FakeDiscord(*guilds, connected=connected)
+    return Parts(commands=None, settings=None, discord=discord, catalog=None)
 
 
 async def get(port, path="/health"):

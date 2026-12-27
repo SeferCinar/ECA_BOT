@@ -46,6 +46,7 @@ from eca_bot.storage.recorder import Recorder
 from eca_bot.storage.settings import SettingsStore
 from eca_bot.storage.stats import Stats
 from eca_bot.storage.v1_import import SHOWN, import_v1
+from eca_bot.web.catalog import Catalog
 from eca_bot.web.interfaces import Parts
 from eca_bot.web.server import serve
 from eca_bot.youtube.client import YouTube
@@ -182,12 +183,13 @@ class App:
         self.idle = IdleWatcher(self.bot, self.commands, settings, self.cog.notices)
         self.presence = Presence(self.bot, self.commands)
         self.presence.start()
+        history = History(self.database)
         self.bot.add_cog(SettingsCog(self.commands, settings, self.health))
         self.bot.add_cog(
             LibraryCog(
                 self.commands,
                 settings,
-                History(self.database),
+                history,
                 Stats(self.database),
                 Playlists(self.commands, PlaylistStore(self.database), self.youtube, library),
                 self.cog.cards,
@@ -195,7 +197,8 @@ class App:
             )
         )
         discord = PanelDiscord(self.bot, lambda: self.ready)
-        self.web = await serve(Parts(self.commands, settings, discord), config.port)
+        parts = Parts(self.commands, settings, discord, Catalog(history, library))
+        self.web = await serve(parts, config.port)
         await self.bot.login(config.token)
         self._connecting = True
         await self.bot.connect()

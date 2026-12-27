@@ -54,6 +54,20 @@ async def test_each_song_is_listed_once(played):
     )
 
 
+async def test_track_by_its_key(played):
+    a = await played.add("A", guild_id=6)
+    assert await played.history.track(a.key) == a
+    assert await played.history.track("yt:B") is None
+    assert await played.history.track("\ud800") is None  # nothing like that can be stored
+
+
+async def test_links_are_the_songs_of_other_pages(played):
+    await played.add("A")
+    link = Track("url:https://example.com/a?b=1", "Link")
+    await played.db.run(lambda con: upsert_track(con, link))
+    assert await played.history.links() == [link]
+
+
 async def test_plays_without_a_known_requester(played):
     await played.add("A", by=None)
     ((heard,), _) = await played.history.page(GUILD)

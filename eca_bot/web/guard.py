@@ -1,6 +1,7 @@
 """What holds for every request and every answer, and reading a request safely."""
 
 import logging
+from types import UnionType
 from typing import Any
 
 from aiohttp import web
@@ -86,7 +87,7 @@ def guild_of(request: web.Request, *, none: bool = False) -> int:
     raise Refused(404, _NO_GUILD)
 
 
-async def body_of(request: web.Request, **fields: type) -> dict[str, Any]:
+async def body_of(request: web.Request, **fields: type | UnionType) -> dict[str, Any]:
     """The fields of the JSON body. Raises a UserError if one is missing or of another type."""
     try:
         body = await request.json()
@@ -100,7 +101,7 @@ async def body_of(request: web.Request, **fields: type) -> dict[str, Any]:
     return {name: body[name] for name in fields}
 
 
-def _is_a(value: Any, kind: type) -> bool:
+def _is_a(value: Any, kind: type | UnionType) -> bool:
     if isinstance(value, bool):  # True is an int too
         return kind is bool
     return isinstance(value, kind)

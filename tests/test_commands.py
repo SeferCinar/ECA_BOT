@@ -617,6 +617,58 @@ async def test_queue_actions(playing):
     assert len(playing.of_kind("player_changed")) == 1
 
 
+async def test_move_while_the_queue_changes(playing):
+    rig, do = playing, playing.commands.do
+    b, c = rig.player.queue.items
+    await do(GUILD, "move", ALI, item_id=c.id, before=b.id)
+    assert rig.queued == ["C", "B"]
+    await do(GUILD, "move", ALI, item_id=c.id, before=None)
+    assert rig.queued == ["B", "C"]
+
+    d = song("D")
+    rig.player.add([d])
+    await do(GUILD, "skip", ALI)  # B is not in the queue any more
+    for item_id, before in ((d.id, b.id), (b.id, d.id), (d.id, "gone"), ("gone", None)):
+        text = await refused(do(GUILD, "move", ALI, item_id=item_id, before=before))
+        assert "artık kuyrukta değil" in text
+        assert rig.queued == ["C", "D"]
+
+
+async def test_move_to_where_it_is_changes_nothing(playing):
+    b, c = playing.player.queue.items
+    for item_id, before in ((b.id, b.id), (b.id, c.id), (c.id, None)):
+        await playing.commands.do(GUILD, "move", ALI, item_id=item_id, before=before)
+    assert playing.queued == ["B", "C"]
+    assert not playing.of_kind("player_changed")
+    assert all("error" not in event.data for event in playing.of_kind("command"))
+
+
+async def test_move_replaces_a_prepared_song(playing):
+    rig, (b, c) = playing, playing.player.queue.items
+    await rig.reach(12)
+    prepared = rig.decks[-1]
+    assert prepared.key == "yt:B" and not prepared.closed
+    await rig.commands.do(GUILD, "move", ALI, item_id=c.id, before=b.id)
+    assert prepared.closed
+    await rig.finish()
+    assert (rig.title, rig.deck.key, rig.queued) == ("C", "yt:C", ["B"])
+
+
+async def test_autoplay_song_can_be_moved(rig):
+    """It gets among songs of users only if somebody goes back from it."""
+    await rig.play(song("A"), song("Auto", autoplay=True))
+    await rig.commands.do(GUILD, "skip", ALI)
+    b = song("B")
+    rig.player.add([b])
+    await rig.commands.do(GUILD, "previous", ALI)
+    assert (rig.title, rig.queued) == ("A", ["Auto", "B"])
+    auto = rig.player.queue.items[0]
+    await rig.commands.do(GUILD, "move", ALI, item_id=auto.id, before=None)
+    assert rig.queued == ["B", "Auto"]
+    rig.player.add([song("C")])  # which replaces waiting autoplay songs, wherever they are
+    assert rig.queued == ["B", "C"]
+
+
 ARGUMENTS = {
     "seek": {"to": "10"},
     "filter": {"name": "8d"},
@@ -630,7 +682,7 @@ ARGUMENTS = {
 
 @pytest.mark.parametrize("action", [*ACTIONS, "play", "add_track", "search"])
 async def test_every_action_is_logged_with_actor(playing, action):
-    rig = playing
+    rig, item = playing, playing.player.queue.items[0]
     rig.youtube.found = tracks("X")
     match action:
         case "play":
@@ -642,6 +694,8 @@ async def test_every_action_is_logged_with_actor(playing, action):
         case "resume":
             rig.player.pause()
             await rig.commands.do(GUILD, action, VELI)
+        case "move":
+            await rig.commands.do(GUILD, action, VELI, item_id=item.id, before=None)
         case _:
             await rig.commands.do(GUILD, action, VELI, **ARGUMENTS.get(action, {}))
     event = last_command(rig)
@@ -650,6 +704,8 @@ async def test_every_action_is_logged_with_actor(playing, action):
     assert event.data == {"action": action, "via": "card", "user_id": 7, "user_name": "Veli"}
     if action in ("play", "add_track"):
         assert event.op == rig.player.queue.items[-1].id
+    if action in ("move", "remove"):
+        assert event.op == item.id
 
 
 def test_players_are_created_on_first_use():
@@ -819,6 +875,26 @@ async def test_learn_only_for_items_that_matter(playing):
     gone = song("Gone")
     player.learn(gone, stream)
     assert gone.stream is None
+
+
+# --- Saving a song of the queue ---
+
+
+async def test_save_track(playing):
+    a, (b, _) = playing.player.current, playing.player.queue.items
+    await playing.commands.save_track(GUILD, a.id, ALI)
+    await playing.commands.save_track(GUILD, b.id, ALI)
+    await settle()
+    assert [event.op for event in playing.of_kind("track_saved")] == [a.id, b.id]
+    assert [(e.op, e.data["action"]) for e in playing.of_kind("command")] == [
+        (a.id, "save"),
+        (b.id, "save"),
+    ]
+    playing.events.clear()
+    assert "kuyrukta değil" in await refused(playing.commands.save_track(GUILD, "gone", ALI))
+    assert last_command(playing).data["action"] == "save"
+    playing.commands.stop()
+    assert "yeniden başlatılıyor" in await refused(playing.commands.save_track(GUILD, a.id, ALI))
 
 
 # --- Carried out elsewhere ---

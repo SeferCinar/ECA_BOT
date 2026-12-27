@@ -8,9 +8,10 @@ import disnake
 from eca_bot.core.commands import Commands
 from eca_bot.core.errors import UserError
 from eca_bot.core.texts import NOTHING_PLAYING, format_time
+from eca_bot.core.tracks import public_address
 from eca_bot.discord_ui.channels import require_same_channel
 from eca_bot.discord_ui.replies import actor_of, report_error
-from eca_bot.discord_ui.text import plain_title, public_address, safe, title_of
+from eca_bot.discord_ui.text import plain_title, safe, title_of
 from eca_bot.player.audio import FILTERS
 from eca_bot.player.interfaces import State
 from eca_bot.player.player import Player

@@ -9,8 +9,9 @@ import disnake
 
 from eca_bot.core.commands import Commands
 from eca_bot.core.events import Event
+from eca_bot.core.tracks import raw_title
 from eca_bot.discord_ui.replies import DISCORD_ERRORS
-from eca_bot.discord_ui.text import clip, raw_title
+from eca_bot.discord_ui.text import clip
 from eca_bot.player.player import Player
 
 logger = logging.getLogger(__name__)

@@ -32,6 +32,8 @@ _CANCELLED = "🚫 Komut yarıda kesildi."
 _NOT_SAVED = "⚠️ Şimdi geçerli ama kaydedilemedi: bot yeniden başlayınca eski ayara döner."
 _EMPTY_LIST = "📭 Bu listede çalınabilecek şarkı yok!"
 _NO_LISTS = "❌ Listeler kaydedilemez! `download` ile tek bir şarkı aç ya da listeyi onsuz çal."
+_NOT_WAITING = "❌ Bu şarkı artık kuyrukta değil!"
+_NO_PLACE = "❌ Önüne taşınacak şarkı artık kuyrukta değil!"
 _BAD_SEEK = "❌ Geçersiz konum! Örnek: `1:30`, `90`, `+15`, `-10`"
 _SEEK = re.compile(r"([+-]?)\s*(?:(?:(\d{1,9}):)?(\d{1,9}):)?(\d{1,9})", re.ASCII)
 
@@ -283,6 +285,17 @@ class Commands:
         player.learn(item, stream)
 
     # --- Everything else ---
+
+    async def save_track(self, guild_id: int, item_id: str, actor: Actor) -> None:
+        """Save the current or a waiting song in the music folder, like play() with `download`."""
+        with self._recorded(_Call("save", guild_id, actor)) as call:
+            player = self.player(guild_id)
+            songs = [*filter(None, (player.current,)), *player.queue.items]
+            item = next((item for item in songs if item.id == item_id), None)
+            if item is None:
+                raise UserError(_NOT_WAITING)
+            call.op = item.id
+            self._saves.add(player, item)
 
     async def do(self, guild_id: int, action: str, actor: Actor, **args) -> Any:
         """Carry out one of ACTIONS. Which arguments and result it has, its function shows.
@@ -551,9 +564,25 @@ async def _remove(
         item_id = waiting[position - 1].id
     item = player.remove(item_id)
     if item is None:
-        raise UserError("❌ Bu şarkı artık kuyrukta değil!")
+        raise UserError(_NOT_WAITING)
     call.op = item.id
     return item
+
+
+async def _move(player: Player, call: _Call, item_id: str, before: str | None) -> None:
+    """Put a waiting song in front of another one, or at the end if `before` is None."""
+    old = [item.id for item in player.queue.items]
+    if item_id not in old:
+        raise UserError(_NOT_WAITING)
+    call.op = item_id
+    if before == item_id:
+        return
+    if before is not None and before not in old:
+        raise UserError(_NO_PLACE)
+    new = [waiting for waiting in old if waiting != item_id]
+    new.insert(len(new) if before is None else new.index(before), item_id)
+    if new != old:
+        player.reorder(new)
 
 
 async def _clear(player: Player, call: _Call) -> int:
@@ -575,5 +604,6 @@ ACTIONS: dict[str, Callable[..., Awaitable[Any]]] = {
     "autoplay": _autoplay,
     "shuffle": _shuffle,
     "remove": _remove,
+    "move": _move,
     "clear": _clear,
 }

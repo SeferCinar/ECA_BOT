@@ -7,6 +7,7 @@ from aiohttp import web
 
 from eca_bot.core.commands import Commands
 from eca_bot.core.settings import Settings
+from eca_bot.web.catalog import Catalog
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +31,7 @@ class Parts:
     commands: Commands
     settings: Settings
     discord: Discord
+    catalog: Catalog
 
 
 # Here and not in server.py, which imports the modules that need them.

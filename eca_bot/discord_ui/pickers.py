@@ -10,9 +10,10 @@ import disnake
 
 from eca_bot.core.errors import UserError
 from eca_bot.core.texts import format_time
+from eca_bot.core.tracks import raw_title
 from eca_bot.discord_ui.pages import PAGE, RESULTS, page_count, queue_embed
 from eca_bot.discord_ui.replies import DISCORD_ERRORS, NO_MENTIONS, report_error
-from eca_bot.discord_ui.text import clip, raw_title
+from eca_bot.discord_ui.text import clip
 from eca_bot.model import Track
 from eca_bot.player.player import Player
 
