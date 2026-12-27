@@ -3,5 +3,9 @@
 !pyproject.toml
 !uv.lock
 !eca_bot
+!panel
 **/__pycache__
 **/.env
+# The image builds its own.
+panel/node_modules
+eca_bot/web/static

@@ -11,7 +11,7 @@ from eca_bot.core.errors import UserError
 from eca_bot.player.audio import FILTERS
 from eca_bot.storage import library, mp3
 
-NAMES = "ffmpeg deno opus dave yt-dlp-ejs audio mp3 timezone data".split()
+NAMES = "ffmpeg deno opus dave yt-dlp-ejs audio mp3 timezone panel data".split()
 
 
 def test_every_component_has_a_line(monkeypatch, capsys):
@@ -34,6 +34,27 @@ def test_every_component_has_a_line(monkeypatch, capsys):
 def test_python_parts_are_there():
     assert selfcheck.CHECKS["dave"]() and selfcheck.CHECKS["yt-dlp-ejs"]()
     assert selfcheck.CHECKS["timezone"]() == "Europe/Istanbul, UTC+03:00"
+
+
+def test_panel_has_all_files_of_its_page(monkeypatch, tmp_path):
+    monkeypatch.setattr(selfcheck, "STATIC", tmp_path)
+    with pytest.raises(FileNotFoundError):  # it was never built
+        selfcheck.CHECKS["panel"]()
+
+    page = tmp_path / "index.html"
+    page.write_text("<p>empty</p>", "utf-8")
+    with pytest.raises(RuntimeError, match="names no files"):
+        selfcheck.CHECKS["panel"]()
+
+    page.write_text(
+        '<script src="/assets/a-1.js"></script><link href="/assets/b-2.css"><p>ğ</p>', "utf-8"
+    )
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets/a-1.js").touch()
+    with pytest.raises(RuntimeError, match="missing: /assets/b-2.css"):
+        selfcheck.CHECKS["panel"]()
+    (tmp_path / "assets/b-2.css").touch()
+    assert selfcheck.CHECKS["panel"]() == "2 files"
 
 
 # disnake brings the library only for Windows.

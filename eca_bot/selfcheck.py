@@ -8,6 +8,7 @@ network.
 
 import asyncio
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -25,6 +26,7 @@ from eca_bot.model import Stream, Track
 from eca_bot.player.audio import FILTERS, SILENCE, ffmpeg_args
 from eca_bot.storage.files import require_writable
 from eca_bot.storage.library import Library
+from eca_bot.web.server import STATIC
 
 TIMEOUT = 20
 BYTES_PER_SECOND = 48000 * 4
@@ -147,6 +149,17 @@ def timezone() -> str:
     return f"{name}, UTC{datetime.now(ZoneInfo(name)):%:z}"
 
 
+def panel() -> str:
+    """The build puts it into the package. It is no part of the source."""
+    page = (STATIC / "index.html").read_text("utf-8")
+    files = sorted(set(re.findall(r"/assets/[^\s\"'<>?#]+", page)))
+    if not files:
+        raise RuntimeError("the page names no files")
+    if missing := [file for file in files if not (STATIC / file[1:]).is_file()]:
+        raise RuntimeError(f"missing: {', '.join(missing)}")
+    return f"{len(files)} files"
+
+
 def data() -> str:
     folder = data_dir(os.environ)
     require_writable(folder)
@@ -162,6 +175,7 @@ CHECKS: dict[str, Callable[[], str]] = {
     "audio": audio,
     "mp3": mp3,
     "timezone": timezone,
+    "panel": panel,
     "data": data,
 }
 

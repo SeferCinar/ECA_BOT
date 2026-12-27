@@ -1,0 +1,60 @@
+<script lang="ts">
+  import { dismiss, toasts } from "../lib/toasts.svelte";
+  import Icon from "./Icon.svelte";
+  import Text from "./Text.svelte";
+</script>
+
+<!-- It is always there: screen readers only tell what is added to a place that they know. -->
+<div class="toasts" role="log" aria-label="Bildirimler">
+  {#each toasts.shown as toast (toast.id)}
+    <div class="toast">
+      <p><Text text={toast.text} /></p>
+      <button class="icon" aria-label="Kapat" title="Kapat" onclick={() => dismiss(toast.id)}>
+        <Icon name="close" size={18} />
+      </button>
+    </div>
+  {/each}
+</div>
+
+<style>
+  .toasts {
+    position: fixed;
+    right: 0;
+    bottom: calc(var(--bar) + 14px);
+    left: 0;
+    z-index: 2;
+    display: grid;
+    gap: 8px;
+    justify-items: center;
+    padding: 0 14px;
+    pointer-events: none;
+  }
+
+  .toast {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    max-width: 560px;
+    padding: 4px 6px 4px 18px;
+    border-radius: 22px;
+    background: var(--ink);
+    color: var(--bg);
+    pointer-events: auto;
+  }
+
+  p {
+    padding: 6px 0;
+    overflow-wrap: anywhere;
+  }
+
+  .toast :focus-visible {
+    outline-color: var(--bg);
+    outline-offset: -4px;
+  }
+
+  @media (max-width: 759px) {
+    .toasts {
+      bottom: calc(var(--bar) + 66px + env(safe-area-inset-bottom));
+    }
+  }
+</style>

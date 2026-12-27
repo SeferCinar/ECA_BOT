@@ -5,6 +5,7 @@ cookies.txt
 *.cookies
 .venv/
 panel/node_modules/
+eca_bot/web/static/
 __pycache__/
 .pytest_cache/
 .ruff_cache/

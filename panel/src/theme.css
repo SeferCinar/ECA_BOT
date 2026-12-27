@@ -1,0 +1,221 @@
+/* The look of the panel: docs/superpowers/specs/2026-12-27-panel-gorsel.md. No other colours. */
+:root {
+  color-scheme: light;
+  --bg: #dfe9e6;
+  --ink: #0c2522;
+  --mute: #36544f;
+  --track: rgb(12 37 34 / 0.2);
+  --veil: rgb(255 255 255 / 0.62);
+  --bad: #8d1626;
+  --warn: #7a3b00;
+  /* The same in both themes. */
+  --strip: #ffd9a0;
+  --strip-ink: #3d2000;
+
+  --font: "Instrument Sans Variable", system-ui, sans-serif;
+  --title: 50px;
+  --head: 22px;
+  --sub: 17px;
+  --body: 15px;
+  --small: 14px;
+  --tiny: 13px;
+
+  --edge: 24px; /* between the content and the sides of its area */
+  --gap: 12px;
+  --row: 54px; /* a song in a list */
+  --touch: 36px; /* the smallest thing to press */
+  --bar: 84px;
+  --corner: 6px; /* of covers; what can be pressed is round, areas have none */
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #06211f;
+    --ink: #ffffff;
+    --mute: #c3d6d2;
+    --track: rgb(255 255 255 / 0.24);
+    --veil: rgb(3 22 21 / 0.5);
+    --bad: #ffb3a8;
+    --warn: #ffcf8a;
+  }
+}
+
+/* The same widths are in lib/screen.svelte.ts. */
+@media (max-width: 759px) {
+  :root {
+    --title: 36px;
+    --edge: 14px;
+    --row: 60px;
+    --bar: 64px;
+  }
+}
+
+@media (max-width: 759px), (any-pointer: coarse) {
+  :root {
+    --touch: 44px;
+  }
+}
+
+*,
+::before,
+::after {
+  box-sizing: border-box;
+  scrollbar-color: var(--track) transparent;
+  scrollbar-width: thin;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  overflow: hidden; /* the areas scroll, not the page */
+  background: var(--bg);
+  color: var(--ink);
+  font: 400 var(--body) / 1.4 var(--font);
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+h1,
+h2,
+p,
+ol,
+ul {
+  margin: 0;
+  padding: 0;
+}
+
+ol,
+ul {
+  list-style: none;
+}
+
+h1 {
+  font-size: var(--head);
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+h2 {
+  font-size: var(--sub);
+  font-weight: 600;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  touch-action: manipulation; /* two quick taps do not zoom */
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+a {
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+/* --- Shared by all parts --- */
+
+/* One line that ends with "…" if it is too long. */
+.line {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mute {
+  color: var(--mute);
+  font-size: var(--small);
+}
+
+.digits {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Text that runs from right to left begins at the same side as all other. */
+[dir="auto"] {
+  text-align: left;
+}
+
+/* A button that is only an icon. */
+.icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--touch);
+  height: var(--touch);
+  border-radius: 50%;
+}
+
+/* A button with words. */
+.pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: var(--touch);
+  padding: 0 14px;
+  border-radius: 22px;
+  background: var(--veil);
+  text-decoration: none;
+}
+
+/* The one that matters most, or the one that is chosen. */
+.pill.on {
+  background: var(--ink);
+  color: var(--bg);
+}
+
+/* A button that is only words, for what is seldom needed. */
+.quiet {
+  min-height: var(--touch);
+  color: var(--mute);
+  font-size: var(--small);
+}
+
+@media (hover: hover) {
+  .icon:hover:not(:disabled),
+  .quiet:hover:not(:disabled) {
+    background: var(--track);
+  }
+
+  .quiet:hover:not(:disabled) {
+    background: none;
+    color: var(--ink);
+    text-decoration: underline;
+  }
+}
+
+/* Only for screen readers. */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

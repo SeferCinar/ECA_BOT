@@ -29,8 +29,28 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run pytest -q
 
+  panel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: panel
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "26.13.1" # as in the Dockerfile
+          cache: npm
+          cache-dependency-path: panel/package-lock.json
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+
   image:
-    needs: test
+    needs: [test, panel]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

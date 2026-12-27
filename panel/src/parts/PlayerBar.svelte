@@ -1,0 +1,152 @@
+<script lang="ts">
+  import { positionAt } from "../lib/clock";
+  import { act } from "../lib/act";
+  import { lengthOf } from "../lib/format";
+  import { live } from "../lib/live.svelte";
+  import { now } from "../lib/now.svelte";
+  import { screen } from "../lib/screen.svelte";
+  import Controls from "./Controls.svelte";
+  import Cover from "./Cover.svelte";
+  import Dialog from "./Dialog.svelte";
+  import Icon from "./Icon.svelte";
+  import PlayButton from "./PlayButton.svelte";
+  import Seek from "./Seek.svelte";
+  import Sound from "./Sound.svelte";
+
+  const player = $derived(live.player);
+  const track = $derived(player?.current?.track);
+  const time = $derived.by(() => {
+    if (!player || !track) return "";
+    const position = lengthOf(positionAt(player, live.receivedAt, now.moment));
+    return track.duration === null ? position : `${position} / ${lengthOf(track.duration)}`;
+  });
+  let isOpen = $state(false);
+</script>
+
+{#snippet song(details: string)}
+  <span class="cover"><Cover src={track?.thumbnail ?? ""} /></span>
+  <span class="words">
+    <b class="line" dir="auto">{track?.title ?? "Hiçbir şey çalmıyor"}</b>
+    <span class="line mute digits" dir="auto">{details}</span>
+  </span>
+{/snippet}
+
+<!-- When the song changes, a place that somebody was choosing in the old one is forgotten. -->
+{#snippet seek()}
+  {#key player?.current?.id}<Seek />{/key}
+{/snippet}
+
+<section class="bar" aria-label="Çalar">
+  {#if screen.isPhone}
+    <button class="song" aria-label="Çaları aç" onclick={() => (isOpen = true)}>
+      {@render song(time)}
+    </button>
+    <div class="few">
+      <PlayButton />
+      <button
+        class="icon"
+        aria-label="Geç"
+        title="Geç"
+        disabled={!track}
+        onclick={() => act("skip")}
+      >
+        <Icon name="next" />
+      </button>
+    </div>
+  {:else}
+    <div class="song">{@render song(track?.artist ?? "")}</div>
+    <div class="middle">
+      <Controls />
+      {@render seek()}
+    </div>
+    <Sound />
+  {/if}
+</section>
+
+{#if screen.isPhone}
+  <Dialog bind:open={isOpen} label="Çalar" isSheet>
+    <div class="all">
+      <div class="song">{@render song(track?.artist ?? "")}</div>
+      {@render seek()}
+      <Controls />
+      <Sound />
+      <button class="quiet" onclick={() => (isOpen = false)}>Kapat</button>
+    </div>
+  </Dialog>
+{/if}
+
+<style>
+  .bar {
+    display: grid;
+    grid-area: bar;
+    grid-template-columns: minmax(0, 290px) minmax(0, 1fr) minmax(0, 290px);
+    gap: 24px;
+    align-items: center;
+    height: var(--bar);
+    padding: 0 var(--edge);
+    background: var(--veil);
+  }
+
+  .song {
+    display: flex;
+    gap: var(--gap);
+    align-items: center;
+    min-width: 0;
+    text-align: start;
+  }
+
+  .cover {
+    flex: none;
+    width: 54px;
+  }
+
+  .words {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .middle {
+    min-width: 0;
+  }
+
+  .middle :global(.seek) {
+    margin-top: -8px;
+  }
+
+  .few {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+
+  .all {
+    display: grid;
+    gap: 14px;
+  }
+
+  .all :global(.sound) {
+    justify-content: space-between;
+  }
+
+  .all .quiet {
+    justify-self: center;
+  }
+
+  @media (max-width: 999px) {
+    .bar {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1fr);
+      gap: 16px;
+    }
+  }
+
+  @media (max-width: 759px) {
+    .bar {
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: var(--gap);
+    }
+
+    .cover {
+      width: 44px;
+    }
+  }
+</style>

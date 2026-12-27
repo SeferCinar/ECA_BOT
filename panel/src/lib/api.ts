@@ -1,0 +1,62 @@
+// Requests to the bot. All addresses are under /api.
+
+/** The message says in Turkish what went wrong, in the words of the bot if it answered. */
+export class ApiError extends Error {}
+
+/** Cloudflare wants a new login. Only loading the page again leads there. */
+export class SessionExpired extends Error {}
+
+const UNREACHABLE = "Bota ulaşılamıyor. Birazdan tekrar dene.";
+
+let tellExpired = () => {};
+
+/** `callback` hears of every request that found the session expired. There is one: Live. */
+export function onExpired(callback: () => void): void {
+  tellExpired = callback;
+}
+
+/** Gives up after `seconds`: YouTube Music can take most of a minute. */
+export function get<T>(path: string, seconds = 60): Promise<T> {
+  return ask<T>(path, { signal: AbortSignal.timeout(seconds * 1000) });
+}
+
+/** `body` goes as JSON. No time limit, as the bot does it also if nobody waits any more. */
+export function send<T>(path: string, body?: object, method = "POST"): Promise<T> {
+  if (body === undefined) return ask<T>(path, { method });
+  const headers = { "Content-Type": "application/json" };
+  return ask<T>(path, { method, headers, body: JSON.stringify(body) });
+}
+
+async function ask<T>(path: string, options: RequestInit): Promise<T> {
+  let response: Response;
+  let answer: unknown;
+  try {
+    // Followed, the way to the login would look like a network error: it is another site.
+    response = await fetch(`/api${path}`, { ...options, redirect: "manual" });
+    answer = isJson(response) ? await response.json() : undefined;
+  } catch {
+    throw new ApiError(UNREACHABLE);
+  }
+  if (isLogin(response)) {
+    tellExpired();
+    throw new SessionExpired("Oturumun süresi doldu.");
+  }
+  // Without JSON it was not the bot that answered, but the proxy in front of it.
+  if (answer === undefined) throw new ApiError(UNREACHABLE);
+  if (!response.ok) throw new ApiError(errorIn(answer) ?? UNREACHABLE);
+  return answer as T;
+}
+
+function isLogin(response: Response): boolean {
+  const refused = response.status === 401 || response.status === 403;
+  return response.type === "opaqueredirect" || (refused && !isJson(response));
+}
+
+function isJson(response: Response): boolean {
+  return response.headers.get("Content-Type")?.startsWith("application/json") ?? false;
+}
+
+function errorIn(answer: unknown): string | null {
+  const found = typeof answer === "object" && answer !== null && "error" in answer;
+  return found && typeof answer.error === "string" ? answer.error : null;
+}

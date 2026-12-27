@@ -190,6 +190,16 @@ uv run pytest -q
 uv run ruff check .
 ```
 
+Panel (`panel/`, Node 26 gerekir) imaj derlenirken kurulur, depoda derlenmiş hâli yoktur. Yerelde bir
+kez derle; değiştirirken `npm run dev` 8080'deki botu ya da `panel_demo`'yu kullanır:
+
+```sh
+cd panel
+npm ci --ignore-scripts
+npm run build
+npm run check && npm test
+```
+
 ## Denetimler
 
 **selfcheck:** imajdaki programlar ve kütüphaneler yerinde mi, çalışıyor mu? Token ve ağ
