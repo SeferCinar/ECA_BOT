@@ -1,5 +1,8 @@
+import copy
+import inspect
 import io
 import json
+import locale
 import os
 import socket
 import subprocess
@@ -10,11 +13,13 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
 
 import pytest
+from ytmusicapi.mixins import browsing
 from ytmusicapi.navigation import nav
 from ytmusicapi.parsers.browsing import parse_mixed_content
 from ytmusicapi.parsers.search import parse_search_results
 
 from eca_bot.youtube import worker
+from eca_bot.youtube.client import YouTube
 from eca_bot.youtube.errors import classify
 from eca_bot.youtube.worker import (
     Unplayable,
@@ -706,6 +711,127 @@ def test_failure_of_browsing_quotes_no_page():
         assert "'contents'" in text and "sign in" not in text
         assert classify(text) == "other"
     assert not service.asked  # yt-dlp cannot browse
+
+
+def without(card, *names):
+    """A card of the home page that lacks something."""
+    ((kind, content),) = card.items()
+    return {kind: {name: value for name, value in content.items() if name not in names}}
+
+
+GOOD_TILES = HOME[0]["musicCarouselShelfRenderer"]["contents"]
+SONG_TILE, ALBUM_TILE, LIST_TILE = GOOD_TILES[:3]
+ODD_TILES = [
+    without(SONG_TILE, "subtitle"),
+    without(LIST_TILE, "subtitle"),
+    without(ALBUM_TILE, "title"),
+    {"musicTwoRowItemRenderer": ALBUM_TILE["musicTwoRowItemRenderer"] | {"title": {"runs": []}}},
+    None,
+]
+GOOD_ROW = row("Album", runs("EP", " • ", "Singer", " • ", "2020"), **browse("MPREb_x", "ALBUM"))
+ODD_ROWS = [
+    {"musicResponsiveListItemRenderer": {"flexColumns": []}},
+    without(GOOD_ROW, "flexColumns"),
+    {},
+    None,
+]
+
+
+@pytest.fixture
+def raw(monkeypatch):
+    """A service with the real ytmusicapi. `answers` are what YouTube sends, one per request."""
+    monkeypatch.setattr(locale, "setlocale", lambda *_: None)  # it would change this process
+    service, answers = worker.Service(worker.Settings()), []
+    music = service.music()
+    music._session.request = lambda *_, **__: pytest.fail("asked YouTube")
+    music._send_request = lambda *_: answers.pop(0)
+    service.answers = answers
+    return service
+
+
+def home_answer(*rows):
+    tab = {"tabRenderer": {"content": {"sectionListRenderer": {"contents": list(rows)}}}}
+    return {"contents": {"singleColumnBrowseResultsRenderer": {"tabs": [tab]}}}
+
+
+def more_of_home(answer, token="next"):
+    """The same answer, with more to ask for."""
+    tab = answer["contents"]["singleColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]
+    following = {"nextContinuationData": {"continuation": token}}
+    tab["content"]["sectionListRenderer"]["continuations"] = [following]
+    return answer
+
+
+def search_answer(*rows):
+    shelf = {"musicShelfRenderer": {"contents": list(rows)}}
+    return {"contents": {"sectionListRenderer": {"contents": [shelf]}}}
+
+
+def test_odd_cards_do_not_cost_the_home_page(raw, capsys):
+    """If a newer ytmusicapi no longer calls the parser that worker.py replaces, this fails."""
+    odd = [*ODD_TILES[:2], SONG_TILE, *ODD_TILES[2:], ALBUM_TILE, ODD_TILES[0]]
+    grid = {"gridRenderer": {"items": [ODD_TILES[1], LIST_TILE]}}
+    broken = {"musicCarouselShelfRenderer": {"contents": 5}}
+    first = home_answer(carousel("Mixed", *odd), carousel("Odd", *ODD_TILES), broken, None)
+    rest = [carousel("Later", ODD_TILES[0], LIST_TILE), grid]
+    following = {"continuationContents": {"sectionListContinuation": {"contents": rest}}}
+    raw.answers += [more_of_home(first), following]
+    sections = raw.home(None)["sections"]
+    assert [
+        (section["title"], [card.get("ref", "song") for card in section["cards"]])
+        for section in sections
+    ] == [("Mixed", ["song", "MPREb_x"]), ("Later", ["PLx"]), ("", ["PLx"])]
+    assert sections[0]["cards"][0] == SONG_CARD  # nothing of it was lost
+    assert "left out" in capsys.readouterr().err
+
+
+def test_home_page_of_odd_cards_only_is_a_failure(raw):
+    raw.answers.append(home_answer(carousel("Odd", *ODD_TILES)))
+    with pytest.raises(LookupError, match="no card"):
+        raw.home(None)
+
+
+def test_odd_results_do_not_cost_the_search(raw, capsys):
+    """If a newer ytmusicapi no longer calls the parser that worker.py replaces, this fails."""
+    raw.answers.append(search_answer(ODD_ROWS[0], GOOD_ROW, *ODD_ROWS, copy.deepcopy(GOOD_ROW)))
+    cards = raw.find(None, query="q", kind="albums", limit=20)["cards"]
+    assert cards == [other_card("album", "MPREb_x", "Album", "EP · Singer · 2020")] * 2
+    assert "left out" in capsys.readouterr().err
+
+
+def test_what_is_logged_about_an_odd_card_quotes_nothing(raw, capsys):
+    raw.answers.append(home_answer(carousel("Mixed", without(SONG_TILE, "subtitle"), ALBUM_TILE)))
+    raw.home(None)
+    logged = capsys.readouterr().err
+    assert "'subtitle'" in logged and "dQw4w9WgXcQ" not in logged
+
+
+def test_only_browsing_leaves_out_odd_cards(raw):
+    """All others ask yt-dlp then: the first result of /play must not be the second one."""
+    songs = [{"id": "z", "title": "Z"}]
+    raw.extract = lambda *_, **__: {"entries": songs}
+    raw.answers += [home_answer(carousel("Mixed", *GOOD_TILES))]
+    raw.home(None)
+    raw.answers.append(search_answer(ODD_ROWS[0], GOOD_ROW))
+    assert keys(raw.search(None, query="q", limit=5)) == ["yt:z"]
+    with pytest.raises(KeyError):
+        browsing.parse_mixed_content([carousel("Mixed", ODD_TILES[0], SONG_TILE)])
+
+
+def test_browsing_ends_before_the_client_ends_the_worker(monkeypatch):
+    job_limit = inspect.signature(YouTube).parameters["timeout"].default
+    assert worker.BROWSE_LIMIT <= job_limit / 2
+
+    monkeypatch.setattr(worker, "BROWSE_LIMIT", 0.05)
+    release = threading.Event()
+    service, _ = build()
+    service.music = lambda: SimpleNamespace(get_home=lambda limit: release.wait(10))
+    try:
+        with pytest.raises(TimeoutError) as caught:
+            service.home(None)
+        assert classify(error_text(caught.value)) == "timeout"
+    finally:
+        release.set()
 
 
 def test_browsing_is_part_of_the_protocol():

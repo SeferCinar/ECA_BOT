@@ -659,23 +659,79 @@ async def test_malformed_cards_are_a_youtube_error(start):
 
 
 async def test_browsing_waits_for_songs(start, tmp_path):
-    """Those to be played and those of /play, but not the ones that may be needed later."""
     youtube = start(slots=1)
     blocker = await hold(youtube, tmp_path / "go")
-    tasks = [await ask(youtube, "later", Priority.PREFETCH)]
+    tasks = [await ask(youtube, "saved", Priority.BACKGROUND, "saved")]
     for work in (
         youtube.home(),
         youtube.find("x", "songs"),
         youtube.collection("PLx", 5, Priority.BROWSE),
+        youtube.resolve(song("next"), Priority.PREFETCH, "next"),
         youtube.search("x"),
-        youtube.resolve(song("now")),
+        youtube.resolve(song("now"), op="now"),
     ):
         tasks.append(asyncio.create_task(work))
         await asyncio.sleep(0)
     (tmp_path / "go").touch()
     await asyncio.gather(blocker, *tasks)
-    started = [event.data["name"] for event in of_kind(youtube, "youtube_job_started")]
-    assert started == ["search", "resolve", "search", "home", "find", "collection", "resolve"]
+    started = [e.op or e.data["name"] for e in of_kind(youtube, "youtube_job_started")]
+    assert started == ["search", "now", "search", "next", "home", "find", "collection", "saved"]
+
+
+def running(youtube):
+    return [job.op or job.name for job in youtube.jobs]
+
+
+async def hold_browsing(youtube, path):
+    """Two browse jobs: the first one runs until `path` exists."""
+    tasks = [
+        asyncio.create_task(youtube.find(text, "songs")) for text in (f"wait-for:{path}", "second")
+    ]
+    await wait_until(lambda: youtube.jobs)
+    return tasks
+
+
+async def test_browsing_leaves_a_slot_for_songs(start, tmp_path):
+    youtube = start()
+    browsing = await hold_browsing(youtube, tmp_path / "go")
+    assert running(youtube) == ["find"]
+    # Neither these nor a song to be played later may take it.
+    later = await ask(youtube, "later", Priority.PREFETCH, "later")
+    await asyncio.sleep(0.05)
+    assert running(youtube) == ["find"]
+    assert (await youtube.resolve(song("now"))).track.title == "now"
+    assert await youtube.search("ok")
+    assert not any(task.done() for task in (*browsing, later))
+    (tmp_path / "go").touch()
+    await asyncio.gather(*browsing, later)
+    started = [e.op or e.data["name"] for e in of_kind(youtube, "youtube_job_started")]
+    assert started == ["find", "resolve", "search", "later", "find"]
+
+
+async def test_raised_job_gets_the_free_slot(start, tmp_path):
+    youtube = start()
+    browsing = await hold_browsing(youtube, tmp_path / "go")
+    waiting = [await ask(youtube, "raised", Priority.PREFETCH)]
+    waiting.append(await ask(youtube, "raised", Priority.NOW))
+    assert [stream.track.title for stream in await asyncio.gather(*waiting)] == ["raised"] * 2
+    assert running(youtube) == ["find"]
+    (tmp_path / "go").touch()
+    await asyncio.gather(*browsing)
+
+
+async def test_song_that_became_urgent_does_not_hold_up_the_others(start, tmp_path):
+    """While it runs as an urgent job, one of the others may run next to it."""
+    youtube = start()
+    title = f"wait-for:{tmp_path / 'go'}"
+    tasks = [await ask(youtube, title, Priority.PREFETCH, "song")]
+    await wait_until(lambda: youtube.jobs)
+    found = asyncio.create_task(youtube.find("x", "songs"))
+    await asyncio.sleep(0.05)
+    assert running(youtube) == ["song"]
+    tasks.append(await ask(youtube, title, Priority.NOW))
+    assert await asyncio.wait_for(found, 5)
+    (tmp_path / "go").touch()
+    await asyncio.gather(*tasks)
 
 
 async def test_long_answer(start):

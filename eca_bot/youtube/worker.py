@@ -32,6 +32,9 @@ TEXT_LIMIT = 500
 MIX_LIMIT = 50  # mixes never end
 ADDRESS_TRIES = 4  # how often YouTube is asked for an address that works
 HOME_ROWS = 6  # YouTube Music gives three at once
+# Seconds for all requests of one look around YouTube Music. Clearly less than the client gives a
+# job: it would end this process, and the song that is looked up next to it with it.
+BROWSE_LIMIT = 20
 OPENING_LIMIT = 8  # seconds to wait for an address that opens later
 COOKIE_HEADER = "# Netscape HTTP Cookie File"
 # With LOGIN_INFO and one of these yt-dlp takes cookies for those of an account.
@@ -41,6 +44,9 @@ CHECKED_VIDEO = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"  # one that will s
 # yt-dlp loads its plugins in the first YoutubeDL. Two at once would load them twice, and the
 # PO token plugin does not survive that.
 _CREATE_LOCK = threading.Lock()
+
+# What browses has `on` here. See _make_parsers_lenient().
+_BROWSING = threading.local()
 
 Probe = Callable[[str, dict], int]
 
@@ -359,6 +365,79 @@ def _short(text: str) -> str:
     return " ".join(redact(text).split())[:TEXT_LIMIT]
 
 
+# --- The parsers of ytmusicapi, which fail for a whole page if one card is odd ---
+
+
+@functools.cache
+def _make_parsers_lenient() -> None:
+    """While browsing, an odd card is left out before our mapping would see it.
+
+    Everything else gets the error as before, and asks yt-dlp then: the second result of a search
+    must not be taken for the first. A test tells if ytmusicapi does not use these names any more.
+    """
+    from ytmusicapi.mixins import browsing, search
+
+    browsing.parse_mixed_content = _lenient(browsing.parse_mixed_content, _parse_rows)
+    search.parse_search_results = _lenient(search.parse_search_results, _parse_results)
+
+
+def _lenient(parse: Callable, parse_apart: Callable) -> Callable:
+    def parse_all(items: list, *args, **options) -> list[dict]:
+        if getattr(_BROWSING, "on", False):
+            return parse_apart(lambda some: parse(some, *args, **options), items)
+        return parse(items, *args, **options)
+
+    return parse_all
+
+
+def _parse_results(parse: Callable, results: list) -> list[dict]:
+    # Never twice: the parser changes what it is given.
+    return [item for result in results for item in _parsed(parse, result)]
+
+
+def _parse_rows(parse: Callable, rows: list) -> list[dict]:
+    """The rows of the home page. Of one that cannot be parsed, the cards that can."""
+    found = []
+    for row in rows:
+        try:
+            found += parse([row])
+        except Exception:
+            alone = [item for part in _with_one_card(row) for item in _parsed(parse, part)]
+            if alone:
+                cards = [card for item in alone for card in item["contents"]]
+                found.append({"title": alone[0]["title"], "contents": cards})
+    return found
+
+
+def _with_one_card(row: dict) -> list[dict]:
+    """The row once for each of its cards."""
+    if not isinstance(row, dict):
+        return []
+    return [
+        {name: content | {place: [card]}}
+        for name, content in row.items()
+        if isinstance(content, dict)
+        for place in ("contents", "items")  # the second one in a grid
+        if isinstance(content.get(place), list)
+        for card in content[place]
+    ]
+
+
+def _parsed(parse: Callable, item: dict) -> list[dict]:
+    """What becomes of this one item. Nothing if it is odd."""
+    try:
+        return parse([item])
+    except Exception as error:
+        text = _short(f"{type(error).__name__}: {_without_page(error)}")
+        print(f"left out a card of YouTube Music: {text}", file=sys.stderr)
+        return []
+
+
+def _without_page(error: Exception) -> str:
+    """ytmusicapi quotes the whole page. A title there could be taken for a problem."""
+    return str(error).partition(" on ")[0]
+
+
 # --- Links to other sites ---
 
 
@@ -611,6 +690,7 @@ class Service:
                 import requests
                 import ytmusicapi
 
+                _make_parsers_lenient()
                 session = requests.Session()
                 session.request = functools.partial(session.request, timeout=SOCKET_TIMEOUT)
                 proxy = self._settings.proxy
@@ -644,12 +724,29 @@ class Service:
         return info.get("title") or "", tracks
 
     def _browse(self, ask: Callable) -> list[dict]:
-        """yt-dlp cannot do this, so what goes wrong is an error."""
+        """yt-dlp cannot do this, so what goes wrong is an error.
+
+        If it takes too long, its thread ends some time later; what it finds is dropped.
+        """
+        results: queue.SimpleQueue = queue.SimpleQueue()
+
+        def work() -> None:
+            _BROWSING.on = True  # in this thread, which does nothing else
+            try:
+                results.put((ask(self.music()), None))
+            except Exception as error:
+                results.put((None, error))
+
+        threading.Thread(target=work, daemon=True).start()
         try:
-            return ask(self.music())
-        except LookupError as error:
-            # ytmusicapi quotes the whole page. A title there could be taken for a problem.
-            raise LookupError(str(error).partition(" on ")[0]) from None
+            found, error = results.get(timeout=BROWSE_LIMIT)
+        except queue.Empty:
+            raise TimeoutError(f"YouTube Music timed out after {BROWSE_LIMIT} s") from None
+        if isinstance(error, LookupError):
+            raise LookupError(_without_page(error))
+        if error is not None:
+            raise error
+        return found
 
     @staticmethod
     def _or_none(ask_ytmusicapi: Callable):

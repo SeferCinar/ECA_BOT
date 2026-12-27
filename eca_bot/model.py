@@ -50,8 +50,8 @@ class Priority(IntEnum):
 
     NOW = 0
     USER = 1
-    BROWSE = 2  # somebody waits, but no song does
-    PREFETCH = 3
+    PREFETCH = 2
+    BROWSE = 3  # somebody waits, but no song does
     BACKGROUND = 4
 
 

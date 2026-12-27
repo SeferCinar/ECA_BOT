@@ -143,6 +143,9 @@ class _Worker:
 class YouTube:
     """Runs jobs in the worker, at most `slots` at once, the most urgent first.
 
+    Of the jobs that no song or /play waits for only one runs at a time, so that a slot is free
+    when a song has to play.
+
     Belongs to one event loop. State changes only in synchronous methods.
     """
 
@@ -329,9 +332,17 @@ class YouTube:
                 self._starting = True
                 self._spawn(self._start_worker())
         elif not self._worker.ended and not outdated:
-            while self._queue and len(self._running) < self._slots:
+            while self._queue and self._has_room_for(self._queue[0]):
                 self._send(heapq.heappop(self._queue))
         self._update_idle_timer()
+
+    def _has_room_for(self, call: _Call) -> bool:
+        """If there is none for the most urgent job, there is none for the others."""
+        if len(self._running) >= self._slots:
+            return False
+        return call.priority <= Priority.USER or all(
+            other.priority <= Priority.USER for other in self._running.values()
+        )
 
     def _send(self, call: _Call) -> None:
         args = call.args
