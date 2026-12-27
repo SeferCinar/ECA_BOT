@@ -14,7 +14,7 @@ from eca_bot.model import Actor, Job, QueueItem, Requester, Track
 from eca_bot.player.player import Player
 from eca_bot.web import live as live_module
 from eca_bot.web.catalog import Catalog
-from eca_bot.web.interfaces import Guild, Parts
+from eca_bot.web.interfaces import Guild, Parts, VoiceChannel
 from eca_bot.web.live import LIVE
 from eca_bot.web.server import serve
 from eca_bot.web.views import player_view, track_view
@@ -121,7 +121,7 @@ class Site:
         """With `fresh` what comes first stays in `got`."""
         self.watchers.append(Watcher(await self.connect(guild)))
         if not fresh:
-            await self.watchers[-1].rest("voice" if guild else "health")  # comes last
+            await self.watchers[-1].rest("voice")  # comes last
         return self.watchers[-1]
 
     async def end(self):
@@ -363,7 +363,7 @@ async def test_what_changed_is_named(site):
 async def test_other_guild_is_not_shown(site):
     here = await site.watch()
     nowhere = await site.watch(0, fresh=True)
-    assert await nowhere.rest("health") == ["hello", "jobs", "health"]
+    assert await nowhere.rest("voice") == ["hello", "jobs", "health", "voice"]
 
     await site.players[OTHER].attach(FakeOutput())
     site.players[OTHER].add([song("X")])
@@ -378,6 +378,26 @@ async def test_other_guild_is_not_shown(site):
     for watcher in (here, nowhere):
         await until(lambda watcher=watcher: len(watcher.of("event")) >= 2)
         assert [e["kind"] for e in watcher.of("event")] == ["worker_restarted", "setting_changed"]
+
+
+async def test_panel_without_a_guild_hears_of_discord(site):
+    """The bot can be in no guild, so nothing else tells such a panel that Discord is reached."""
+    discord = site.parts.discord
+    discord._guilds.clear()
+    discord.channels = [VoiceChannel(BIG, "Genel", 2, False)]  # of some guild
+    discord.connected = False
+    nowhere = await site.watch(0, fresh=True)
+    nothing = {"type": "voice", "channel": None, "channels": []}
+    assert await nowhere.next("voice") == nothing | {"connected": False}
+    await nowhere.rest("health")
+    for connected in (True, False):
+        discord.connected = connected
+        site.live.refresh(0, "voice")
+        assert await nowhere.next("voice") == nothing | {"connected": connected}
+        assert await nowhere.rest() == []
+
+    site.live.refresh(GUILD, "voice")
+    assert await nowhere.rest() == []
 
 
 # --- Clients ---

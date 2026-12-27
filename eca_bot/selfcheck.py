@@ -151,13 +151,19 @@ def timezone() -> str:
 
 def panel() -> str:
     """The build puts it into the package. It is no part of the source."""
-    page = (STATIC / "index.html").read_text("utf-8")
-    files = sorted(set(re.findall(r"/assets/[^\s\"'<>?#]+", page)))
+    files = _assets_in(STATIC / "index.html")
     if not files:
         raise RuntimeError("the page names no files")
-    if missing := [file for file in files if not (STATIC / file[1:]).is_file()]:
+    for style in [STATIC / file[1:] for file in files if file.endswith(".css")]:
+        if style.is_file():
+            files |= _assets_in(style)  # fonts
+    if missing := [file for file in sorted(files) if not (STATIC / file[1:]).is_file()]:
         raise RuntimeError(f"missing: {', '.join(missing)}")
     return f"{len(files)} files"
+
+
+def _assets_in(file: Path) -> set[str]:
+    return set(re.findall(r"/assets/[^\s\"'<>()?#]+", file.read_text("utf-8")))
 
 
 def data() -> str:

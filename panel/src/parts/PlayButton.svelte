@@ -9,7 +9,7 @@
 </script>
 
 <button
-  class="icon play"
+  class="icon full play"
   aria-label={label}
   title={label}
   disabled={now === "idle" && !live.player?.waiting}
@@ -22,7 +22,5 @@
   .play {
     width: 44px;
     height: 44px;
-    background: var(--ink);
-    color: var(--bg);
   }
 </style>

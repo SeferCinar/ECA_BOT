@@ -99,6 +99,13 @@
     text-decoration: none;
   }
 
+  @media (hover: hover) {
+    button:hover,
+    a:hover {
+      opacity: 0.86;
+    }
+  }
+
   .alert :focus-visible {
     outline-color: var(--strip-ink);
   }

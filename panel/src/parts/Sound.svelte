@@ -27,6 +27,7 @@
       value={player?.volume ?? 0}
       max={live.boot?.max_volume ?? 100}
       disabled={!player}
+      of={live.guild}
       textOf={(value) => `yüzde ${value}`}
       onrelease={(level) => act("volume", { level })}
     />

@@ -48,7 +48,10 @@ export class Live {
   #socket: WebSocket | null = null;
   #retry: Timer | undefined;
   #limit: Timer | undefined; // for the next word of the server
-  #tries = 0;
+  #tries = 0; // to connect
+  #again: Timer | undefined; // for another try to ask, while the connection is good
+  #failures = 0; // of asking
+  #hasGap = false; // something can have changed that the open page was not told
   #openedAt = 0; // 0: there was no word yet
   #heardAt = 0;
   #asked = 0;
@@ -90,6 +93,7 @@ export class Live {
     }
     this.#show(guild);
     if (this.#socket) this.#connect();
+    else this.#hasGap = true; // what the page asks for now will fail
   }
 
   // --- The connection ---
@@ -112,8 +116,15 @@ export class Live {
     this.#expectWord(PATIENCE, () => this.#lose());
   }
 
+  /** Instead of a connection that seems to be dead. */
+  #reconnect(): void {
+    this.#hasGap = true;
+    this.#connect();
+  }
+
   #drop(): void {
     clearTimeout(this.#limit);
+    clearTimeout(this.#again);
     if (!this.#socket) return;
     this.#socket.onmessage = this.#socket.onclose = null;
     this.#socket.close();
@@ -124,10 +135,10 @@ export class Live {
     if (this.#openedAt && Date.now() - this.#openedAt > PROVEN * 1000) this.#tries = 0;
     this.#openedAt = 0;
     this.#drop();
+    this.#hasGap = true;
     this.status = "lost";
-    const pause = PAUSES[Math.min(this.#tries++, PAUSES.length - 1)]!;
     clearTimeout(this.#retry);
-    this.#retry = setTimeout(() => void this.#begin(), pause * 1000);
+    this.#retry = setTimeout(() => void this.#begin(), pauseAfter(this.#tries++));
   }
 
   #expire(): void {
@@ -146,7 +157,7 @@ export class Live {
       clearTimeout(this.#retry);
       void this.#begin();
     } else if (this.#socket && Date.now() - this.#heardAt > SLEPT * 1000) {
-      this.#connect();
+      this.#reconnect();
     }
   }
 
@@ -188,31 +199,34 @@ export class Live {
         break;
     }
     clearTimeout(this.#limit);
-    if (this.player?.state === "playing") this.#expectWord(SILENCE, () => this.#connect());
+    if (this.player?.state === "playing") this.#expectWord(SILENCE, () => this.#reconnect());
   }
 
   #greet(build: string): void {
-    const isFirst = this.status === "connecting";
     this.status = "open";
     this.#openedAt = this.#heardAt;
     this.#compare(build);
-    // Nobody told what changed while there was no connection.
-    if (!isFirst) for (const what of Object.keys(this.changes)) this.changes[what as Types.Change]++;
+    if (this.#hasGap) {
+      for (const what of Object.keys(this.changes)) this.changes[what as Types.Change]++;
+    }
+    this.#hasGap = false;
     // The guilds can have changed between the last answer and this connection.
     void this.#bootstrap();
   }
 
   /** Whether its answer is the latest. Failures are dealt with here. */
   async #bootstrap(): Promise<boolean> {
+    clearTimeout(this.#again);
     const number = ++this.#asked;
     let boot: Types.Bootstrap;
     try {
       boot = await get<Types.Bootstrap>("/bootstrap", PATIENCE);
     } catch (error) {
-      if (number === this.#asked && !(error instanceof SessionExpired)) this.#lose();
+      if (number === this.#asked && !(error instanceof SessionExpired)) this.#failToAsk();
       return false;
     }
     if (number !== this.#asked) return false;
+    this.#failures = 0;
     this.boot = boot;
     this.#compare(boot.build);
     const guild = choiceOf(boot.guilds, this.guild);
@@ -223,17 +237,32 @@ export class Live {
     return true;
   }
 
+  #failToAsk(): void {
+    if (this.#socket) {
+      // The live state still comes, so nothing is wrong that anybody has to know.
+      this.#again = setTimeout(() => void this.#bootstrap(), pauseAfter(this.#failures++));
+    } else if (this.#retry === undefined) {
+      this.#lose();
+    } // else the connection was lost meanwhile, and the next try is planned already
+  }
+
   #compare(build: string): void {
     this.#build ||= build;
     this.outdated = build !== this.#build;
   }
 
-  /** Forget what is about the guild that was shown until now. */
+  /** Forget what is about the guild that was shown until now. Its page is made anew. */
   #show(guild: string): void {
     this.guild = guild;
+    this.#hasGap = false;
     this.player = this.queue = this.voice = null;
     this.events = [];
   }
+}
+
+/** Milliseconds to wait after so many failures before this one. */
+function pauseAfter(failures: number): number {
+  return PAUSES[Math.min(failures, PAUSES.length - 1)]! * 1000;
 }
 
 /** The guild that is shown already, the one that was chosen before, or the first one. */

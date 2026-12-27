@@ -5,7 +5,7 @@
   import { Drag } from "../lib/drag.svelte";
   import { live } from "../lib/live.svelte";
   import { Moves } from "../lib/moves.svelte";
-  import { placeOf, type Move } from "../lib/order";
+  import { besides, placeOf, stepOf, type Move, type Step } from "../lib/order";
   import type { Item } from "../lib/types";
   import Confirm from "./Confirm.svelte";
   import type { MenuEntry } from "./Menu.svelte";
@@ -48,22 +48,25 @@
     if (index >= 0) told = `${waiting[index]!.track.title}: ${index + 1}. sırada`;
   }
 
-  function remove(id: string, index: number) {
-    // Its button goes away. The focus goes on to the next song.
-    const row = list?.children[index + 1] ?? list?.children[index - 1];
+  function remove(id: string) {
+    // Its button goes away. The focus goes on to the song beside it.
+    const next = besides(shown, id);
+    const row = list?.children[shown.findIndex((item) => item.id === next)];
     row?.querySelector<HTMLElement>("button")?.focus();
     void act("remove", { item_id: id });
   }
 
   function entriesOf(id: string): MenuEntry[] {
-    const index = shown.findIndex((item) => item.id === id);
-    const before = (place: number) => () => move({ id, before: shown[place]?.id ?? null });
-    const isFirst = index === 0;
+    // The queue can change while the menu is open, so the place counts when one is chosen.
+    const go = (step: Step) => () => {
+      const next = stepOf(shown, id, step);
+      if (next) move(next);
+    };
     return [
-      { label: "En üste al", disabled: isFirst, onselect: before(0) },
-      { label: "Yukarı", disabled: isFirst, onselect: before(index - 1) },
-      { label: "Aşağı", disabled: index === shown.length - 1, onselect: before(index + 2) },
-      { label: "Kaldır", onselect: () => remove(id, index) },
+      { label: "En üste al", disabled: !stepOf(shown, id, "top"), onselect: go("top") },
+      { label: "Yukarı", disabled: !stepOf(shown, id, "up"), onselect: go("up") },
+      { label: "Aşağı", disabled: !stepOf(shown, id, "down"), onselect: go("down") },
+      { label: "Kaldır", onselect: () => remove(id) },
     ];
   }
 </script>

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { live } from "../lib/live.svelte";
+  import { inLines } from "../lib/shorten";
   import type { PlayerState } from "../lib/types";
   import Cover from "../parts/Cover.svelte";
 
@@ -18,7 +19,8 @@
     <div class="song">
       <div class="cover"><Cover src={track.thumbnail} /></div>
       <div class="words">
-        <h1 dir="auto" title={track.title}>{track.title}</h1>
+        <h1 dir="auto" title={track.title} aria-label={track.title} {@attach inLines(track.title, 3)}
+        ></h1>
         <p class="artist" dir="auto">{track.artist}</p>
         <p class="mute">{(player && STATES[player.state]) ?? ""}</p>
       </div>
@@ -45,18 +47,9 @@
   }
 
   .song h1 {
-    display: -webkit-box;
-    overflow: hidden;
-    /* The lines are lower than their letters. Above there has to be room for the dot of an İ,
-       below for the ends of ş and g; more there would show the dots of a fourth line. */
-    margin-top: -0.15em;
-    padding: 0.15em 0 0.05em;
     font-size: var(--title);
     line-height: 1.02;
     letter-spacing: -0.02em;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 3;
-    line-clamp: 3;
   }
 
   /* A narrow window with the queue beside it. */

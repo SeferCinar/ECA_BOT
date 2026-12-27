@@ -21,6 +21,10 @@
     return track.duration === null ? position : `${position} / ${lengthOf(track.duration)}`;
   });
   let isOpen = $state(false);
+  // Else it would come back when a window gets narrow again, or a phone is turned.
+  $effect(() => {
+    if (!screen.isPhone) isOpen = false;
+  });
 </script>
 
 {#snippet song(details: string)}
@@ -29,11 +33,6 @@
     <b class="line" dir="auto">{track?.title ?? "Hiçbir şey çalmıyor"}</b>
     <span class="line mute digits" dir="auto">{details}</span>
   </span>
-{/snippet}
-
-<!-- When the song changes, a place that somebody was choosing in the old one is forgotten. -->
-{#snippet seek()}
-  {#key player?.current?.id}<Seek />{/key}
 {/snippet}
 
 <section class="bar" aria-label="Çalar">
@@ -57,7 +56,7 @@
     <div class="song">{@render song(track?.artist ?? "")}</div>
     <div class="middle">
       <Controls />
-      {@render seek()}
+      <Seek />
     </div>
     <Sound />
   {/if}
@@ -67,7 +66,7 @@
   <Dialog bind:open={isOpen} label="Çalar" isSheet>
     <div class="all">
       <div class="song">{@render song(track?.artist ?? "")}</div>
-      {@render seek()}
+      <Seek />
       <Controls />
       <Sound />
       <button class="quiet" onclick={() => (isOpen = false)}>Kapat</button>

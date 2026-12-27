@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { Hold } from "../lib/hold.svelte";
+
   interface Props {
     label: string;
     value: number;
@@ -7,9 +9,12 @@
     disabled?: boolean;
     /** What a value means, for screen readers. */
     textOf: (value: number) => string;
+    /** What the value is about, for example the id of the song. If that is another one when the
+     * slider is let go, nothing is sent. */
+    of?: unknown;
     /** Called once, when the slider is let go. Until it is done the slider stays there. */
     onrelease: (value: number) => Promise<unknown>;
-    /** While it is dragged, where it is; then null. */
+    /** Only to read: where it is while it is dragged, else null. */
     held?: number | null;
   }
 
@@ -20,36 +25,33 @@
     step = 1,
     disabled = false,
     textOf,
+    of,
     onrelease,
     held = $bindable(null),
   }: Props = $props();
 
-  const SETTLE = 300; // ms until the live state has what was just set
-
+  let input: HTMLInputElement | null = null;
   let byKey = false; // held down, a key changes the value many times
-  let isSent = true;
-  let sent = 0;
 
-  const shown = $derived(Math.min(held ?? value, max));
+  const hold = new Hold({
+    of: () => of,
+    isHere: () => input?.isConnected ?? false,
+    send: (value) => onrelease(value),
+  });
+  const shown = $derived(Math.min(hold.value ?? value, max));
+  $effect.pre(() => {
+    held = hold.value;
+  });
 
-  function take(event: Event & { currentTarget: HTMLInputElement }) {
-    held = event.currentTarget.valueAsNumber;
-    isSent = false;
-  }
-
-  async function release() {
+  function release() {
     byKey = false;
-    if (isSent || held === null) return;
-    isSent = true;
-    const number = ++sent;
-    await onrelease(held);
-    setTimeout(() => {
-      if (number === sent && isSent) held = null;
-    }, SETTLE);
+    void hold.release();
   }
 </script>
 
+<!-- "change" does not come if it is let go where it was taken. -->
 <input
+  bind:this={input}
   type="range"
   min="0"
   {max}
@@ -59,10 +61,12 @@
   aria-label={label}
   aria-valuetext={textOf(shown)}
   style:--filled="{max > 0 ? (shown / max) * 100 : 0}%"
-  oninput={take}
+  oninput={(event) => hold.take(event.currentTarget.valueAsNumber)}
   onchange={() => byKey || release()}
   onkeydown={() => (byKey = true)}
   onkeyup={release}
+  onpointerup={release}
+  onpointercancel={release}
   onblur={release}
 />
 

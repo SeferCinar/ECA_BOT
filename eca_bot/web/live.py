@@ -28,7 +28,8 @@ EVENT_LIMIT = 200  # that wait for one panel
 CLOSE_SECONDS = 0.1  # for all panels to take the last message; the shutdown gives little time
 
 _STATE = ("player", "queue", "jobs", "health", "voice")  # in the order a new panel gets it
-_OF_THE_BOT = ("jobs", "health", "guilds")  # all else is about one guild
+# All else is only about one guild. "voice" also tells whether Discord is reached.
+_OF_THE_BOT = ("jobs", "health", "voice", "guilds")
 # What the panel has to ask for again after an event of this kind.
 _CHANGES = {
     "playlist_changed": ("playlists",),
@@ -41,7 +42,8 @@ _CHANGES = {
 class Live:
     """The state is sent when it changed, and every event when it happens.
 
-    A panel shows one guild, or with 0 none: then it gets only what is about the bot itself.
+    A panel shows one guild, or with 0 none: then it gets only what is about the bot itself, and
+    a "voice" without channels.
     An event without a guild is for all panels.
     """
 
@@ -233,7 +235,7 @@ class Live:
                 }
             case "voice":
                 discord = parts.discord
-                shown = voice_view(discord.voice_channels(guild_id))
+                shown = voice_view(discord.voice_channels(guild_id) if guild_id else [])
                 return {"connected": discord.connected, **shown}
         raise ValueError(f"unknown part: {part!r}")
 

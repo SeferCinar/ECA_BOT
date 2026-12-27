@@ -170,6 +170,12 @@ a {
   border-radius: 50%;
 }
 
+/* The one that matters most. */
+.icon.full {
+  background: var(--ink);
+  color: var(--bg);
+}
+
 /* A button with words. */
 .pill {
   display: inline-flex;
@@ -198,13 +204,17 @@ a {
 }
 
 @media (hover: hover) {
-  .icon:hover:not(:disabled),
-  .quiet:hover:not(:disabled) {
+  .icon:not(.full):hover:not(:disabled) {
     background: var(--track);
   }
 
+  /* What is filled keeps its colours, or its words would be lost. */
+  .icon.full:hover:not(:disabled),
+  .pill:hover:not(:disabled) {
+    opacity: 0.86;
+  }
+
   .quiet:hover:not(:disabled) {
-    background: none;
     color: var(--ink);
     text-decoration: underline;
   }

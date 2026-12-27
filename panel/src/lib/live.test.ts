@@ -310,3 +310,68 @@ test("does not wait for the pause when the network is back", async () => {
   await pass(0);
   expect(FakeSocket.all).toHaveLength(2);
 });
+
+test("pages of a guild that was just chosen are not told to load again", async () => {
+  await open(bootOf({ guilds: [HOME, OTHER] }));
+  const before = { ...live.changes };
+  live.choose(OTHER.id);
+  socket().receive(HELLO);
+  await pass(0);
+  expect(live.changes).toEqual(before);
+
+  live.choose(HOME.id);
+  socket().drop(); // what the page asked for meanwhile may have failed
+  await pass(1);
+  socket().receive(HELLO);
+  expect(live.changes.playlists).toBe(before.playlists + 1);
+});
+
+test("a guild chosen without a connection is loaded again with the next one", async () => {
+  await open(bootOf({ guilds: [HOME, OTHER] }));
+  const before = { ...live.changes };
+  socket().drop();
+  live.choose(OTHER.id);
+  await pass(1);
+  socket().receive(HELLO);
+  expect(live.changes.playlists).toBe(before.playlists + 1);
+});
+
+test("an answer that fails does not cost a connection that works", async () => {
+  await open();
+  answer = () => html(502);
+  socket().receive({ type: "changed", what: "guilds" });
+  await pass(0);
+  expect(live.status).toBe("open");
+  await pass(1); // asks again after 1, 2, 5... seconds
+  expect(live.status).toBe("open");
+  answer = () => json(bootOf({ guilds: [HOME, OTHER] }));
+  await pass(2);
+  expect(live.boot?.guilds).toHaveLength(2);
+  expect(FakeSocket.all).toHaveLength(1);
+  const asked = fetch.mock.calls.length;
+  await pass(60);
+  expect(fetch.mock.calls.length).toBe(asked);
+});
+
+test("a login page after such a failure still means expired", async () => {
+  await open();
+  answer = () => html(502);
+  socket().receive({ type: "changed", what: "guilds" });
+  await pass(0);
+  answer = redirect;
+  await pass(1);
+  expect(live.status).toBe("expired");
+  expect(socket().closed).toBe(true);
+});
+
+test("an answer that fails after the connection is lost changes no pause", async () => {
+  await open();
+  let respond = (_: Response) => {};
+  answer = () => new Promise((resolve) => (respond = resolve));
+  socket().receive({ type: "changed", what: "guilds" });
+  socket().drop();
+  respond(html(502));
+  answer = () => json(bootOf());
+  await pass(1);
+  expect(FakeSocket.all).toHaveLength(2);
+});

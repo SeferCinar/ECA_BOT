@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { movedTo, placeOf, shiftOf, targetOf, withMove } from "./order";
+import { besides, movedTo, placeOf, shiftOf, stepOf, targetOf, withMove } from "./order";
 
 const listOf = (ids: string) => [...ids].map((id) => ({ id }));
 const idsOf = (list: { id: string }[]) => list.map((item) => item.id).join("");
@@ -51,4 +51,38 @@ test("the place of a drop when others changed the queue meanwhile", () => {
   expect(place("abc", 0, 1, "axy")).toEqual({ id: "a", before: null });
   // The dragged one is gone. It is sent all the same: the server says why not.
   expect(place("abc", 0, 1, "bc")).toEqual({ id: "a", before: "c" });
+});
+
+test("one step", () => {
+  const list = listOf("abcd");
+  expect(stepOf(list, "c", "top")).toEqual({ id: "c", before: "a" });
+  expect(stepOf(list, "c", "up")).toEqual({ id: "c", before: "b" });
+  expect(stepOf(list, "b", "down")).toEqual({ id: "b", before: "d" });
+  expect(stepOf(list, "c", "down")).toEqual({ id: "c", before: null });
+});
+
+test("a step counts from where the song is now, not from where the menu was opened", () => {
+  // The menu of "c" was opened in "abcd", then "a" began to play.
+  const list = listOf("bcd");
+  expect(idsOf(withMove(list, stepOf(list, "c", "down")!))).toBe("bdc");
+  expect(idsOf(withMove(list, stepOf(list, "c", "up")!))).toBe("cbd");
+});
+
+test("no step beyond the ends, where the song can have come meanwhile", () => {
+  expect(stepOf(listOf("cd"), "c", "up")).toBeNull();
+  expect(stepOf(listOf("cd"), "c", "top")).toBeNull();
+  expect(stepOf(listOf("bc"), "c", "down")).toBeNull();
+});
+
+test("a step of a song that is gone is for the server to refuse", () => {
+  for (const step of ["top", "up", "down"] as const) {
+    expect(stepOf(listOf("ab"), "x", step)).toEqual({ id: "x", before: null });
+  }
+});
+
+test("where the focus goes when an entry is taken away", () => {
+  expect(besides(listOf("abc"), "b")).toBe("c");
+  expect(besides(listOf("abc"), "c")).toBe("b");
+  expect(besides(listOf("c"), "c")).toBeNull();
+  expect(besides(listOf("ab"), "x")).toBeNull();
 });

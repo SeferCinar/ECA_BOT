@@ -9,6 +9,7 @@
   import Soon from "./pages/Soon.svelte";
   import Alerts from "./parts/Alerts.svelte";
   import Backdrop from "./parts/Backdrop.svelte";
+  import { dialogs } from "./parts/Dialog.svelte";
   import GuildPicker from "./parts/GuildPicker.svelte";
   import Nav from "./parts/Nav.svelte";
   import PlayerBar from "./parts/PlayerBar.svelte";
@@ -74,7 +75,8 @@
     <PlayerBar />
   {/if}
 </div>
-<Toasts />
+<!-- An open dialog has them itself, only there they can be seen and closed. -->
+{#if !dialogs.areOpen}<Toasts />{/if}
 
 <style>
   .app {

@@ -1,5 +1,17 @@
+<script lang="ts" module>
+  // The dialogs that are open, the topmost last. All else on the page is dead meanwhile.
+  let stack = $state.raw<symbol[]>([]);
+
+  export const dialogs = {
+    get areOpen() {
+      return stack.length > 0;
+    },
+  };
+</script>
+
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { untrack, type Snippet } from "svelte";
+  import Toasts from "./Toasts.svelte";
 
   interface Props {
     /** Set it to true to open the dialog. Closing sets it back. */
@@ -13,6 +25,13 @@
   let { open = $bindable(), label, isSheet = false, children }: Props = $props();
   let dialog = $state<HTMLDialogElement>();
   let content = $state<HTMLElement>();
+
+  const self = Symbol();
+  $effect(() => {
+    if (!open) return;
+    stack = [...untrack(() => stack), self];
+    return () => (stack = stack.filter((other) => other !== self));
+  });
 
   // Escape closes it, and the focus goes back to where it was: the browser does both, but the
   // latter only if the dialog is closed before it is taken away.
@@ -37,6 +56,7 @@
 >
   {#if open}
     <div bind:this={content} class="content" tabindex="-1">{@render children()}</div>
+    {#if stack.at(-1) === self}<Toasts atTop />{/if}
   {/if}
 </dialog>
 

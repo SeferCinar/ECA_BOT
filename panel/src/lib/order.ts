@@ -48,3 +48,22 @@ export function placeOf(seen: Entry[], from: number, to: number, now: Entry[]): 
   const behind = wanted.slice(0, to).findLast((entry) => placeNow(entry) >= 0);
   return { id, before: (behind && others[placeNow(behind) + 1]?.id) ?? null };
 }
+
+export type Step = "top" | "up" | "down";
+
+/** Moves the entry `id` from where it is in `list`; null if it cannot go further. One that is gone
+ * gets a move all the same: the server says why it is refused. */
+export function stepOf(list: Entry[], id: string, step: Step): Move | null {
+  const index = list.findIndex((entry) => entry.id === id);
+  if (index < 0) return { id, before: null };
+  if (index === (step === "down" ? list.length - 1 : 0)) return null;
+  const place = { top: 0, up: index - 1, down: index + 2 }[step];
+  return { id, before: list[place]?.id ?? null };
+}
+
+/** The entry after `id`, or else the one before it: where to go on when it is taken away. */
+export function besides(list: Entry[], id: string): string | null {
+  const index = list.findIndex((entry) => entry.id === id);
+  if (index < 0) return null;
+  return (list[index + 1] ?? list[index - 1])?.id ?? null;
+}

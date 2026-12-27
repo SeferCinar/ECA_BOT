@@ -2,10 +2,13 @@
   import { dismiss, toasts } from "../lib/toasts.svelte";
   import Icon from "./Icon.svelte";
   import Text from "./Text.svelte";
+
+  /** In a dialog they are at the top: a sheet has its controls at the bottom. */
+  let { atTop = false }: { atTop?: boolean } = $props();
 </script>
 
 <!-- It is always there: screen readers only tell what is added to a place that they know. -->
-<div class="toasts" role="log" aria-label="Bildirimler">
+<div class={["toasts", atTop && "top"]} role="log" aria-label="Bildirimler">
   {#each toasts.shown as toast (toast.id)}
     <div class="toast">
       <p><Text text={toast.text} /></p>
@@ -56,5 +59,10 @@
     .toasts {
       bottom: calc(var(--bar) + 66px + env(safe-area-inset-bottom));
     }
+  }
+
+  .toasts.top {
+    top: calc(14px + env(safe-area-inset-top));
+    bottom: auto;
   }
 </style>

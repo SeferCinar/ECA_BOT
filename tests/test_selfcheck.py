@@ -53,8 +53,13 @@ def test_panel_has_all_files_of_its_page(monkeypatch, tmp_path):
     (tmp_path / "assets/a-1.js").touch()
     with pytest.raises(RuntimeError, match="missing: /assets/b-2.css"):
         selfcheck.CHECKS["panel"]()
-    (tmp_path / "assets/b-2.css").touch()
-    assert selfcheck.CHECKS["panel"]() == "2 files"
+    style = tmp_path / "assets/b-2.css"
+    style.write_text("a{src:url(/assets/c-3.woff2) format('woff2')}b{src:url(\"/assets/d.svg\")}")
+    (tmp_path / "assets/d.svg").touch()
+    with pytest.raises(RuntimeError, match="missing: /assets/c-3.woff2$"):  # a font
+        selfcheck.CHECKS["panel"]()
+    (tmp_path / "assets/c-3.woff2").touch()
+    assert selfcheck.CHECKS["panel"]() == "4 files"
 
 
 # disnake brings the library only for Windows.
