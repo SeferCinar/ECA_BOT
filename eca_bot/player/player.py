@@ -528,7 +528,7 @@ class Player:
             else:
                 self._state = State.PREPARING
                 if load is not None:
-                    self._loads.current = load
+                    self._loads.go_on_with(load)
                 else:
                     self._loads.start(item, play.position)
 

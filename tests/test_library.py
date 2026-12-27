@@ -419,6 +419,8 @@ async def test_sources_ask_the_right_one(music, library):
     other = Track("yt:x", "X")
     assert await sources.resolve(other, Priority.PREFETCH, "op") == stream_of(other)
     assert youtube.calls == [("yt:x", Priority.PREFETCH, "op")]
+    sources.hurry(other)
+    assert youtube.hurried == ["yt:x"]
     youtube.radios["x"] = [other]
     assert await sources.related("x", 7) == [other]
 

@@ -53,6 +53,11 @@ class Loads:
         self.current = Load(item, start)
         self.begin(self.current)
 
+    def go_on_with(self, load: Load) -> None:
+        """The song that `load` was started for in advance is the current one now."""
+        self.current = load
+        self._resolver.hurry(load.item.track)  # it may still wait for its address
+
     def begin(self, load: Load) -> None:
         load.task = asyncio.get_running_loop().create_task(self._load(load))
 

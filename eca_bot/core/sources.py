@@ -28,5 +28,8 @@ class Sources:
         # Never kept for later: whoever owns the folder can change it at any time.
         return Stream(str(path), {}, track, expires_at=0.0)
 
+    def hurry(self, track: Track) -> None:
+        self._youtube.hurry(track)  # it has no job for a file
+
     async def related(self, video_id: str, limit: int) -> list[Track]:
         return await self._youtube.related(video_id, limit)

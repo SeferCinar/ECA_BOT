@@ -719,6 +719,37 @@ async def test_raised_job_gets_the_free_slot(start, tmp_path):
     await asyncio.gather(*browsing)
 
 
+async def test_hurry_raises_a_waiting_job(start, tmp_path):
+    youtube = start()
+    browsing = await hold_browsing(youtube, tmp_path / "go")
+    waiting = await ask(youtube, "a", Priority.PREFETCH, "a")
+    youtube.hurry(song("other"))  # nobody asked for it
+    assert running(youtube) == ["find"]
+    youtube.hurry(song("a"))
+    assert (await waiting).track.title == "a"
+    youtube.hurry(song("a"))  # over already
+    assert running(youtube) == ["find"]
+    (tmp_path / "go").touch()
+    await asyncio.gather(*browsing)
+    assert [kind for kind, _ in resolves(youtube)] == [
+        "youtube_job_started",
+        "youtube_job_finished",
+    ]
+
+
+async def test_hurry_starts_no_second_job(start, tmp_path):
+    youtube = start()
+    title = f"wait-for:{tmp_path / 'go'}"
+    task = await ask(youtube, title, Priority.PREFETCH, "a")
+    await wait_until(lambda: youtube.jobs)
+    youtube.hurry(song(title))
+    await asyncio.sleep(0.05)
+    assert running(youtube) == ["a"] and not youtube._queue
+    (tmp_path / "go").touch()
+    assert (await task).track.title == title
+    assert [op for _, op in resolves(youtube)] == ["a", "a"]
+
+
 async def test_song_that_became_urgent_does_not_hold_up_the_others(start, tmp_path):
     """While it runs as an urgent job, one of the others may run next to it."""
     youtube = start()

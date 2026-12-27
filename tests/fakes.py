@@ -128,6 +128,7 @@ class FakeResolver:
     def __init__(self):
         self.results = {}
         self.calls = []
+        self.hurried = []
         self.radios = {}
         self.searches = []
 
@@ -139,6 +140,9 @@ class FakeResolver:
         if isinstance(result, Exception):
             raise result
         return result or stream_of(track)
+
+    def hurry(self, track):
+        self.hurried.append(track.key)
 
     async def related(self, video_id, limit):
         self.searches.append((video_id, limit))

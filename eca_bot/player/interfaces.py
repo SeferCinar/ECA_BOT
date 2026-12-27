@@ -34,4 +34,7 @@ class Output(Protocol):
 
 class Resolver(Protocol):
     async def resolve(self, track: Track, priority: Priority, op: str | None) -> Stream: ...
+    def hurry(self, track: Track) -> None:
+        """If a resolve() for this song is going on, it has priority NOW from here on."""
+
     async def related(self, video_id: str, limit: int) -> list[Track]: ...

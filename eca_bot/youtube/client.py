@@ -206,6 +206,13 @@ class YouTube:
         args = {"track": asdict(track)}
         return await self._run("resolve", args, convert, priority, op, key=track.key)
 
+    def hurry(self, track: Track) -> None:
+        """This song has to play now: raise its unfinished resolve() job, if there is one."""
+        call = self._find(track.key)
+        if call is not None and call.priority > Priority.NOW:
+            self._raise_priority(call, Priority.NOW)
+            self._pump()
+
     async def search(self, query: str, limit: int = 5) -> list[Track]:
         return await self._run("search", {"query": query, "limit": limit}, _tracks)
 
