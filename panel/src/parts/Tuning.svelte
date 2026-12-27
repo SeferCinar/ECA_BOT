@@ -1,10 +1,10 @@
 <script lang="ts">
   import { act } from "../lib/act";
+  import { fadeOf } from "../lib/format";
   import { live } from "../lib/live.svelte";
   import Slider from "./Slider.svelte";
 
   const player = $derived(live.player);
-  const textOf = (seconds: number) => (seconds ? `${seconds} sn` : "kapalı");
   let held = $state<number | null>(null);
 </script>
 
@@ -16,12 +16,12 @@
         label="Şarkı geçişi"
         value={player.crossfade}
         max={live.boot?.max_crossfade ?? player.crossfade}
-        {textOf}
+        textOf={fadeOf}
         of={live.guild}
         onrelease={(seconds) => act("crossfade", { seconds })}
         bind:held
       />
-      <span class="digits">{textOf(held ?? player.crossfade)}</span>
+      <span class="digits">{fadeOf(held ?? player.crossfade)}</span>
     </div>
     <button
       class={["pill", player.normalize && "on"]}

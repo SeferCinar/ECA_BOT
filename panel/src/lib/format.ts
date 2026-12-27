@@ -42,6 +42,18 @@ export function spanOf(seconds: number): string {
   return `${large} ${units[0]}${small ? ` ${small} ${units[1]}` : ""}`;
 }
 
+/** The size of a file: "812 B", "2,1 KB", "1 MB". */
+export function sizeOf(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 ** 2) return `${NUMBER.format(bytes / 1024)} KB`;
+  return `${NUMBER.format(bytes / 1024 ** 2)} MB`;
+}
+
+/** How long two songs overlap. */
+export function fadeOf(seconds: number): string {
+  return seconds ? `${seconds} sn` : "kapalı";
+}
+
 /** "bugün", "dün" or "25 Ara", where this browser is. `now` is now.today for a time that the bot
  * tells. */
 export function dayOf(moment: number, now: number): string {

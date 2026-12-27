@@ -3,6 +3,7 @@
   import { whenOf } from "../lib/format";
   import { live } from "../lib/live.svelte";
   import { now } from "../lib/now.svelte";
+  import { go } from "../lib/route.svelte";
   import { screen } from "../lib/screen.svelte";
   import Text from "./Text.svelte";
 
@@ -15,6 +16,14 @@
   $effect(() => {
     if (!alerts.length) isOpen = false; // the next problem is another one
   });
+
+  /** A link to the address that is open does nothing by itself, but its place can be far away. */
+  function follow(event: MouseEvent & { currentTarget: HTMLAnchorElement }) {
+    const { hash } = event.currentTarget;
+    if (location.hash !== hash || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    go(hash, true);
+  }
 </script>
 
 <div class="alerts" role="status">
@@ -35,7 +44,9 @@
         {#if alert.reload}
           <button class="full" onclick={() => location.reload()}>{alert.reload}</button>
         {/if}
-        {#if alert.link}<a class="full" href={alert.link.href}>{alert.link.label}</a>{/if}
+        {#if alert.link}
+          <a class="full" href={alert.link.href} onclick={follow}>{alert.link.label}</a>
+        {/if}
       </div>
     </div>
   {/each}

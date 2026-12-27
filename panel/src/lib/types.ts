@@ -51,7 +51,16 @@ export interface Health {
   problem: string | null;
   since: number | null;
   text: string | null;
-  cookies: { present: boolean; changed_at: number | null };
+  cookies: Cookies;
+}
+
+/** The cookie file. Its content never leaves the bot. */
+export interface Cookies {
+  present: boolean;
+  /** In seconds. */
+  changed_at: number | null;
+  /** Null if nothing is known. Whether YouTube takes a usable one, `problem` tells. */
+  state: "missing" | "useless" | "no login" | "untested" | "usable" | null;
 }
 
 export interface VoiceChannel {
@@ -97,6 +106,52 @@ export interface Bootstrap {
   loops: Loop[];
   max_volume: number;
   max_crossfade: number;
+  /** The largest file that can be uploaded, in bytes. */
+  max_upload: number;
+  version: string;
+  /** In seconds, by the clock of the bot. */
+  started_at: number;
+}
+
+/** The settings by the names that eca_bot/core/settings.py gives them. */
+export interface Values {
+  volume: number;
+  crossfade: number;
+  normalize: boolean;
+  autoplay: boolean;
+  loop: Loop;
+  filter: string | null;
+  leave_after: number;
+  leave_channel: string | null;
+  leave_message: string;
+  card_channel: string | null;
+  alert_channel: string | null;
+  alert_user: string | null;
+  timezone: string;
+  log_days: number;
+}
+
+export type SettingKey = keyof Values;
+
+export interface TextChannel {
+  id: string;
+  name: string;
+  /** Whether the bot may write there. */
+  writable: boolean;
+  /** Whether it may also send the card there. */
+  embeds: boolean;
+}
+
+export interface SettingsView {
+  values: Values;
+  names: Record<SettingKey, string>;
+  /** Those that are the same for all servers. */
+  of_the_bot: SettingKey[];
+  /** For texts their length. */
+  bounds: Partial<Record<SettingKey, { min: number; max: number }>>;
+  text_channels: TextChannel[];
+  /** Those who have added songs. */
+  people: { id: string; name: string }[];
 }
 
 /** Something that YouTube Music shows. The same one can come twice in one answer. */

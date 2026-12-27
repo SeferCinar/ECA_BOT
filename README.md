@@ -92,8 +92,10 @@ da yalnızca yazan görür.
 
 ### YouTube çerezi ve uyarılar
 
-Çerezleri YouTube'da oturum açıkken Netscape biçiminde (`cookies.txt`) dışa aktar. İki yolu var, ikisinde
-de yeniden başlatma gerekmez:
+Çerezleri YouTube'da oturum açıkken Netscape biçiminde (`cookies.txt`) dışa aktar. Bunu
+Firefox'ta ya da gizli bir pencerede yap, sonra oturumdan çıkmadan pencereyi kapat: açık kalırsa
+YouTube çerezleri yeniler, dosya eskir. Dosyayı bota vermenin iki yolu var, ikisinde de yeniden
+başlatma gerekmez:
 
 - **Panelden:** Ayarlar → YouTube çerezi bölümünden yükle. Bot dosyayı hemen dener ve sonucu yazar.
   YouTube çerezleri geçersiz sayarsa eskisini kullanmaya devam eder. En fazla 1 MB.

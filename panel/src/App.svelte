@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack, type Component } from "svelte";
+  import { upload } from "./lib/cookies.svelte";
   import { live } from "./lib/live.svelte";
   import { runClock } from "./lib/now.svelte";
   import { pressOnce } from "./lib/press";
@@ -13,7 +14,7 @@
   import Play from "./pages/Play.svelte";
   import Playlist from "./pages/Playlist.svelte";
   import Playlists from "./pages/Playlists.svelte";
-  import Soon from "./pages/Soon.svelte";
+  import Settings from "./pages/Settings.svelte";
   import Alerts from "./parts/Alerts.svelte";
   import Asks from "./parts/Asks.svelte";
   import Backdrop from "./parts/Backdrop.svelte";
@@ -34,11 +35,12 @@
     playlist: Playlist,
     history: History,
     logs: Logs,
-    settings: Soon,
+    settings: Settings,
     more: More,
   };
 
   runClock();
+  $effect(() => upload.look()); // whatever page is open
 
   const Open = $derived(pages[route.page]);
   const hasGuild = $derived(live.guild !== "0");
@@ -86,9 +88,9 @@
           {#if !screen.isPhone}<Jobs />{/if}
         {/if}
       {/key}
-    {:else if live.boot && route.page === "logs"}
-      <!-- They tell why there is no server. -->
-      <Logs />
+    {:else if live.boot && (route.page === "logs" || route.page === "settings")}
+      <!-- They tell why there is no server, and the cookies are for all. -->
+      <Open />
     {:else if live.boot && live.discord}
       <h1>Bot hiçbir sunucuda değil</h1>
       <p>Botu Discord sunucuna davet et, panel kendiliğinden açılır.</p>

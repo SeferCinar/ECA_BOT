@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { ApiError, get, onExpired, send, SessionExpired } from "./api";
+import { ApiError, get, onExpired, send, SessionExpired, Unanswered, upload } from "./api";
 import { html, json, redirect } from "./testing";
 
 const answers = (response: Response | Error) => {
@@ -35,6 +35,29 @@ test("the page of a proxy is no session that ended", async () => {
     expect(error).toBeInstanceOf(ApiError);
     expect(error).toHaveProperty("message", expect.stringMatching(/^Bota ulaşılamıyor/));
   }
+});
+
+test("only the bot itself answers", async () => {
+  for (const response of [new TypeError("cut"), html(524), html(502)]) {
+    answers(response);
+    await expect(send("/x")).rejects.toBeInstanceOf(Unanswered);
+  }
+  for (const status of [400, 413, 500]) {
+    answers(json({ error: "x" }, status));
+    await expect(send("/x")).rejects.not.toBeInstanceOf(Unanswered);
+  }
+});
+
+test("a file is sent as it is, nobody reads it", async () => {
+  const fetch = answers(json({ text: "ok" }));
+  const file = new File(["geheim"], "cookies.txt");
+  const read = [vi.spyOn(file, "text"), vi.spyOn(file, "arrayBuffer"), vi.spyOn(file, "stream")];
+  expect(await upload("/cookies", file)).toEqual({ text: "ok" });
+  const [address, options] = fetch.mock.calls[0]!;
+  expect(address).toBe("/api/cookies");
+  expect(options).toMatchObject({ method: "POST", redirect: "manual" });
+  expect(options.body).toBe(file);
+  for (const way of read) expect(way).not.toHaveBeenCalled();
 });
 
 test("a login page means expired, and is told", async () => {

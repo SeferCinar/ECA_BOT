@@ -35,6 +35,9 @@ const bootOf = (changes: Partial<Bootstrap> = {}): Bootstrap => ({
   filters: [],
   loops: ["off", "song", "queue"],
   max_volume: 100,
+  max_upload: 1024,
+  version: "2",
+  started_at: 0,
   max_crossfade: 12,
   ...changes,
 });

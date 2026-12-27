@@ -2,6 +2,7 @@
   import { Hold } from "../lib/hold.svelte";
 
   interface Props {
+    id?: string;
     label: string;
     value: number;
     max: number;
@@ -19,6 +20,7 @@
   }
 
   let {
+    id,
     label,
     value,
     max,
@@ -52,6 +54,7 @@
 <!-- "change" does not come if it is let go where it was taken. -->
 <input
   bind:this={input}
+  {id}
   type="range"
   min="0"
   {max}

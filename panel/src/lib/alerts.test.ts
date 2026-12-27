@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { alertsOf } from "./alerts";
 
 const fine = { status: "open", outdated: false, guild: "1", discord: true, health: null } as const;
-const cookies = { present: true, changed_at: null };
+const cookies = { present: true, changed_at: null, state: null };
 const health = { problem: "cookies", since: 5, text: "🍪 Geçersiz.", cookies };
 const titles = (state: Partial<Parameters<typeof alertsOf>[0]>) =>
   alertsOf({ ...fine, ...state }).map(({ id }) => id);

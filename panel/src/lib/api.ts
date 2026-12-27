@@ -11,6 +11,10 @@ export class ApiError extends Error {
   }
 }
 
+/** Nobody knows what became of the request: the connection was cut, or a proxy answered in place
+ * of the bot. It may do it all the same. */
+export class Unanswered extends ApiError {}
+
 /** Cloudflare wants a new login. Only loading the page again leads there. */
 export class SessionExpired extends Error {}
 
@@ -35,6 +39,11 @@ export function send<T>(path: string, body?: object, method = "POST"): Promise<T
   return ask<T>(path, { method, headers, body: JSON.stringify(body) });
 }
 
+/** The file goes from the disk into the request, nothing here reads it. */
+export function upload<T>(path: string, file: File): Promise<T> {
+  return ask<T>(path, { method: "POST", headers: { "Content-Type": "text/plain" }, body: file });
+}
+
 async function ask<T>(path: string, options: RequestInit): Promise<T> {
   let response: Response;
   let answer: unknown;
@@ -43,14 +52,14 @@ async function ask<T>(path: string, options: RequestInit): Promise<T> {
     response = await fetch(`/api${path}`, { ...options, redirect: "manual" });
     answer = isJson(response) ? await response.json() : undefined;
   } catch {
-    throw new ApiError(UNREACHABLE);
+    throw new Unanswered(UNREACHABLE);
   }
   if (isLogin(response)) {
     tellExpired();
     throw new SessionExpired("Oturumun süresi doldu.");
   }
   // Without JSON it was not the bot that answered, but the proxy in front of it.
-  if (answer === undefined) throw new ApiError(UNREACHABLE);
+  if (answer === undefined) throw new Unanswered(UNREACHABLE);
   if (!response.ok) throw new ApiError(errorIn(answer) ?? UNREACHABLE, response.status < 500);
   return answer as T;
 }

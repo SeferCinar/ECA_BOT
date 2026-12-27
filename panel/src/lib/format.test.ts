@@ -1,11 +1,20 @@
 import { expect, test } from "vitest";
-import { addedBy, clockOf, lengthOf, spanOf, timeOf, whenOf } from "./format";
+import { addedBy, clockOf, lengthOf, sizeOf, spanOf, timeOf, whenOf } from "./format";
 
 test("lengths", () => {
   expect(lengthOf(0)).toBe("0:00");
   expect(lengthOf(90.9)).toBe("1:30");
   expect(lengthOf(7100)).toBe("1:58:20");
   expect(lengthOf(-3)).toBe("0:00");
+});
+
+test("sizes of files", () => {
+  expect([812, 2150, 1024 ** 2, 1.5 * 1024 ** 2].map(sizeOf)).toEqual([
+    "812 B",
+    "2,1 KB",
+    "1 MB",
+    "1,5 MB",
+  ]);
 });
 
 test("times of day", () => {
