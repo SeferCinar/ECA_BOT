@@ -35,7 +35,17 @@ const NAMES: Record<string, string> = {
   told: "Haber verildi",
 };
 /** Numbers and keys that say nothing to people, and what the message has in better words. */
-const HIDDEN = ["requester_id", "user_id", "by_id", "song", "action", "name", "key", "value"];
+const HIDDEN = [
+  "requester_id",
+  "user_id",
+  "by_id",
+  "song",
+  "action",
+  "name",
+  "key",
+  "value",
+  "upload",
+];
 
 const PROBLEMS = {
   cookies: "çerezler geçersiz",

@@ -95,6 +95,7 @@ export const TOPICS = {
       "youtube_recovered",
       "youtube_news_posted",
       "youtube_news_withdrawn",
+      "cookies_received",
       "cookies_changed",
       "worker_restarted",
     ],

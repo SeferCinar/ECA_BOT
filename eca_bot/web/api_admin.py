@@ -1,5 +1,6 @@
 """The settings, the log and the cookies of YouTube."""
 
+import re
 from typing import Any
 
 from aiohttp import web
@@ -34,6 +35,9 @@ _BOUNDS = {
 }
 _CHANNELS = ("leave_channel", "card_channel", "alert_channel")
 _IDS = (*_CHANNELS, "alert_user")  # as text, like all ids
+
+# Chosen by the panel for each upload. It comes back in the events about it.
+_UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
 
 _REST_CHANGED = "Diğer ayarlar değişti."
 _TOO_LARGE = "❌ Dosya çok büyük! (en fazla 1 MB)"
@@ -147,12 +151,18 @@ async def _events(request: web.Request) -> web.Response:
 async def _upload_cookies(request: web.Request) -> web.Response:
     """The body is the file. It is the login of an account, so nothing of it may be told on."""
     parts = request.app[PARTS]
+    upload = request.headers.get("X-Upload-Id", "")
+    about = {"upload": upload} if _UPLOAD_ID.fullmatch(upload) else {}
     try:
         body = await request.read()
     except web.HTTPRequestEntityTooLarge:  # over 1 MB, as for every request
         body = None
-    with parts.commands.recorded("cookies", BOT, actor_of(request)):
+    with parts.commands.recorded("cookies", BOT, actor_of(request), **about):
         if body is None:
             raise Refused(413, _TOO_LARGE)
+        # Trying it can take longer than the panel gets to wait for the answer.
+        parts.commands.bus.emit(
+            "cookies_received", "🍪 Çerez dosyası alındı.", level="debug", guild_id=BOT, **about
+        )
         text = await parts.health.replace_cookies(body.decode("utf-8-sig", "replace"))
     return web.json_response({"text": text})

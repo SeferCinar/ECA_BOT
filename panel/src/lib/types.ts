@@ -60,7 +60,7 @@ export interface Cookies {
   /** In seconds. */
   changed_at: number | null;
   /** Null if nothing is known. Whether YouTube takes a usable one, `problem` tells. */
-  state: "missing" | "useless" | "no login" | "untested" | "usable" | null;
+  state: "missing" | "useless" | "no login" | "unproven" | "usable" | null;
 }
 
 export interface VoiceChannel {

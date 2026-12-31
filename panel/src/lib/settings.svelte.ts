@@ -1,6 +1,6 @@
 // The settings of the server that is shown, and changing them one by one.
 
-import { get, send } from "./api";
+import { get, send, Unanswered } from "./api";
 import { live } from "./live.svelte";
 import { Question } from "./question.svelte";
 import { fail, textOf } from "./toasts.svelte";
@@ -36,12 +36,16 @@ export class Field<K extends SettingKey = SettingKey> {
   step = $state<"saving" | "saved" | null>(null);
   /** Why the last change was not saved. */
   failure = $state<string | null>(null);
+  /** The text that was not saved, if it is one that is too much to type again. */
+  unsaved = $state<string | null>(null);
 
   /** What somebody wants it to be. Text can also be something that the server will refuse. */
   #wanted = $state.raw<{ value: Values[K] | string } | null>(null);
   #saving: Promise<void> | null = null;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #rows = 0;
+  /** What was sent, if nobody knows whether it was saved: there was no answer. */
+  #doubtful = $state.raw<{ value: Values[K] | string } | null>(null);
 
   constructor(
     readonly guild: string,
@@ -56,7 +60,7 @@ export class Field<K extends SettingKey = SettingKey> {
 
   /** Done when it is saved or refused. */
   set(value: Values[K] | string): Promise<void> {
-    this.failure = null;
+    this.#forget();
     if (value === this.value) return this.#saving ?? Promise.resolve();
     clearTimeout(this.#timer);
     this.#wanted = { value };
@@ -69,8 +73,26 @@ export class Field<K extends SettingKey = SettingKey> {
     this.#rows++;
     return () => {
       this.#rows--;
-      this.failure = null;
+      if (this.unsaved === null) this.#forget();
     };
+  }
+
+  /** For an $effect of the row: a change without an answer may turn out to be saved. */
+  settle(): void {
+    if (this.#doubtful && this.#isSaved(this.#doubtful.value)) this.#forget();
+  }
+
+  /** Show what is saved in place of what was not. */
+  restore(): void {
+    if (this.unsaved !== null) this.#forget();
+  }
+
+  #isSaved(value: Values[K] | string): boolean {
+    return this.guild === live.guild && savedOf(this.key) === value;
+  }
+
+  #forget(): void {
+    this.failure = this.unsaved = this.#doubtful = null;
   }
 
   async #save(): Promise<void> {
@@ -90,10 +112,15 @@ export class Field<K extends SettingKey = SettingKey> {
     } while (this.#wanted !== sent); // changed again meanwhile
     this.#saving = null;
 
-    if (error) {
+    const isLost = error instanceof Unanswered;
+    if (error && !(isLost && this.#isSaved(sent.value))) {
       this.#wanted = this.step = null;
-      if (this.#rows) this.failure = textOf(error);
-      else fail(error);
+      if (this.key === "leave_message") this.unsaved = `${sent.value}`;
+      if (this.#rows || this.unsaved !== null) {
+        this.failure = textOf(error);
+        this.#doubtful = isLost ? sent : null;
+      }
+      if (!this.#rows) fail(error);
       return;
     }
     this.step = "saved";

@@ -40,8 +40,9 @@ export function send<T>(path: string, body?: object, method = "POST"): Promise<T
 }
 
 /** The file goes from the disk into the request, nothing here reads it. */
-export function upload<T>(path: string, file: File): Promise<T> {
-  return ask<T>(path, { method: "POST", headers: { "Content-Type": "text/plain" }, body: file });
+export function upload<T>(path: string, file: File, more: Record<string, string>): Promise<T> {
+  const headers = { "Content-Type": "text/plain", ...more };
+  return ask<T>(path, { method: "POST", headers, body: file });
 }
 
 async function ask<T>(path: string, options: RequestInit): Promise<T> {

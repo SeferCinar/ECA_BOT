@@ -20,22 +20,26 @@
 
   const draft = new Draft();
   const bounds = $derived(settings.answer?.bounds[key]);
-  const savedIn = (field: Field<Key>) => `${field.value ?? ""}`;
+  const shownIn = (field: Field<Key>) => field.unsaved ?? `${field.value ?? ""}`;
 
   const shared = (id: string, about: string) =>
     ({ id, "aria-describedby": about, autocomplete: "off", enterkeyhint: "done" }) as const;
 
-  function save(field: Field<Key>) {
-    const text = draft.finish(savedIn(field));
+  /** `unsaved`: what to try again if nothing else was typed. */
+  function save(field: Field<Key>, unsaved: string | null = null) {
+    const text = draft.finish(shownIn(field)) ?? unsaved;
     if (text !== null) void field.set(inputOf(text, settings.answer?.values[key]));
   }
 
   function press(event: KeyboardEvent, field: Field<Key>) {
     if (event.isComposing) return;
-    if (event.key === "Escape") draft.drop();
+    if (event.key === "Escape") {
+      draft.drop();
+      field.restore();
+    }
     if (event.key !== "Enter" || (isLong && event.shiftKey)) return;
     event.preventDefault();
-    save(field);
+    save(field, field.unsaved);
   }
 
   /** A field that is taken away gets its "blur" while it is still there: that is no wish. */
@@ -52,9 +56,8 @@
         {...shared(id, about)}
         class="field"
         rows="2"
-        maxlength={bounds?.max}
-        value={draft.text ?? savedIn(field)}
-        oninput={(event) => draft.type(event.currentTarget.value, savedIn(field))}
+        value={draft.text ?? shownIn(field)}
+        oninput={(event) => draft.type(event.currentTarget.value, shownIn(field))}
         onkeydown={(event) => press(event, field)}
         onblur={(event) => leave(event.currentTarget, field)}
       ></textarea>
@@ -66,8 +69,8 @@
         autocapitalize="off"
         spellcheck="false"
         list={proposals.length ? `${id}-list` : undefined}
-        value={draft.text ?? savedIn(field)}
-        oninput={(event) => draft.type(event.currentTarget.value, savedIn(field))}
+        value={draft.text ?? shownIn(field)}
+        oninput={(event) => draft.type(event.currentTarget.value, shownIn(field))}
         onkeydown={(event) => press(event, field)}
         onblur={(event) => leave(event.currentTarget, field)}
       />

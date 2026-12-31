@@ -1,3 +1,7 @@
+<script module lang="ts">
+  let arrived = -1; // the visit that was led to the cookies: this page is made anew for each server
+</script>
+
 <script lang="ts">
   import { tick } from "svelte";
   import { fadeOf, whenOf } from "../lib/format";
@@ -29,7 +33,6 @@
 
   // The strip about YouTube leads to the cookies, also if this page is open already.
   let cookies = $state<HTMLElement>();
-  let arrived = -1;
   $effect(() => {
     const { visit } = route;
     if (route.query.get("section") !== "cookies" || visit === arrived) return;

@@ -67,6 +67,7 @@ class _Call:
     op: str | None = None  # the item it is about, if it is about one
     # Those it changes, by key, once the values are accepted.
     settings: dict[str, Any] = field(default_factory=dict)
+    details: dict[str, Any] = field(default_factory=dict)  # more for the data of the event
 
 
 class Commands:
@@ -364,14 +365,21 @@ class Commands:
 
     @contextmanager
     def recorded(
-        self, action: str, guild_id: int, actor: Actor, *, only_failure: bool = False
+        self,
+        action: str,
+        guild_id: int,
+        actor: Actor,
+        *,
+        only_failure: bool = False,
+        **details,
     ) -> Iterator[None]:
         """Wrap a command that is carried out elsewhere: event and errors as for all others.
+        `details` go into the data of the event.
 
         With `only_failure`, wrap what comes before a method of this class, which sends the
         event itself if it gets its turn.
         """
-        with self._recorded(_Call(action, guild_id, actor), only_failure):
+        with self._recorded(_Call(action, guild_id, actor, details=details), only_failure):
             yield
 
     @contextmanager
@@ -429,6 +437,7 @@ class Commands:
             user_id=requester.id if requester else None,
             user_name=requester.name if requester else None,
             seconds=round(seconds, 2),
+            **call.details,
             **({"error": redact(error)} if error else {}),
         )
 

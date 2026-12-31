@@ -52,10 +52,11 @@ test("a file is sent as it is, nobody reads it", async () => {
   const fetch = answers(json({ text: "ok" }));
   const file = new File(["geheim"], "cookies.txt");
   const read = [vi.spyOn(file, "text"), vi.spyOn(file, "arrayBuffer"), vi.spyOn(file, "stream")];
-  expect(await upload("/cookies", file)).toEqual({ text: "ok" });
+  expect(await upload("/cookies", file, { "X-Upload-Id": "a1" })).toEqual({ text: "ok" });
   const [address, options] = fetch.mock.calls[0]!;
   expect(address).toBe("/api/cookies");
   expect(options).toMatchObject({ method: "POST", redirect: "manual" });
+  expect(options.headers).toMatchObject({ "X-Upload-Id": "a1" });
   expect(options.body).toBe(file);
   for (const way of read) expect(way).not.toHaveBeenCalled();
 });

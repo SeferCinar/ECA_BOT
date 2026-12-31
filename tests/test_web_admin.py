@@ -511,6 +511,41 @@ async def test_cookies_that_could_not_be_tried_are_accepted(site):
     assert status == 200 and "deneyemedim" in answer["text"]
 
 
+ID = "0123456789abcdef" * 2
+
+
+async def test_upload_is_known_by_its_id(site):
+    """So a panel that lost the answer knows that the file arrived, and how it ended."""
+    site.youtube.hold = asyncio.get_running_loop().create_future()
+    waiting = asyncio.create_task(site.upload(NEW.encode(), **{"X-Upload-Id": ID}))
+    await until(lambda: site.of_kind("cookies_received"))
+    assert site.of_kind("command") == []
+    site.youtube.hold.set_result(None)
+    assert (await waiting)[0] == 200
+    kinds = [("kind", "command"), ("kind", "cookies_received"), ("level", "debug")]
+    async with site.client.get(f"/api/guilds/{GUILD}/events", params=kinds) as answer:
+        events = (await answer.json())["events"]
+    assert [(event["kind"], event["data"]["upload"]) for event in events] == [
+        ("command", ID),
+        ("cookies_received", ID),
+    ]
+
+
+async def test_refusal_has_the_id_too(site):
+    assert (await site.upload(b"x", **{"X-Upload-Id": ID}))[0] == 400
+    assert (await site.upload(b"x" * 1024 * 1025, **{"X-Upload-Id": ID}))[0] == 413
+    assert [event.data["upload"] for event in site.of_kind("command")] == [ID, ID]
+    assert len(site.of_kind("cookies_received")) == 1  # the other one never came in whole
+
+
+@pytest.mark.parametrize("bad", ["", "x", ID[1:], ID + "0", ID.upper(), "g" * 32, "../" + ID])
+async def test_bad_id_is_ignored(site, bad):
+    assert (await site.upload(NEW.encode(), **{"X-Upload-Id": bad}))[0] == 200
+    assert (await site.upload(NEW.encode()))[0] == 200
+    for event in site.of_kind("command") + site.of_kind("cookies_received"):
+        assert "upload" not in event.data
+
+
 async def test_too_large(site):
     limit = (await (await site.client.get("/api/bootstrap")).json())["max_upload"]
     comment = b"#" * (limit - len(NEW) - 1) + b"\n"

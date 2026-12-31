@@ -221,3 +221,81 @@ test("somebody who was chosen in Discord stays chosen", () => {
   expect(peopleOf(people, "7").length).toBe(1);
   expect(peopleOf(people, "8").map(({ id }) => id)).toEqual(["8", "7"]);
 });
+
+test("a change whose answer was lost is no failure once it is seen to be saved", async () => {
+  const field = new Field("1", "leave_after");
+  field.watch();
+  void field.set(9);
+  await changes()[0]!.answer(new TypeError("cut"));
+  expect([field.value, field.failure !== null]).toEqual([5, true]);
+  field.settle();
+  expect(field.failure).not.toBeNull();
+  live.changes.settings++;
+  openSettings();
+  await reads()[1]!.answer(json(viewOf({ leave_after: 9 })));
+  field.settle(); // the $effect of its row
+  expect([field.value, field.failure]).toEqual([9, null]);
+});
+
+test("if it is known to be saved before the request fails, nothing is told", async () => {
+  const field = new Field("1", "leave_after");
+  field.watch();
+  void field.set(9);
+  live.changes.settings++;
+  openSettings();
+  await reads()[1]!.answer(json(viewOf({ leave_after: 9 })));
+  await changes()[0]!.answer(new TypeError("cut"));
+  expect([field.value, field.failure]).toEqual([9, null]);
+});
+
+test("what the server itself says stays, whatever is saved", async () => {
+  const field = new Field("1", "autoplay");
+  field.watch();
+  live.player = playerOf({ autoplay: false });
+  void field.set(true);
+  live.player = playerOf({ autoplay: true });
+  await changes()[0]!.answer(json({ error: "⚠️ Şimdi geçerli ama kaydedilemedi" }, 400));
+  field.settle();
+  expect([field.value, field.failure]).toEqual([true, "⚠️ Şimdi geçerli ama kaydedilemedi"]);
+});
+
+test("a leave message that was not saved is kept, beside the saved one", async () => {
+  for (const response of [json({ error: "❌ Çok uzun!" }, 400), new TypeError("cut")]) {
+    const field = new Field("1", "leave_message");
+    const leave = field.watch();
+    void field.set("Uzun");
+    expect(field.unsaved).toBeNull();
+    await changes().at(-1)!.answer(response);
+    expect([field.value, field.unsaved, field.step]).toEqual(["Hoşça kal", "Uzun", null]);
+    leave(); // the page is left and opened again
+    field.watch();
+    expect([field.unsaved, field.failure !== null]).toEqual(["Uzun", true]);
+
+    void field.set("Uzun"); // once more
+    expect([field.unsaved, field.failure, field.step]).toEqual([null, null, "saving"]);
+    await changes().at(-1)!.answer(json({ error: "x" }, 400));
+    expect(field.unsaved).toBe("Uzun");
+    field.restore();
+    expect([field.value, field.unsaved, field.failure]).toEqual(["Hoşça kal", null, null]);
+  }
+});
+
+test("a kept message goes when it is seen to be saved", async () => {
+  const field = new Field("1", "leave_message");
+  field.watch();
+  void field.set("Yeni");
+  await changes()[0]!.answer(new TypeError("cut"));
+  live.changes.settings++;
+  openSettings();
+  await reads()[1]!.answer(json(viewOf({ leave_message: "Yeni" })));
+  field.settle();
+  expect([field.value, field.unsaved, field.failure]).toEqual(["Yeni", null, null]);
+});
+
+test("other settings do not keep what was refused", async () => {
+  const field = new Field("1", "timezone");
+  field.watch();
+  void field.set("Mars");
+  await changes()[0]!.answer(json({ error: "x" }, 400));
+  expect([field.value, field.unsaved]).toEqual(["Europe/Istanbul", null]);
+});

@@ -234,12 +234,12 @@ async def test_first_check_comes_some_minutes_after_the_first_start(rig):
 
 async def test_file_of_the_first_start_is_unproven_until_a_check_had_a_result(rig):
     await rig.load()
-    assert rig.health.cookies_state == "untested"
+    assert rig.health.cookies_state == "unproven"
     await rig.connect()
     rig.youtube.answer = OFFLINE
     await rig.later(6 * MINUTE)
     await rig.restart()
-    assert rig.checks == 1 and rig.health.cookies_state == "untested"
+    assert rig.checks == 1 and rig.health.cookies_state == "unproven"
     rig.youtube.answer = None
     await rig.later(25 * HOUR)
     assert rig.health.cookies_state == "usable"
@@ -257,10 +257,64 @@ async def test_state_of_the_cookie_file(rig):
         assert rig.health.cookies_state == state
     rig.youtube.answer = OFFLINE
     await rig.upload(NEW)
-    assert rig.health.cookies_state == "untested"
+    assert rig.health.cookies_state == "unproven"
     rig.youtube.answer = "cookies"  # that is for `problem` to tell
     await rig.later(7 * HOUR)
     assert (rig.health.cookies_state, rig.health.problem) == ("usable", "cookies")
+
+
+@pytest.mark.parametrize("problem", ["blocked", "bot_check"])
+@pytest.mark.parametrize("way", ["first check", "upload", "new file"])
+async def test_song_that_plays_after_a_block_proves_no_cookies(rig, problem, way):
+    """Those checks found nothing out about the file, and songs also play without one."""
+    await rig.start()
+    if way != "first check":
+        await rig.later(6 * MINUTE)
+        assert rig.health.cookies_state == "usable"
+    rig.youtube.answer = problem
+    if way == "upload":
+        assert (await rig.upload(NEW))[1]
+    elif way == "new file":
+        rig.write(NEW)
+        await rig.turns()
+    else:
+        await rig.later(6 * MINUTE)
+    assert (rig.health.problem, rig.health.cookies_state) == (problem, "unproven")
+    rig.job()
+    assert (rig.health.problem, rig.health.cookies_state) == (None, "unproven")
+    await rig.restart()
+    assert rig.health.cookies_state == "unproven"
+    rig.youtube.answer = None
+    await rig.later(25 * HOUR)
+    assert rig.health.cookies_state == "usable"
+
+
+async def test_block_does_not_make_a_proven_file_unproven(rig):
+    await rig.start()
+    await rig.later(6 * MINUTE)
+    await rig.fails_with("blocked")
+    rig.job()
+    assert (rig.health.problem, rig.health.cookies_state) == (None, "usable")
+
+
+async def test_bad_file_is_not_proven_good_by_a_block(rig):
+    """The later check only takes the place of the one that refused the file."""
+    await rig.start()
+    await rig.fails_with("cookies")
+    assert rig.health.cookies_state == "usable"
+    rig.youtube.answer = "blocked"
+    await rig.later(7 * HOUR)
+    assert rig.health.problem == "blocked"
+    rig.job()
+    assert (rig.health.problem, rig.health.cookies_state) == (None, "unproven")
+
+
+async def test_file_that_was_taken_back_stays_proven(rig):
+    await rig.start()
+    await rig.later(6 * MINUTE)
+    rig.youtube.answer = "cookies"
+    assert not (await rig.upload(NEW))[1]
+    assert rig.health.cookies_state == "usable"
 
 
 async def test_checks_once_a_day(rig):

@@ -3,7 +3,7 @@
   import { sizeOf, whenOf } from "../lib/format";
   import { live } from "../lib/live.svelte";
   import { now } from "../lib/now.svelte";
-  import Text from "./Text.svelte";
+  import UploadOutcome from "./UploadOutcome.svelte";
 
   /** `heading` is only to read: for whoever is led here. */
   let { heading = $bindable() }: { heading?: HTMLElement | undefined } = $props();
@@ -34,6 +34,7 @@
 
   function drop(event: DragEvent) {
     isOver = false;
+    if (isRunning) return;
     const entry = event.dataTransfer?.items[0]?.webkitGetAsEntry?.();
     if (!entry?.isDirectory) return choose(event.dataTransfer?.files);
     chosen = null;
@@ -86,7 +87,9 @@
     ondragleave={() => (isOver = false)}
     ondrop={drop}
   >
-    {#if isRunning}Yeni dosya deneniyor{:else}cookies.txt dosyasını seç ya da buraya bırak{/if}
+    {#if upload.step === "unsure"}Yükleme kontrol ediliyor
+    {:else if isRunning}Yeni dosya deneniyor
+    {:else}cookies.txt dosyasını seç ya da buraya bırak{/if}
   </button>
 
   {#if chosen}
@@ -105,20 +108,7 @@
       </div>
     </div>
   {/if}
-  <div class="outcome" role="status">
-    {#if upload.step === "sending"}
-      <p>Bot dosyayı YouTube'da deniyor, birkaç dakika sürebilir. Sayfadan çıkabilirsin.</p>
-    {:else if upload.step === "unsure"}
-      <p>
-        Bağlantı koptu. Dosya bota ulaştıysa bot onu denemeyi sürdürüyor. Yeniden yüklemen
-        gerekmez, sonuç burada görünür.
-      </p>
-    {:else if objection !== null}
-      <p class="bad">{objection}</p>
-    {:else if upload.result}
-      <p class={[upload.result.isRefused && "bad"]}><Text text={upload.result.text} /></p>
-    {/if}
-  </div>
+  <UploadOutcome {objection} onstop={() => area.focus()} />
 
   <h3>Dosya nasıl alınır?</h3>
   <ol>
@@ -189,10 +179,6 @@
   .chosen p {
     flex: 1 1 200px;
     min-width: 0;
-  }
-
-  .outcome p {
-    margin-top: 10px;
   }
 
   h3 {

@@ -9,13 +9,16 @@ import { route } from "./route.svelte";
 import { fail, say, textOf } from "./toasts.svelte";
 import type { Cookies, Health, LiveEvent } from "./types";
 
-const PATIENCE = 300; // seconds to wait for the outcome after the connection was cut
+const PATIENCE = 300_000; // ms to wait for the outcome after the connection was cut
+const ARRIVAL = 5000; // ms in which the bot tells that it has the file
+// These texts can also be read on other pages.
+const PLACE = "Ayarlar → YouTube çerezi bölümündeki";
 
 const STATES: Record<NonNullable<Cookies["state"]>, string> = {
   missing: "Dosya yok, bot YouTube'u çerezsiz kullanıyor.",
   useless: "Dosyada geçerli çerez yok.",
   "no login": "Dosyada YouTube oturumu yok.",
-  untested: "Dosya henüz denenmedi.",
+  unproven: "Dosyanın çalışıp çalışmadığı henüz bilinmiyor.",
   usable: "Çalışıyor.",
 };
 const PROBLEMS: Record<string, string> = {
@@ -49,24 +52,27 @@ export function objectionTo(files: ArrayLike<File>, most: number | null): string
 }
 
 /** The bot tries a new file before it answers, which can take longer than Cloudflare waits. So
- * after a cut the bot goes on, and the live state tells how it ended. */
+ * after a cut the bot may go on. Its events tell whether it has the file, and how it ended. */
 export class Upload {
-  /** "unsure": the connection was cut, the bot may be trying the file. */
-  step = $state<"sending" | "unsure" | null>(null);
+  /** After a cut: "unsure" until it is known whether the bot has the file, then "trying". */
+  step = $state<"sending" | "unsure" | "trying" | null>(null);
   /** The text is that of the server. It can also be about a file that does not work. */
   result = $state.raw<{ text: string; isRefused: boolean } | null>(null);
 
-  #began = 0; // ms, by the clock of the bot
+  #id = ""; // it is in the events about this upload: there may be others, from other tabs
   #asked = -1; // live.changes.events when the log was asked
-  #timer: ReturnType<typeof setTimeout> | undefined;
+  #patience: ReturnType<typeof setTimeout> | undefined;
+  #arrival: ReturnType<typeof setTimeout> | undefined;
 
   async send(file: File): Promise<void> {
     if (this.step) return;
     this.step = "sending";
     this.result = null;
-    this.#began = Date.now() + live.ahead;
+    this.#id = newId();
     try {
-      const { text } = await sendFile<{ text: string }>("/cookies", file);
+      const { text } = await sendFile<{ text: string }>("/cookies", file, {
+        "X-Upload-Id": this.#id,
+      });
       this.#end(text, false);
     } catch (error) {
       if (error instanceof Unanswered) this.#wait();
@@ -74,18 +80,25 @@ export class Upload {
     }
   }
 
-  /** For an $effect of the App: whether the bot is done with a file whose answer was lost. */
+  /** For an $effect of the App: what the bot tells about a file whose answer was lost. */
   look(): void {
-    if (this.step !== "unsure") return;
+    if (!this.#isWaiting) return;
     this.#find(live.events);
-    // What happened without a connection is only in the log.
     const { events } = live.changes;
-    if (this.step !== "unsure" || events === this.#asked) return;
+    if (live.status !== "open") {
+      this.#expect(false); // the bot could not tell that it has the file
+      return;
+    }
+    if (this.step === "unsure") this.#expect(true);
+    // What happened without a connection is only in the log.
+    if (!this.#isWaiting || events === this.#asked) return;
     this.#asked = events;
-    askLog(new URLSearchParams({ kind: "command", limit: "50" })).then(
-      (stored) => this.#find(stored),
-      () => {}, // the next connection asks again
-    );
+    void this.#readLog(); // if that fails, the next connection asks again
+  }
+
+  /** Do not wait for the outcome any more. The bot goes on if it has the file. */
+  stop(): void {
+    if (this.#isWaiting) this.#rest();
   }
 
   /** The page goes, and with it what it had to tell. */
@@ -93,35 +106,79 @@ export class Upload {
     if (!this.step) this.result = null;
   }
 
+  get #isWaiting(): boolean {
+    return this.step === "unsure" || this.step === "trying";
+  }
+
   #wait(): void {
     this.step = "unsure";
     this.#asked = -1;
-    this.#timer = setTimeout(() => {
-      const text = "Sonuç öğrenilemedi. Yukarıdaki durum değişmediyse dosyayı yeniden yükle.";
-      this.#end(text, true);
-    }, PATIENCE * 1000);
+    this.#patience = setTimeout(() => {
+      this.#end(`Sonuç öğrenilemedi. ${PLACE} durum değişmediyse dosyayı yeniden yükle.`, true);
+    }, PATIENCE);
     this.look();
   }
 
+  /** The bot tells at once that it has a file. So if it does not, the file never got there. */
+  #expect(isDue: boolean): void {
+    if (isDue && this.#arrival !== undefined) return;
+    clearTimeout(this.#arrival);
+    this.#arrival = isDue ? setTimeout(() => void this.#miss(), ARRIVAL) : undefined;
+  }
+
+  async #miss(): Promise<void> {
+    const id = this.#id;
+    const isRead = await this.#readLog();
+    if (id !== this.#id || this.step !== "unsure") return;
+    this.#expect(false);
+    if (isRead) this.#end("Dosya bota ulaşmadı. Dosyayı yeniden seçip tekrar dene.", true);
+    else this.look();
+  }
+
+  async #readLog(): Promise<boolean> {
+    const query = new URLSearchParams({ kind: "command", level: "debug", limit: "50" });
+    query.append("kind", "cookies_received");
+    try {
+      this.#find(await askLog(query));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   #find(events: LiveEvent[]): void {
-    const end = events.find(
-      ({ kind, ts, data }) =>
-        kind === "command" && data.action === "cookies" && ts * 1000 >= this.#began,
-    );
-    if (!end || this.step !== "unsure") return;
-    const { error } = end.data;
-    if (typeof error === "string") this.#end(error, true);
-    else this.#end("Bot dosyayı aldı ve denedi. Sonuç yukarıdaki durumda.", false);
+    if (!this.#isWaiting) return;
+    const own = events.filter(({ data }) => data.upload === this.#id);
+    const end = own.find(({ kind }) => kind === "command");
+    if (end) {
+      const { error } = end.data;
+      if (typeof error === "string") this.#end(error, true);
+      else this.#end(`Bot dosyayı aldı ve denedi. ${PLACE} durum sonucu gösterir.`, false);
+    } else if (own.length) {
+      this.#expect(false);
+      this.step = "trying";
+    }
+  }
+
+  #rest(): void {
+    clearTimeout(this.#patience);
+    this.#expect(false);
+    this.step = null;
   }
 
   #end(text: string, isRefused: boolean, isKnown = false): void {
-    clearTimeout(this.#timer);
-    this.step = null;
+    this.#rest();
     this.result = { text, isRefused };
     if (route.page === "settings" || isKnown) return;
     if (isRefused) fail(new ApiError(text));
     else say(text);
   }
+}
+
+/** Not crypto.randomUUID(), which is missing if the panel is opened without HTTPS. */
+function newId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 export const upload = new Upload();

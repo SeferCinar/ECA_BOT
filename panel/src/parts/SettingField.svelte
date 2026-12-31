@@ -21,6 +21,7 @@
 
   const field = untrack(() => fieldOf(key));
   $effect(() => field.watch());
+  $effect(() => field.settle());
 
   const name = $derived(settings.answer?.names[key] ?? "");
   const isShared = $derived(
@@ -33,7 +34,8 @@
   <div class="words">
     <label for={id}>{name}</label>
     <span class="mute" role="status">
-      {#if field.step === "saving"}kaydediliyor{:else if field.step === "saved"}kaydedildi{/if}
+      {#if field.step === "saving"}kaydediliyor{:else if field.step === "saved"}kaydedildi
+      {:else if field.unsaved !== null}kaydedilmedi{/if}
     </span>
     <div id="{id}-about">
       {#if hint}<p class="mute">{hint}</p>{/if}
