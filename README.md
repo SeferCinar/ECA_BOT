@@ -93,7 +93,7 @@ Coolify'da verilen alan adında açılır, telefonda da kullanılır.
 - Arama ve **Keşfet** (YouTube Music)
 - **Listeler** (müzik klasörü de oradadır) ve **Geçmiş**
 - **Loglar**, botun o an yaptığı işler ve son hata
-- **Ayarlar**: geçiş, ses dengeleme, autoplay, ayrılma, kart ve uyarı kanalları, saat dilimi,
+- **Ayarlar**: geçiş, ses eşitleme, autoplay, ayrılma, kart ve uyarı kanalları, saat dilimi,
   logların kaç gün saklanacağı (başlangıçta 14) ve YouTube çerezi
 
 Panelden yönetenin ses kanalında olması gerekmez. Bot kanalda değilken şarkı eklenirse ve yalnızca bir
@@ -146,7 +146,8 @@ sonuç vermezse yeni dosya kullanılır ve bot sonra yine dener.
 
 Çerez geçersiz olursa ya da YouTube botu engellerse bot uyarır, aynı sorun için günde en fazla bir kez.
 Uyarının nereye gideceğini ve kimin etiketleneceğini `/settings alerts channel:#kanal user:@kişi` ile
-seç. Seçmezsen uyarı son komutun yazıldığı kanala gider ve kimse etiketlenmez.
+seç. Seçmezsen uyarı son komutun yazıldığı kanala gider ve kimse etiketlenmez. Bot o kanalı yeniden
+başlayınca unutur ve uyarılar Discord'da biri komut kullanana kadar bekler, bu yüzden bir kanal seç.
 
 ### Kendi müzik dosyaların
 

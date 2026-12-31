@@ -107,7 +107,7 @@
       <h2 id="alerts">Uyarılar</h2>
       <SettingChoice
         key="alert_channel"
-        hint="YouTube sorunları buraya yazılır."
+        hint="YouTube sorunları buraya yazılır. Bir kanal seç: seçmezsen uyarılar, bot her yeniden başladığında Discord'da ilk komut kullanılana kadar bekler."
         none={LAST}
         options={channelsFor("alert_channel")}
       />
@@ -145,7 +145,7 @@
     max-width: 720px;
   }
 
-  h1 + p {
+  .page > .mute {
     margin-top: 6px;
     overflow-wrap: anywhere;
   }
