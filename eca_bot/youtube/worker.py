@@ -524,7 +524,7 @@ class Service:
     ) -> None:
         self._settings = settings
         self._lookup = lookup or addresses_of
-        self._music = None
+        self._music: dict = {}  # by language
         self._music_lock = threading.Lock()
         proxy = settings.proxy
         handlers = [urllib.request.ProxyHandler({"http": proxy, "https": proxy})] if proxy else []
@@ -610,7 +610,7 @@ class Service:
 
     def home(self, log: Log) -> dict:
         """The rows of the home page of YouTube Music that have a card."""
-        rows = self._browse(lambda music: music.get_home(limit=HOME_ROWS))
+        rows = self._browse(lambda music: music.get_home(limit=HOME_ROWS), "tr")
         sections = [
             {"title": row["title"] or "", "cards": cards}
             for row in rows
@@ -696,9 +696,11 @@ class Service:
         with downloader as ydl:
             return ydl.extract_info(url, download=False)
 
-    def music(self):
+    def music(self, language: str = "en"):
+        """ytmusicapi. What we look for in its texts is English, so another language is only for
+        pages that are shown as they are."""
         with self._music_lock:
-            if self._music is None:
+            if language not in self._music:
                 import requests
                 import ytmusicapi
 
@@ -706,12 +708,13 @@ class Service:
                 session = requests.Session()
                 session.request = functools.partial(session.request, timeout=SOCKET_TIMEOUT)
                 proxy = self._settings.proxy
-                self._music = ytmusicapi.YTMusic(
+                self._music[language] = ytmusicapi.YTMusic(
                     requests_session=session,
                     proxies={"http": proxy, "https": proxy} if proxy else None,
+                    language=language,
                     location="TR",
                 )
-            return self._music
+            return self._music[language]
 
     def _ask_default_clients(self, url: str, log: Log) -> dict:
         """With all we have: cookies and PO token."""
@@ -735,7 +738,7 @@ class Service:
         tracks = _tracks(map(track_from_entry, info.get("entries") or []), limit)
         return info.get("title") or "", tracks
 
-    def _browse(self, ask: Callable) -> list[dict]:
+    def _browse(self, ask: Callable, language: str = "en") -> list[dict]:
         """yt-dlp cannot do this, so what goes wrong is an error.
 
         If it takes too long, its thread ends some time later; what it finds is dropped.
@@ -745,7 +748,7 @@ class Service:
         def work() -> None:
             _BROWSING.on = True  # in this thread, which does nothing else
             try:
-                results.put((ask(self.music()), None))
+                results.put((ask(self.music(language)), None))
             except Exception as error:
                 results.put((None, error))
 

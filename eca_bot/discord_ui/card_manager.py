@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 MIN_INTERVAL = 1.0  # between two updates of a card
 REFRESH_INTERVAL = 15.0  # moves the progress bar
 RECHECK_INTERVAL = 2.0  # during an outage
+REFUSED_INTERVAL = 60.0  # after Discord did not take the card, whatever the rights say
 STOP_TIMEOUT = 3.0
 REMOVE_TRIES = 20  # for an old card during an outage, one with each update of the new one
 IN_SIGHT = 5  # a card this many messages up is still seen
@@ -38,6 +39,8 @@ class CardManager:
         self._commands = commands
         self._settings = settings
         self._cards: dict[int, _Card] = {}
+        # Where a command was used last in a guild without a card.
+        self._offered: dict[int, disnake.abc.Messageable] = {}
         self._running = False
         self._subscribed = False
 
@@ -67,12 +70,16 @@ class CardManager:
             return
         card = self._card_of(guild_id)
         card.channel = channel
+        card.rest_until = 0.0
         card.refresh()
 
     def offer(self, guild_id: int, channel: disnake.abc.Messageable) -> None:
-        """A command was used in `channel`. That will do for a card that nobody has asked for."""
+        """A command was used in `channel`. That will do for a card that nobody has asked for, also
+        for one of later."""
         card = self._cards.get(guild_id)
-        if card is not None and card.channel is None:
+        if card is None:
+            self._offered[guild_id] = channel
+        elif card.channel is None:
             self.use(guild_id, channel)
 
     def _card_of(self, guild_id: int) -> _Card:
@@ -80,6 +87,7 @@ class CardManager:
         if card is None:
             chosen = partial(chosen_channel, self._bot, self._settings, guild_id, "card_channel")
             card = self._cards[guild_id] = _Card(self._commands.player(guild_id), chosen)
+            card.channel = self._offered.pop(guild_id, None)
         return card
 
     def _on_event(self, event: Event) -> None:
@@ -102,6 +110,7 @@ class CardManager:
             card.failed_op = None
         elif event.kind == "setting_changed" and event.data["key"] == "card_channel":
             card.refused = None
+            card.rest_until = 0.0
         # The first follows every change of the player, also the ends above. A block is none.
         elif event.kind not in ("player_changed", "blocks_changed"):
             return
@@ -118,10 +127,12 @@ class _Card:
     ) -> None:
         """`chosen` gives the channel that goes before `channel`, if there is one right now, or
         raises NotKnownYet."""
-        # Of the last command. None: the bot came back by itself, and nobody has used one yet.
+        # Of the last command. None: nobody has used one yet, music came from the panel or was
+        # there before the bot started again.
         self.channel: disnake.abc.Messageable | None = None
         self._chosen = chosen
         self.refused: int | None = None  # the chosen channel that did not take the card
+        self.rest_until = 0.0  # loop time, after no channel took the card
         self._place_known = True
         self.failure: str | None = None
         self.failed_op: str | None = None  # of the play that failed, until its end is announced
@@ -186,9 +197,10 @@ class _Card:
         """Wait until the card needs an update. False: not before the next event."""
         while not self._changed.is_set():
             if self._message is None:
-                if self._place_known or self._player.current is None:
+                rest = self._rest()
+                if self._player.current is None or (self._place_known and not rest):
                     return False
-                await self._change_within(RECHECK_INTERVAL)
+                await self._change_within(rest or RECHECK_INTERVAL)
                 return True
             state = self._player.state
             if state is not self._state:
@@ -224,8 +236,16 @@ class _Card:
             except disnake.NotFound as error:  # somebody deleted it
                 self._log(error)
                 self._forget()
-        if self._player.current is not None:
-            self._message = await self._send()
+        if self._player.current is not None and not self._rest():
+            try:
+                self._message = await self._send()
+            except _REFUSALS:
+                self.rest_until = asyncio.get_running_loop().time() + REFUSED_INTERVAL
+                raise
+
+    def _rest(self) -> float:
+        """How long not to send a card yet, in seconds."""
+        return max(0.0, self.rest_until - asyncio.get_running_loop().time())
 
     async def _send(self) -> disnake.Message | None:
         place = self._place(try_refused=True)

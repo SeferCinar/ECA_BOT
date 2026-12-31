@@ -412,7 +412,7 @@ SONGS = [{"videoId": "a", "title": "A"}, {"videoId": None, "title": "gone"}, {"v
 
 def build(entries=(), **answers):
     service = worker.Service(worker.Settings())
-    service.music = lambda: library
+    service.music = lambda language="en": library
     library = Library(**answers)
     service.asked = []
 
@@ -703,7 +703,7 @@ def test_failure_of_browsing_quotes_no_page():
         nav({"title": "Please sign in"}, ["contents", 0])
 
     service, _ = build()
-    service.music = lambda: SimpleNamespace(get_home=broken, search=broken)
+    service.music = lambda language="en": SimpleNamespace(get_home=broken, search=broken)
     for ask in (service.home, lambda log: service.find(log, query="q", kind="songs", limit=20)):
         with pytest.raises(LookupError) as caught:
             ask(None)
@@ -742,9 +742,9 @@ def raw(monkeypatch):
     """A service with the real ytmusicapi. `answers` are what YouTube sends, one per request."""
     monkeypatch.setattr(locale, "setlocale", lambda *_: None)  # it would change this process
     service, answers = worker.Service(worker.Settings()), []
-    music = service.music()
-    music._session.request = lambda *_, **__: pytest.fail("asked YouTube")
-    music._send_request = lambda *_: answers.pop(0)
+    for music in (service.music(), service.music("tr")):
+        music._session.request = lambda *_, **__: pytest.fail("asked YouTube")
+        music._send_request = lambda *_: answers.pop(0)
     service.answers = answers
     return service
 
@@ -783,6 +783,59 @@ def test_odd_cards_do_not_cost_the_home_page(raw, capsys):
     ] == [("Mixed", ["song", "MPREb_x"]), ("Later", ["PLx"]), ("", ["PLx"])]
     assert sections[0]["cards"][0] == SONG_CARD  # nothing of it was lost
     assert "left out" in capsys.readouterr().err
+
+
+def test_home_in_turkish_has_cards(raw, capsys):
+    """Written by hand in the shape of a real answer in Turkish."""
+    listen = {"navigationEndpoint": {"watchEndpoint": {"videoId": "dQw4w9WgXcQ"}}}
+    singer = runs("Şarkıcı", **browse("UCx", "ARTIST"))["runs"]
+    dot = {"text": " • "}
+    raw.answers.append(
+        home_answer(
+            carousel(
+                "Sizin için seçilen trend şarkılar",
+                tile("İzle", {"runs": [*singer, dot, {"text": "8,1\xa0Mn görüntüleme"}]}, **listen),
+                tile("Sayı", {"runs": [*singer, dot, {"text": "3:20"}]}, **listen),
+                tile(
+                    "Albüm",
+                    {"runs": [{"text": "Albüm"}, dot, *singer]},
+                    browse("MPREb_x", "ALBUM"),
+                ),
+                tile(
+                    "Liste",
+                    {"runs": [*singer, dot, {"text": "161 şarkı"}]},
+                    browse("VLPLx", "PLAYLIST"),
+                ),
+                tile("Şarkıcı", runs("374 abone"), browse("UCx", "ARTIST")),
+            )
+        )
+    )
+    (section,) = raw.home(None)["sections"]
+    assert section["title"] == "Sizin için seçilen trend şarkılar"
+    watched, timed, album, playlist = section["cards"]
+    assert (watched["track"]["artist"], timed["track"]["artist"]) == ("Şarkıcı", "Şarkıcı")
+    assert timed["track"]["duration"] == 200
+    assert album == other_card("album", "MPREb_x", "Albüm", "Albüm · Şarkıcı")
+    assert playlist == other_card("playlist", "PLx", "Liste", "Şarkıcı • 161 şarkı")
+    assert capsys.readouterr().err == ""
+
+
+def test_only_the_home_page_is_in_turkish(raw):
+    """What is read from the other pages is written for English, like the source of lyrics."""
+    assert raw.music("tr").context["context"]["client"]["hl"] == "tr"
+    assert raw.music().context["context"]["client"]["hl"] == "en"
+    assert {raw.music(name).context["context"]["client"]["gl"] for name in ("en", "tr")} == {"TR"}
+    assert raw.music("tr") is raw.music("tr")
+    asked = []
+    raw.music = lambda language="en": asked.append(language) or {}["enough"]
+    for ask in (
+        lambda: raw.home(None),
+        lambda: raw.find(None, query="q", kind="songs", limit=5),
+        lambda: raw.lyrics(None, video_id="x"),
+    ):
+        with pytest.raises(LookupError):
+            ask()
+    assert asked == ["tr", "en", "en"]
 
 
 def test_home_page_of_odd_cards_only_is_a_failure(raw):
@@ -825,7 +878,7 @@ def test_browsing_ends_before_the_client_ends_the_worker(monkeypatch):
     monkeypatch.setattr(worker, "BROWSE_LIMIT", 0.05)
     release = threading.Event()
     service, _ = build()
-    service.music = lambda: SimpleNamespace(get_home=lambda limit: release.wait(10))
+    service.music = lambda language="en": SimpleNamespace(get_home=lambda limit: release.wait(10))
     try:
         with pytest.raises(TimeoutError) as caught:
             service.home(None)

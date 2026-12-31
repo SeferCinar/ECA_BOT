@@ -567,6 +567,75 @@ async def test_music_from_the_panel_waits_for_a_command_without_a_chosen_channel
     assert shown(rig).title == "A"
 
 
+async def test_card_comes_where_a_command_was_used_before(fresh, chosen):
+    """For example /queue, and then somebody starts music in the panel."""
+    rig = fresh
+    rig.manager.offer(GUILD, chosen)
+    rig.manager.offer(GUILD, rig.text)
+    await quiet(rig)
+    assert rig.text.requests == []
+    await rig.play(song("A"))
+    await until(lambda: rig.text.messages)
+    assert shown(rig).title == "A" and chosen.requests == []
+
+
+async def test_command_of_before_does_not_go_before_the_chosen_channel(fresh, chosen):
+    rig = fresh
+    await rig.settings.set(GUILD, "card_channel", chosen.id)
+    rig.manager.offer(GUILD, rig.text)
+    await rig.play(song("A"))
+    await until(lambda: chosen.messages)
+    await quiet(rig)
+    assert rig.text.requests == []
+
+
+@pytest.fixture
+async def refused(carded, monkeypatch):
+    """Discord does not take the card, whatever it says about the rights."""
+    rig = carded
+    monkeypatch.setattr(card_manager, "REFUSED_INTERVAL", 20 * INTERVAL)
+    rig.text.errors["send"] = forbidden()
+    rig.text.messages.clear()
+    rig.text.requests.clear()
+    rig.player.set_volume(5)
+    await quiet(rig)
+    assert rig.text.requests.count("send") == 1
+    return rig
+
+
+async def test_refused_card_waits_before_the_next_try(refused):
+    rig = refused
+    for volume in range(3):
+        rig.player.set_volume(volume)
+        await quiet(rig)
+    assert rig.text.requests.count("send") == 1
+    del rig.text.errors["send"]
+    await until(lambda: rig.text.messages)  # without any change
+    assert rig.text.requests.count("send") == 2
+
+
+async def test_refused_card_is_tried_at_once_in_another_channel(refused, chosen):
+    rig = refused
+    rig.manager.use(GUILD, chosen)
+    await quiet(rig)
+    assert len(chosen.messages) == 1
+
+
+async def test_refused_card_is_tried_at_once_after_a_command(refused):
+    rig = refused
+    del rig.text.errors["send"]
+    rig.manager.use(GUILD, rig.text)
+    await quiet(rig)
+    assert len(rig.text.messages) == 1
+
+
+async def test_nobody_waits_for_a_refused_card_once_the_music_is_over(refused):
+    rig = refused
+    rig.player.stop()
+    await asyncio.sleep(25 * INTERVAL)
+    assert rig.text.requests.count("send") == 1
+
+
 async def test_no_card_as_long_as_nothing_plays(fresh, chosen):
     rig = fresh
     rig.player.restore([song("A"), song("B")])
