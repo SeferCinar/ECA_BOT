@@ -45,8 +45,8 @@ Sunucunun ortak favorileri panelde **Listeler** altındadır ve `/favorites` ile
 ve ortak listede en fazla 500 şarkı olur. Karttaki 🚫 şarkıyı autoplay'e kapatır: çalan şarkı kesilmez,
 isteyen onu yine elle çalabilir. Engeli panelden kaldırırsın.
 
-**Şarkı sözleri** önce [LRCLIB](https://lrclib.net)'de, sonra YouTube Music'te aranır. LRCLIB'e yalnızca
-şarkının ve sanatçının adı gider; kim ya da hangi sunucu için arandığı gitmez.
+**Şarkı sözleri** önce YouTube Music'te, orada yoksa [LRCLIB](https://lrclib.net)'de aranır. LRCLIB'e
+yalnızca şarkının ve sanatçının adı gider; kim ya da hangi sunucu için arandığı gitmez.
 
 **Listeler.** Sunucudaki herkes bütün listeleri kullanabilir ve değiştirebilir.
 

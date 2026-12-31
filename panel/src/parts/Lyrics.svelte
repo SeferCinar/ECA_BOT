@@ -22,7 +22,7 @@
     </p>
     {#if found && "text" in found}
       <p class="text" dir="auto">{found.text}</p>
-      <p class="source mute">Kaynak: {found.source}</p>
+      {#if found.source}<p class="source mute">Kaynak: {found.source}</p>{/if}
     {/if}
   {/if}
 </section>
