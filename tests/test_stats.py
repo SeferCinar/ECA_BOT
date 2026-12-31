@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 import disnake
 import pytest
@@ -10,13 +11,13 @@ from eca_bot.discord_ui.pages import stats_embed
 from eca_bot.model import Track
 from eca_bot.storage.db import Database
 from eca_bot.storage.recorder import upsert_track
-from eca_bot.storage.stats import Stats, Summary
+from eca_bot.storage.stats import Person, Stats, Summary, Titles
 
 ISTANBUL = "Europe/Istanbul"
 DAY = 86400
 _INSERT = """INSERT INTO plays (guild_id, track_key, requester_id, requester_name, autoplay,
-        listened, reason, ended_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)"""
+        listened, reason, ended_at, skipped_by_id, skipped_by_name)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
 
 
 class Plays:
@@ -38,13 +39,14 @@ class Plays:
         artist="",
         autoplay=False,
         guild_id=GUILD,
+        skipped_by=(None, None),
     ):
         """`at` is a moment, or a text for one in UTC."""
         if isinstance(at, str):
             at = datetime.fromisoformat(at).replace(tzinfo=UTC).timestamp()
         self.now = self.now + 1 if at is None else at
         track = Track(f"yt:{title}", title, artist, 200, f"https://y/{title}")
-        play = (guild_id, track.key, *by, autoplay, listened, reason, self.now)
+        play = (guild_id, track.key, *by, autoplay, listened, reason, self.now, *skipped_by)
 
         def write(con):
             upsert_track(con, track)
@@ -54,6 +56,9 @@ class Plays:
 
     async def summary(self, since=0.0, until=1e10, tz=ISTANBUL):
         return await self.stats.summary(GUILD, since, until, tz)
+
+    async def report(self, since=0.0, until=1e10, tz=ISTANBUL, **options):
+        return await self.stats.report(GUILD, since, until, tz, **options)
 
 
 @pytest.fixture
@@ -213,6 +218,167 @@ async def test_artists_are_grouped(plays):
         ("Tarkan", 1),
         ("Sezen Aksu, Tarkan", 1),
     ]
+
+
+# --- The report ---
+
+
+def moment(text, tz=ISTANBUL):
+    return datetime.fromisoformat(text).replace(tzinfo=ZoneInfo(tz)).timestamp()
+
+
+async def test_report_has_the_numbers_of_the_summary(plays):
+    for number in range(12):
+        await plays.add(f"{number}", artist=f"S{number}", by=(number + 1, f"K{number}"))
+        await plays.add("A", "stopped", 40.0)
+        await plays.add("A", "skipped", 1.0, autoplay=True)
+    report = await plays.report(top=5)
+    assert report.summary == await plays.summary() and report.summary.plays == 24
+    assert len((await plays.report()).summary.songs) == 10
+    assert sum(map(sum, report.heatmap)) == 24
+    assert sum(seconds for _, seconds in report.timeline) == report.summary.listened
+
+
+async def test_heatmap_uses_the_local_time(plays):
+    await plays.add("A", at="2026-12-20T21:30")  # a Sunday in UTC
+    await plays.add("B", "skipped", 5.0, at="2026-12-20T21:31")
+    heatmap = (await plays.report()).heatmap
+    assert [len(day) for day in heatmap] == [24] * 7
+    assert heatmap[0][0] == 1 and sum(map(sum, heatmap)) == 1
+
+
+async def test_timeline_has_empty_days(plays):
+    since = moment("2026-12-14")
+    await plays.add("A", listened=100, at=since)
+    await plays.add("B", "skipped", 5.0, at=since + 60)
+    await plays.add("C", listened=50, at=since + 7 * DAY - 1)
+    report = await plays.report(since, since + 7 * DAY)
+    days = [since + number * DAY for number in range(7)]
+    assert report.unit == "day"
+    assert report.timeline == list(zip(days, [105, 0, 0, 0, 0, 0, 50], strict=True))
+
+
+async def test_timeline_from_the_middle_of_a_day(plays):
+    since = moment("2026-12-14T15:00")
+    await plays.add("A", at=since + 5)
+    report = await plays.report(since, since + 7 * DAY)
+    assert [start for start, _ in report.timeline][::7] == [
+        moment("2026-12-14"),
+        moment("2026-12-21"),
+    ]
+
+
+@pytest.mark.parametrize("month, change", [("03", 8), ("11", 1)])
+async def test_timeline_over_a_change_of_the_clock(plays, month, change):
+    tz = "America/New_York"
+    since, until = moment(f"2026-{month}-01", tz), moment(f"2026-{month}-15", tz)
+    for hour in ("00:30", "23:30"):
+        await plays.add("A", at=moment(f"2026-{month}-{change:02}T{hour}", tz))
+    report = await plays.report(since, until, tz)
+    days = [moment(f"2026-{month}-{day:02}", tz) for day in range(1, 15)]
+    assert [start for start, _ in report.timeline] == days
+    assert report.timeline[change - 1][1] == 120
+
+
+async def test_timeline_of_a_month_and_of_more(plays):
+    since = moment("2026-10-01")
+    await plays.add("A", at=since + 5)
+    report = await plays.report(since, moment("2026-11-01"))
+    assert (report.unit, len(report.timeline)) == ("day", 31)
+    report = await plays.report(since, moment("2027-01-01"))
+    assert report.unit == "month"
+    assert [start for start, _ in report.timeline] == [
+        moment(f"2026-{month}-01") for month in (10, 11, 12)
+    ]
+
+
+async def test_timeline_of_all_time_starts_with_the_first_play(plays):
+    await plays.add("A", at=moment("2026-11-15"))
+    report = await plays.report(0, moment("2027-01-10"))
+    assert report.unit == "month"
+    assert report.timeline == [
+        (moment("2026-11-01"), 60),
+        (moment("2026-12-01"), 0),
+        (moment("2027-01-01"), 0),
+    ]
+
+
+ALI, VELI = (1, "Ali"), (7, "Veli")
+
+
+async def test_titles(plays):
+    """Each of them just reached, by the one who did it last."""
+    night, plays.now = moment("2026-12-14T03:00"), moment("2026-12-13T12:00")
+    for number in range(4):
+        await plays.add(f"a{number}", by=ALI)
+        await plays.add(f"v{number}", by=VELI)
+    assert (await plays.report()).titles == Titles(None, None, None, None, None, None)
+    await plays.add("a4", by=ALI)
+    await plays.add("v4", by=VELI)
+    found = (await plays.report()).titles
+    assert found.dj == found.explorer == Person(7, "Veli", 5)
+
+    for number in range(3):
+        assert (await plays.report()).titles.night_owl is None
+        await plays.add(f"a{number}", by=ALI, at=night + number)
+    await plays.add("a1", by=VELI, at=moment("2026-12-14T06:00"))
+    found = (await plays.report()).titles
+    assert found.night_owl == Person(1, "Ali", 3) and found.dj == Person(1, "Ali", 8)
+    assert found.explorer == Person(7, "Veli", 6)
+
+    for count in range(1, 4):
+        await plays.add("g", "skipped", 100.0 if count == 1 else 1.0, by=ALI, skipped_by=VELI)
+        found = (await plays.report()).titles
+        assert found.impatient == (Person(7, "Veli", 3) if count == 3 else None)
+        assert (found.skipped is None) == (count < 3)
+    assert found.skipped[0].title == "g" and found.skipped[1] == 2
+
+
+async def test_obsession(plays):
+    for _ in range(2):
+        await plays.add("A", by=ALI)
+        await plays.add("A", by=VELI)
+        await plays.add("A", autoplay=True, by=(0, "Autoplay"))
+    assert (await plays.report()).titles.obsession is None
+    await plays.add("A", by=ALI)
+    person, track = (await plays.report()).titles.obsession
+    assert person == Person(1, "Ali", 3) and track.title == "A"
+
+
+async def test_autoplay_and_unknown_people_earn_nothing(plays):
+    for _ in range(6):
+        await plays.add("A", autoplay=True, by=ALI, at=moment("2026-12-14T03:00"))
+        await plays.add("B", by=(None, None), at=moment("2026-12-14T03:00"))
+    assert (await plays.report()).titles == Titles(None, None, None, None, None, None)
+
+
+async def test_same_person_in_the_panel_by_name(plays):
+    for number in range(5):
+        await plays.add(f"{number}", by=(0, "Emre" if number % 2 else "EMRE"))
+    assert (await plays.report()).titles.dj == Person(0, "EMRE", 5)
+
+
+async def test_new_name_of_a_person(plays):
+    for name in ("Eski", "Eski", "Yeni", "Yeni", "En yeni"):
+        await plays.add("A", by=(1, name))
+    found = (await plays.report()).titles
+    assert found.dj.name == found.obsession[0].name == "En yeni"
+
+
+async def test_night_owl_of_an_interrupted_song(plays):
+    start = moment("2026-12-14T23:50")
+    for number in range(3):
+        await plays.add("A", "stopped", 40.0, at=start + number * DAY)
+        await plays.add("A", at=start + number * DAY + 1200)
+        await plays.add("B", "failed", 0.0)
+    assert (await plays.report()).titles.night_owl == Person(1, "Ali", 3)
+
+
+async def test_report_of_nothing(plays):
+    report = await plays.report(1000, 2000)
+    assert report.summary == Summary(0, 0.0, 0, None, [], [], [], []) and report.timeline == []
+    assert report.heatmap == [[0] * 24 for _ in range(7)]
+    assert report.titles == Titles(None, None, None, None, None, None)
 
 
 # --- The embed ---
