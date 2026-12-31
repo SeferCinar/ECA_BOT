@@ -297,16 +297,68 @@ async def test_block_does_not_make_a_proven_file_unproven(rig):
     assert (rig.health.problem, rig.health.cookies_state) == (None, "usable")
 
 
-async def test_bad_file_is_not_proven_good_by_a_block(rig):
-    """The later check only takes the place of the one that refused the file."""
+@pytest.mark.parametrize("problem", ["blocked", "bot_check"])
+async def test_file_that_was_refused_stays_bad_after_a_block(rig, problem):
+    """A block says nothing about the file, and songs also play without one."""
     await rig.start()
     await rig.fails_with("cookies")
-    assert rig.health.cookies_state == "usable"
-    rig.youtube.answer = "blocked"
+    rig.youtube.answer = problem
     await rig.later(7 * HOUR)
-    assert rig.health.problem == "blocked"
+    assert rig.checks == 2 and rig.health.problem == "cookies"
     rig.job()
-    assert (rig.health.problem, rig.health.cookies_state) == (None, "unproven")
+    await rig.restart()
+    assert rig.health.problem == "cookies" and rig.told == ["youtube_alert"]
+    rig.youtube.answer = None
+    await rig.later(7 * HOUR)
+    assert (rig.health.problem, rig.health.cookies_state) == (None, "usable")
+    assert rig.told == ["youtube_alert", "youtube_recovered"]
+
+
+@pytest.mark.parametrize("problem", ["blocked", "bot_check"])
+async def test_bot_does_not_go_back_to_a_refused_file_after_a_block(rig, problem):
+    rig.write(OLD)
+    await rig.start()
+    await rig.fails_with("cookies")
+    rig.youtube.answer = problem
+    await rig.later(7 * HOUR)
+    rig.job()
+    rig.youtube.answer = "cookies"
+    text, accepted = await rig.upload(NEW)
+    assert accepted and "bu çerezleri de geçersiz" in text
+    assert rig.files == {"cookies.txt": NEW} and rig.health.problem == "cookies"
+
+
+@pytest.mark.parametrize("problem", ["blocked", "bot_check"])
+async def test_block_of_a_new_file_is_not_blamed_on_the_refused_one(rig, problem):
+    await rig.start()
+    await rig.fails_with("cookies")
+    rig.youtube.answer = problem
+    assert (await rig.upload(NEW))[1]
+    assert (rig.health.problem, rig.health.cookies_state) == (problem, "unproven")
+
+
+async def test_unproven_file_is_checked_again_soon(rig):
+    await rig.start()
+    await rig.later(6 * MINUTE)
+    rig.youtube.answer = "blocked"
+    await rig.upload(NEW)
+    rig.job()  # so there is no problem that would be a reason
+    checks, rig.youtube.answer = rig.checks, None
+    await rig.later(5 * HOUR)
+    assert rig.checks == checks
+    await rig.later(2 * HOUR)
+    assert rig.checks == checks + 1 and rig.health.cookies_state == "usable"
+    await rig.later(23 * HOUR)
+    assert rig.checks == checks + 1
+
+
+async def test_first_check_is_some_minutes_after_the_start(rig):
+    await rig.start()
+    await rig.later(4 * MINUTE)
+    await rig.restart()
+    assert rig.checks == 0
+    await rig.later(2 * MINUTE)
+    assert rig.checks == 1
 
 
 async def test_file_that_was_taken_back_stays_proven(rig):

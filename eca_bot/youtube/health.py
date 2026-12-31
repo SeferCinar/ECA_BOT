@@ -286,7 +286,7 @@ class Health:
 
     def _before_first_check(self) -> float:
         """The time of a check that never was, so that the first one is due soon."""
-        return self._clock() - CHECK_INTERVAL + FIRST_CHECK
+        return self._clock() - PROBLEM_INTERVAL + FIRST_CHECK  # the file is unproven
 
     async def _save(self) -> None:
         self._unsaved.clear()
@@ -509,7 +509,7 @@ class Health:
             # An outage may last for days.
             pause = SUSPICION_INTERVAL * 2 ** min(max(state.fruitless - 1, 0), 10)
             interval = min(pause, PROBLEM_INTERVAL)
-        elif state.problem or state.untested:
+        elif state.problem or state.untested or state.unproven:
             interval = PROBLEM_INTERVAL
         else:
             interval = CHECK_INTERVAL
@@ -564,10 +564,12 @@ class Health:
         state, before = self._state, self.problem
         # Also what came up during the check: it has the same reason.
         in_trouble, state.trouble, state.fruitless = bool(state.trouble), [], 0
+        # The others say nothing about the file. So one that was refused still is, unless it was
+        # the one before: then this one is unproven.
+        if state.found == "cookies" and found is not None and not state.unproven:
+            found = "cookies"
         if found in (None, "cookies"):
             state.unproven = False
-        elif state.found == "cookies":  # the others say nothing about the file
-            state.unproven = True
         self._learn(found, state.songs_blocked)
         problem = self.problem
         if problem is not None:
