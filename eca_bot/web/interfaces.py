@@ -5,12 +5,17 @@ from typing import Protocol
 
 from aiohttp import web
 
+from eca_bot.core.blocks import Blocks
 from eca_bot.core.commands import Commands
+from eca_bot.core.favorites import Favorites
+from eca_bot.core.lyrics import LyricsFinder
 from eca_bot.core.playlists import Playlists
+from eca_bot.core.recaps import Recaps
 from eca_bot.core.settings import Settings
 from eca_bot.storage.events import Events
 from eca_bot.storage.history import History
 from eca_bot.storage.library import Library
+from eca_bot.storage.stats import Stats
 from eca_bot.web.catalog import Catalog
 from eca_bot.youtube.client import YouTube
 from eca_bot.youtube.health import Health
@@ -85,6 +90,11 @@ class Parts:
     playlists: Playlists
     history: History
     library: Library
+    favorites: Favorites
+    blocks: Blocks
+    stats: Stats
+    recaps: Recaps
+    lyrics: LyricsFinder
 
 
 # Here and not in server.py, which imports the modules that need them.

@@ -238,15 +238,8 @@ class App:
                 self.cog.notices,
             )
         )
-        self.bot.add_cog(
-            FunCog(
-                self.commands,
-                favorites,
-                LyricsFinder(self.youtube, lrclib.ask),
-                self.cog.cards,
-                self.cog.notices,
-            )
-        )
+        lyrics = LyricsFinder(self.youtube, lrclib.ask)
+        self.bot.add_cog(FunCog(self.commands, favorites, lyrics, self.cog.cards, self.cog.notices))
         discord = PanelDiscord(
             self.bot,
             self.commands,
@@ -265,6 +258,11 @@ class App:
             playlists,
             history,
             library,
+            favorites,
+            blocks,
+            stats,
+            self.recaps,
+            lyrics,
         )
         self.web = await serve(parts, config.port)
         await self.bot.login(config.token)

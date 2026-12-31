@@ -73,6 +73,11 @@ async def panel(tmp_path, library):  # noqa: F811
         playlists=None,
         history=None,
         library=None,
+        favorites=None,
+        blocks=None,
+        stats=None,
+        recaps=None,
+        lyrics=None,
     )
     async with TestClient(TestServer(make_app(parts, tmp_path / "none"))) as client:
         yield Panel(rig, store, catalog, db, client)

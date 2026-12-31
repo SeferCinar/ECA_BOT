@@ -103,6 +103,11 @@ class Site:
             playlists=None,
             history=None,
             library=None,
+            favorites=None,
+            blocks=None,
+            stats=None,
+            recaps=None,
+            lyrics=None,
         )
         self.watchers = []
 
@@ -362,6 +367,15 @@ async def test_what_changed_is_named(site):
         await until(lambda watcher=watcher: "library" in [m["what"] for m in watcher.of("changed")])
     assert [told["what"] for told in here.of("changed")] == ["settings", "playlists", "library"]
     assert [told["what"] for told in there.of("changed")] == ["library"]  # all share the folder
+
+
+async def test_favorites_and_blocks_tell_what_changed(site):
+    here, there = await site.watch(), await site.watch(OTHER)
+    site.bus.emit("favorites_changed", "x", guild_id=GUILD, track=song("A").track, on=True)
+    site.bus.emit("blocks_changed", "x", guild_id=GUILD, track=song("A").track, on=False)
+    await until(lambda: len(here.of("changed")) == 2)
+    assert [told["what"] for told in here.of("changed")] == ["favorites", "blocks"]
+    assert await there.rest() == []
 
 
 async def test_other_guild_is_not_shown(site):

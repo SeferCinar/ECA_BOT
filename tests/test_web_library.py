@@ -93,6 +93,8 @@ class Site:
         self.folder = folder
         await self.serve()
 
+    fun = dict.fromkeys(("favorites", "blocks", "stats", "recaps", "lyrics"))
+
     async def serve(self):
         """Also a restart: the new catalog knows nothing."""
         self.catalog = Catalog(self.history, self.files)
@@ -107,6 +109,7 @@ class Site:
             playlists=self.lists,
             history=self.history,
             library=self.files,
+            **self.fun,
         )
         self.client = TestClient(TestServer(make_app(parts, self.folder / "none")))
         await self.client.start_server()

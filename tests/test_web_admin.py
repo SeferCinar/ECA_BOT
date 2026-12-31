@@ -76,6 +76,11 @@ class Site:
             playlists=None,
             history=None,
             library=None,
+            favorites=None,
+            blocks=None,
+            stats=None,
+            recaps=None,
+            lyrics=None,
         )
         self.client = TestClient(TestServer(make_app(self.parts, folder / "none")))
         await self.client.start_server()

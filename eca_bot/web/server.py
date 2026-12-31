@@ -13,7 +13,7 @@ from eca_bot.core.errors import UserError
 from eca_bot.player.audio import FILTERS
 from eca_bot.player.player import MAX_CROSSFADE, MAX_VOLUME
 from eca_bot.player.queue import LOOP_MODES
-from eca_bot.web import api_admin, api_library, api_player
+from eca_bot.web import api_admin, api_fun, api_library, api_player
 from eca_bot.web.guard import add_headers, bad_request, guard
 from eca_bot.web.interfaces import BUILD, PARTS, Parts
 from eca_bot.web.live import LIVE, Live
@@ -81,6 +81,7 @@ def make_app(parts: Parts, static: Path) -> web.Application:
     app.router.add_get("/api/bootstrap", _bootstrap)
     api_player.add_routes(app)
     api_library.add_routes(app)
+    api_fun.add_routes(app)
     api_admin.add_routes(app)
     live = app[LIVE] = Live(parts)
     app.router.add_get("/api/live", live.handle)

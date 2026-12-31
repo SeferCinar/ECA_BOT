@@ -34,6 +34,8 @@ _OF_THE_BOT = ("jobs", "health", "voice", "guilds")
 _CHANGES = {
     "playlist_changed": ("playlists",),
     "setting_changed": ("settings",),
+    "favorites_changed": ("favorites",),
+    "blocks_changed": ("blocks",),
     "track_saved": ("library",),
     "v1_imported": ("playlists", "library"),
 }

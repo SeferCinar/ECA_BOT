@@ -50,7 +50,11 @@ from eca_bot.core.blocks import Blocks
 from eca_bot.core.commands import Commands, action_name
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import Event, EventBus
+from eca_bot.core.favorites import Favorites
+from eca_bot.core.lyrics import LyricsFinder
 from eca_bot.core.playlists import Playlists, list_address
+from eca_bot.core.recap_text import RecapView
+from eca_bot.core.recaps import Recaps
 from eca_bot.core.settings import BOT, Settings
 from eca_bot.core.sources import Sources
 from eca_bot.core.texts import NOTHING_PLAYING, UNEXPECTED, fold
@@ -74,12 +78,13 @@ from eca_bot.storage.library import (
     KEY_PREFIX,
     Library,
 )
-from eca_bot.storage.marks import MarkStore
+from eca_bot.storage.marks import SHARED, MarkStore
 from eca_bot.storage.meta import Meta
 from eca_bot.storage.mp3 import Encoder, Stopped
 from eca_bot.storage.playlists import PlaylistStore
 from eca_bot.storage.recorder import Recorder
 from eca_bot.storage.settings import SettingsStore
+from eca_bot.storage.stats import Stats
 from eca_bot.web import live, server
 from eca_bot.web.catalog import Catalog
 from eca_bot.web.interfaces import Guild, Parts, TextChannel, VoiceChannel
@@ -316,11 +321,30 @@ def answer(op: str, args: dict, cookies: str) -> dict:
             return {"tracks": [asdict(song) for song in OTHERS[start:][: args["limit"]]]}
         case "collection":
             return collection(args["ref"], args["limit"])
+        case "lyrics":
+            return words_of(args["video_id"])
         case "home":
             return {"sections": home()}
         case "find":
             return {"cards": find(args["query"], args["kind"], args["limit"])}
     raise ValueError(f"unknown operation {op!r}")
+
+
+def words_of(video_id: str) -> dict:
+    """Invented as well. Every fourth song has none, and two of them are special."""
+    song = BY_KEY.get(f"yt:{video_id}")
+    if song is None or int(video_id[-3:]) % 4 == 3:
+        return {"text": None, "source": None}
+    if song.title == "Zil Sesi":
+        raise LookupError("The read operation timed out")
+    refrain = f"{song.title}, {song.title}\nLa la la, lay lay lom\nHey hey"
+    verses = [
+        f"Bu {number}. kıtanın ilk satırı\nİkincisi biraz daha uzun olsun da görelim, taşar mı\n"
+        f"<b>Üçüncü</b> satırda *yıldız* var\n{_WORD if number == 2 else 'Dördüncüsü kısa'}"
+        for number in range(1, 7)
+    ]
+    text = "\n\n".join(part for verse in verses for part in (verse, refrain))
+    return {"text": text, "source": "Source: Uydurma Sözler"}
 
 
 def resolve(track: Track) -> dict:
@@ -591,6 +615,12 @@ class DemoDiscord:
             raise UserError(f"🚫 **{channel.name}** kanalına mesaj gönderme iznim yok!")
         if embeds and not channel.embeds:
             raise UserError(f"🚫 **{channel.name}** kanalına bağlantı yerleştirme iznim yok!")
+
+    async def post(self, guild_id: int, view: RecapView) -> None:
+        """Send a recap, which here is only a line in the console."""
+        await asyncio.sleep(0.5)
+        self._require_connection()
+        print(f"{view.title}: {view.intro}")
 
     def _require_connection(self) -> None:
         if not self.connected:
@@ -934,7 +964,8 @@ class Site:
 
         library = DemoLibrary(self._folder / "music")
         sources = Sources(youtube, library)
-        blocks = Blocks(MarkStore(database))
+        marks = MarkStore(database)
+        blocks = Blocks(marks)
         await blocks.load()
         commands = Commands(
             youtube,
@@ -955,7 +986,9 @@ class Site:
         people = dict(_VOICE) if used else dict(_VOICE[:3]) | {"Oyun Odası 🎮": 0}
         guilds = GUILDS if self.scene == "long" else GUILDS[:1]
         self.discord = DemoDiscord(commands, guilds, people)
-        history = History(database)
+        history, stats = History(database), Stats(database)
+        recaps = Recaps(commands, stats, settings, Meta(database), self.discord, lambda: [GUILD])
+        self._run(recaps.run())
         self._parts = Parts(
             commands,
             settings,
@@ -967,6 +1000,11 @@ class Site:
             Playlists(commands, PlaylistStore(database), youtube, library),
             history,
             library,
+            Favorites(commands, marks, library),
+            blocks,
+            stats,
+            recaps,
+            LyricsFinder(youtube, _ask_nobody),
         )
         if used:
             await self._begin(commands)
@@ -990,6 +1028,8 @@ class Site:
 
         channel = TEXTS[0].id
         values = {"volume": 65, "crossfade": 5, "autoplay": True}
+        if self.scene != "trouble":
+            values["recap_channel"] = channel
         values |= {"card_channel": channel, "alert_channel": channel, "alert_user": PEOPLE[0].id}
         await SettingsStore(database).save({GUILD: values, BOT: {"log_days": 14}})
 
@@ -1002,6 +1042,14 @@ class Site:
             Track("file:Ses Kaydı 0012.wav", "Ses Kaydı 0012", source="file"),
             Track("file:Silinmiş Dosya.mp3", "Silinmiş Dosya", source="file"),
         ]
+        marks = MarkStore(database)
+        favorites = [*named[:6], *OTHERS[:30]]
+        if self.scene == "long":
+            favorites = [_lengthened(song) for song in favorites]
+        for song in reversed(favorites):
+            await marks.add_favorite(GUILD, SHARED, song, limit)
+        for song in (OTHERS[40], named[7], OTHERS[60]):
+            await marks.set_block(GUILD, song, True)
         lists = PlaylistStore(database)
         await lists.append(GUILD, "Yol Şarkıları", OTHERS[:24], limit, create=True)
         await lists.append(GUILD, "50/50 <b>%100</b> Karışık? 🎵", mixed, limit, create=True)
@@ -1145,6 +1193,11 @@ async def _know_problem(meta: Meta, cookies: Path) -> None:
         "alerts": {"cookies": now - 7500},
     }
     await meta.set(health.KEY, json.dumps(state))
+
+
+async def _ask_nobody(title: str, artist: str) -> list:
+    """Instead of LRCLIB, which has no invented songs."""
+    return []
 
 
 async def _end(commands: Commands) -> None:

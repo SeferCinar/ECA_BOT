@@ -6,6 +6,7 @@ from typing import Any
 from eca_bot.core.commands import bare_video
 from eca_bot.core.events import Event
 from eca_bot.core.plain import plain
+from eca_bot.core.recap_text import RecapView
 from eca_bot.core.tracks import is_address, public_address, public_key, raw_title
 from eca_bot.model import QueueItem, Track
 from eca_bot.player.audio import FILTERS
@@ -13,6 +14,7 @@ from eca_bot.player.player import Player
 from eca_bot.storage.events import Stored
 from eca_bot.storage.history import Heard
 from eca_bot.storage.playlists import Playlist
+from eca_bot.storage.stats import Report
 from eca_bot.web.interfaces import VoiceChannel
 from eca_bot.youtube.client import Card
 
@@ -95,6 +97,36 @@ def heard_view(heard: Heard) -> dict[str, Any]:
         "requester": heard.requester_name,
         "ended_at": heard.ended_at,
         "times": heard.times,
+    }
+
+
+def report_view(report: Report) -> dict[str, Any]:
+    """Of people it only tells the names."""
+    summary = report.summary
+    return {
+        "plays": summary.plays,
+        "listened": summary.listened,
+        "autoplay": summary.autoplay,
+        "busiest_hour": summary.busiest_hour,
+        "songs": _counted(summary.songs),
+        "skipped": _counted(summary.skipped),
+        "artists": [{"name": name, "count": count} for name, count in summary.artists],
+        "people": [{"name": name, "count": count} for _, name, count in summary.requesters],
+        "heatmap": report.heatmap,
+        "timeline": [{"start": start, "seconds": seconds} for start, seconds in report.timeline],
+        "unit": report.unit,
+    }
+
+
+def _counted(songs: list[tuple[Track, int]]) -> list[dict[str, Any]]:
+    return [{"track": track_view(track), "count": count} for track, count in songs]
+
+
+def recap_view(recap: RecapView) -> dict[str, Any]:
+    return {
+        "title": recap.title,
+        "intro": recap.intro,
+        "sections": [{"title": title, "lines": lines} for title, lines in recap.sections],
     }
 
 

@@ -46,6 +46,11 @@ class Panel:
             playlists=None,
             history=None,
             library=None,
+            favorites=None,
+            blocks=None,
+            stats=None,
+            recaps=None,
+            lyrics=None,
         )
 
     def _refresh(self, guild_id):
