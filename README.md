@@ -1,7 +1,7 @@
 # ECA-BOT
 
 Ses kanalında YouTube'dan müzik çalan Discord botu (v2). `/play` ile başlar, `/help` bütün
-komutları gösterir.
+komutları gösterir. Aynı işler tarayıcıdaki web panelinden de yapılır.
 
 Python 3.14, disnake, yt-dlp, Deno ve FFmpeg kullanır. İmajı GitHub Actions `v2` dalına yapılan
 her push'ta derler, dener ve `ghcr.io/sefercinar/eca_bot:v2` olarak yayınlar.
@@ -56,7 +56,7 @@ da yalnızca yazan görür.
 
 | Komut | Ne yapar |
 |---|---|
-| `/settings show` | Bütün ayarlar ve bilinen YouTube sorunu |
+| `/settings show` | Sunucunun ayarları ve bilinen YouTube sorunu |
 | `/settings alerts [channel] [user]` | Uyarıların kanalı ve etiketlenecek kişi. İkisini birlikte ver: boş bırakılan sıfırlanır |
 | `/settings card [channel]` | "Şimdi çalıyor" kartının kanalı; boşsa son komutun yazıldığı kanal |
 | `/settings leave [minutes] [channel] [message] [silent]` | Boş kanaldan kaç dakika sonra çıkılacağı (başlangıçta 5, en çok 120, 0 = hiç) ve çıkınca yazılacak mesaj |
@@ -69,14 +69,52 @@ da yalnızca yazan görür.
    sunucuna ekle. Kanalda görme, mesaj yazma, bağlanma ve konuşma izinleri gerekir. Ayrıcalıklı
    intent gerekmez.
 2. Coolify'da bu depodan, `v2` dalıyla ve **Docker Compose** türünde bir kaynak oluştur.
-3. Ortam değişkeni olarak `DISCORD_TOKEN` ekle ve deploy et.
+3. Ortam değişkeni olarak `DISCORD_TOKEN` ekle.
+4. Panel için alan adı ver ve deploy etmeden önce [korumasını](#paneli-koru) kur. Coolify'da
+   `eca-bot` servisinin alan adı `https://bot.example.com:8080` gibi yazılır: sondaki `:8080`,
+   Traefik'e kapsayıcıdaki portu söyler, tarayıcıda adres portsuz açılır.
+5. Deploy et.
 
 - GHCR paketi gizliyse sunucuda bir kez `docker login ghcr.io` gerekir ya da paket herkese açık
   yapılır.
 - Aynı token ile iki bot çalıştırma: v1 açıkken denemek için ayrı bir test botu kullan.
-- Dışarıya port açılmaz. Bot, Docker ağı içinde 8080'i dinler. `/health`, Discord bağlantısı kopukken
-  de 200 döner: Coolify'daki "Healthy" yalnızca botun yanıt verdiğini söyler.
+- Dışarıya port açılmaz (compose dosyasında `ports` yoktur). Bot, Docker ağı içinde 8080'i dinler,
+  Coolify'da verilen alan adından gelen istekleri Traefik oraya yönlendirir.
+- `/health`, süreç yanıt verdiği sürece 200 döner, Discord'a bağlantı yokken de: Coolify'daki
+  "Healthy" Discord hakkında bir şey söylemez. Bağlantının durumunu panel gösterir.
 - Bütün veriler `eca-data` adlı volume'dadır ve deploy'lar arasında kalır.
+
+## Web paneli
+
+Coolify'da verilen alan adında açılır, telefonda da kullanılır.
+
+- Şarkı adı ya da linkle çalma, duraklatma, geçme, sarma, ses, döngü, filtre; kuyruğu sıralama,
+  karıştırma, temizleme; botu bir ses kanalına çağırma ve çıkarma
+- Arama ve **Keşfet** (YouTube Music)
+- **Listeler** (müzik klasörü de oradadır) ve **Geçmiş**
+- **Loglar**, botun o an yaptığı işler ve son hata
+- **Ayarlar**: geçiş, ses dengeleme, autoplay, ayrılma, kart ve uyarı kanalları, saat dilimi,
+  logların kaç gün saklanacağı (başlangıçta 14) ve YouTube çerezi
+
+Panelden yönetenin ses kanalında olması gerekmez. Bot kanalda değilken şarkı eklenirse ve yalnızca bir
+ses kanalında insan varsa oraya girer. Yoksa şarkı kuyrukta bekler, kanalı panelden seçersin.
+
+### Paneli koru
+
+**Panelin kendi giriş ekranı yoktur: adrese ulaşabilen herkes botu yönetir.** Alan adını mutlaka
+[Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/) arkasına al
+ya da yalnızca VPN'den ulaşılır yap. Korumasız bir panelde yabancı biri müziği açıp durdurabilir,
+botu ses kanallarına sokabilir, listeleri silebilir, ayarları değiştirebilir (Discord'daki "Sunucuyu
+Yönet" şartı panelde yoktur), geçmişi ve logları içlerindeki adlarla okuyabilir ve YouTube çerezinin
+yerine kendi dosyasını koyabilir. Çerezin içeriği panelde gösterilmez.
+
+Access yalnızca Cloudflare üzerinden gelen istekleri durdurur. Sunucuya Cloudflare'i atlayarak,
+doğrudan ulaşılabiliyorsa panel yine açıktır; bunu güvenlik duvarıyla ya da Cloudflare Tunnel ile
+kapat.
+
+Panelden şarkı ekleyenin adı, Cloudflare Access'in gönderdiği e-postanın `@` öncesidir; e-posta
+gelmezse "Panel" yazar. Adresin tamamı saklanmaz. Bu ad yalnızca gösterim içindir, yetki vermez ve
+doğrulanmaz.
 
 ## Veri klasörü
 
@@ -92,15 +130,17 @@ da yalnızca yazan görür.
 
 ### YouTube çerezi ve uyarılar
 
-Çerezleri YouTube'da oturum açıkken Netscape biçiminde (`cookies.txt`) dışa aktar. Bunu
-Firefox'ta ya da gizli bir pencerede yap, sonra oturumdan çıkmadan pencereyi kapat: açık kalırsa
-YouTube çerezleri yeniler, dosya eskir. Dosyayı bota vermenin iki yolu var, ikisinde de yeniden
-başlatma gerekmez:
+Çerezleri Firefox'ta ya da gizli bir pencerede, YouTube'da oturum açıkken Netscape biçiminde
+(`cookies.txt`) dışa aktar. Sonra oturumdan çıkmadan pencereyi kapat: açık kalırsa YouTube çerezleri
+yeniler, dosya eskir. Yeniden başlatma gerekmez.
 
-- **Panelden:** Ayarlar → YouTube çerezi bölümünden yükle. Bot dosyayı hemen dener ve sonucu yazar.
-  YouTube çerezleri geçersiz sayarsa eskisini kullanmaya devam eder. En fazla 1 MB.
-- **Coolify'dan:** dosyayı `data` klasörüne yükle. Bot iki dakika içinde kendisi kullanır ve çalışıp
-  çalışmadığını Discord'a yazar. Bu yolda eskisine geri dönmez.
+**Panelden yükle:** Ayarlar → YouTube çerezi. En fazla 1 MB. Oturum bilgisi olmayan ya da okunamayan
+dosya alınmaz. Bot yeni dosyayı hemen dener ve sonucu yazar. YouTube onu geçersiz sayarsa dosya geri
+alınır ve eskisi kullanılır (eskisi yoksa ya da o da geçersiz biliniyorsa yenisi kalır). Deneme
+sonuç vermezse yeni dosya kullanılır ve bot sonra yine dener.
+
+**İkinci yol:** dosyayı Coolify'dan `data` klasörüne yükle. Bot iki dakika içinde kendisi kullanır ve
+çalışıp çalışmadığını Discord'a yazar. Bu yolda eskisine geri dönmez.
 
 Çerezler hesabının oturumudur, dosyayı kimseyle paylaşma. Bot içeriğini hiçbir yerde göstermez.
 
@@ -150,8 +190,13 @@ Sıra önemlidir:
 Yayınlanan her imaj, commit'inin tam kimliğiyle de saklanır. Dönmek için `docker-compose.yaml`'daki
 imajın sonunda `:v2` yerine o kimliği yaz ve deploy et.
 
-**Bir önceki sürüm** (müzik klasörü, listeler ve `/stats` gelmeden önce):
-`f83ab2d40a9ed1fd24fd218b79affc19b859ab8d`. Bu kadarı yeter, veritabanı aynıdır.
+**Bir önceki sürüm** (web paneli gelmeden önce): `91fe3a201bd17cda283ead3af97df8dee2ee3652`.
+Veritabanının yapısı aynıdır, bu kadarı yeter. Panel olmaz, çerez yalnızca `data` klasöründen verilir.
+Eski sürüm loglardaki saklama süresi ayarını bilmez (14 gün kullanır) ve bildiği YouTube sorununu
+unutup baştan başlayabilir.
+
+**Müzik klasörü, listeler ve `/stats` gelmeden önceki sürüm:**
+`f83ab2d40a9ed1fd24fd218b79affc19b859ab8d`. Bunda da veritabanının yapısı aynıdır.
 
 **Aşama 2'den önceki sürüm:** `818a8b4c77b348bb4d29e884eff3d64ca68d56c5`. Bu sürüm yeni `eca.db` ile
 açılmaz, eski kopya da geri konur. O günden sonraki ayarlar, listeler ve geçmiş kaybolur:
@@ -170,7 +215,7 @@ açılmaz, eski kopya da geri konur. O günden sonraki ayarlar, listeler ve geç
 | `DISCORD_TOKEN` | – | Zorunlu |
 | `POT_PROVIDER_BASE_URL` | boş | PO token servisinin adresi; boşsa kullanılmaz |
 | `DATA_DIR` | `data` | Veri klasörü; imajda `/app/data` |
-| `PORT` | `8080` | Web sunucusunun portu (`/health`) |
+| `PORT` | `8080` | Web sunucusunun portu (panel ve `/health`) |
 
 Compose dosyası yalnızca ilk ikisini bota iletir.
 
@@ -184,23 +229,31 @@ docker build -t eca-bot:local .
 docker run --rm --init --env-file .env eca-bot:local
 ```
 
+Bu komut port yayınlamaz. Paneli de açmak için `-p 127.0.0.1:8080:8080` ekle ve
+`http://127.0.0.1:8080` adresine git.
+
 Testler ve biçim denetimi ([uv](https://docs.astral.sh/uv/) gerekir; FFmpeg, Deno ve token
 gerekmez):
 
 ```sh
 uv run pytest -q
 uv run ruff check .
+uv run ruff format --check .
 ```
 
-Panel (`panel/`, Node 26 gerekir) imaj derlenirken kurulur, depoda derlenmiş hâli yoktur. Yerelde bir
-kez derle; değiştirirken `npm run dev` 8080'deki botu ya da `panel_demo`'yu kullanır:
+Panel `panel/` içindedir ve Node 26 gerekir (imaj ve CI 26.13.1 kullanır). İmaj derlenirken
+kurulur, depoda derlenmiş hâli yoktur.
 
 ```sh
 cd panel
 npm ci --ignore-scripts
-npm run build
-npm run check && npm test
+npm run build              # botun ve panel_demo'nun gösterdiği sayfa
+npm run dev                # ya da: değişiklikleri hemen gösteren geliştirme sunucusu
+npm run check && npm test  # denetimler
 ```
+
+`npm run dev` sayfayı kendi adresinde açar (adresi terminale yazar) ve istekleri 8080'de çalışan bota
+ya da `panel_demo`'ya iletir. Token gerekmeden denemek için aşağıdaki `panel_demo`'yu kullan.
 
 ## Denetimler
 
