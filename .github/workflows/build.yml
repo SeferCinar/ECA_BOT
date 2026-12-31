@@ -3,14 +3,23 @@ name: build
 on:
   push:
     branches: [v2]
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to build, of the branch v2
+        type: string
+        required: true
   # No workflow_dispatch: a run from another branch would overwrite the image :v2.
 
 permissions:
   contents: read
 
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-v2 # also for refresh.yml, which can be started from another branch
   cancel-in-progress: true
+
+env:
+  COMMIT: ${{ inputs.ref || github.sha }}
 
 jobs:
   test:
@@ -19,6 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ env.COMMIT }}
           persist-credentials: false
       # Has no tags for major versions; this is how its documentation pins it.
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -38,6 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ env.COMMIT }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -61,6 +72,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ env.COMMIT }}
           persist-credentials: false
       - uses: docker/setup-buildx-action@v4
       - name: Build
@@ -71,20 +83,20 @@ jobs:
           provenance: false
           tags: |
             ${{ env.IMAGE }}:v2
-            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:${{ env.COMMIT }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Self check
-        run: docker run --rm --init --network none "$IMAGE:$GITHUB_SHA" python -m eca_bot.selfcheck
+        run: docker run --rm --init --network none "$IMAGE:$COMMIT" python -m eca_bot.selfcheck
       # Any bytes will do as sound: this is about the certificates.
       - name: FFmpeg can open https addresses
         run: >
-          docker run --rm --init "$IMAGE:$GITHUB_SHA"
+          docker run --rm --init "$IMAGE:$COMMIT"
           ffmpeg -nostdin -hide_banner -loglevel error
           -f u8 -i https://github.com/robots.txt -f null -
       - name: Size
         run: |
-          size=$(docker image inspect "$IMAGE:$GITHUB_SHA" --format '{{.Size}}')
+          size=$(docker image inspect "$IMAGE:$COMMIT" --format '{{.Size}}')
           echo "$size bytes"
           if [ "$size" -ge 500000000 ]; then
             echo "::warning::The image is larger than 500 MB: $size bytes"
@@ -97,5 +109,5 @@ jobs:
       # The very image that was checked above.
       - name: Push
         run: |
-          docker push "$IMAGE:$GITHUB_SHA"
+          docker push "$IMAGE:$COMMIT"
           docker push "$IMAGE:v2"

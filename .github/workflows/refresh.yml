@@ -1,0 +1,93 @@
+# YouTube changes often, and an old yt-dlp stops working then. GitHub only starts this by itself,
+# and shows its button, once it is in the default branch.
+name: refresh
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: refresh
+
+env:
+  BRANCH: v2
+
+jobs:
+  # The new packages run here first, so this job may change nothing.
+  update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      base: ${{ steps.lock.outputs.base }}
+      changed: ${{ steps.lock.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BRANCH }}
+          persist-credentials: false
+      # As in build.yml.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+      - name: Look for new versions
+        id: lock
+        run: |
+          uv lock --upgrade-package yt-dlp --upgrade-package yt-dlp-ejs --upgrade-package ytmusicapi
+          echo "base=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if git diff --quiet -- uv.lock; then
+            echo "Nothing is new."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.lock.outputs.changed == 'true'
+        run: uv sync --locked
+      - if: steps.lock.outputs.changed == 'true'
+        run: uv run pytest -q
+      - if: steps.lock.outputs.changed == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: lock
+          path: uv.lock
+          retention-days: 1
+          if-no-files-found: error
+
+  commit:
+    needs: update
+    if: needs.update.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      sha: ${{ steps.push.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.update.outputs.base }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: lock
+      # Fails if the branch has moved on since: then the next run does it.
+      - name: Push
+        id: push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: update yt-dlp" -- uv.lock
+          git push origin "HEAD:refs/heads/$BRANCH"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  # A push of a workflow starts no other one.
+  image:
+    needs: commit
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/build.yml
+    with:
+      ref: ${{ needs.commit.outputs.sha }}

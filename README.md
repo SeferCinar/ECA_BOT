@@ -161,6 +161,16 @@ büyük-küçük harf ve Türkçe harfler fark etmez. Yalnızca `kuzu kuzu` yaza
 2 saatten uzun şarkılar ve canlı yayınlar kaydedilmez, diskte en az 1 GB boş yer kalır. Bot kayıt
 sürerken yeniden başlarsa o şarkı kaydedilmez ve haber de verilmez; `/play`'i yeniden yaz.
 
+### YouTube değişince: yt-dlp güncellemesi
+
+Her pazartesi GitHub yeni bir `yt-dlp` ya da `ytmusicapi` var mı diye bakar. Varsa testlerden geçirir,
+`v2` dalına işler ve yeni imajı yayınlar (`refresh` iş akışı, elle de başlatılır). Bir denetim
+geçmezse yayındaki `:v2` imajı değişmez. Sunucudaki bot kendiliğinden yenilenmez: Coolify'da
+**Redeploy**'a bas.
+
+GitHub bunu yalnızca deponun varsayılan dalında çalıştırır. Varsayılan dal `v2` olana ya da `v2` ona
+birleşene kadar bu iş **çalışmaz**; o zamana dek `uv lock --upgrade-package yt-dlp` ile elle güncelle.
+
 ### Eski botun (v1) verisini almak
 
 Sıra önemlidir:
