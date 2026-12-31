@@ -14,6 +14,7 @@ from test_history import Played
 from test_library import library, lock, music, put  # noqa: F401 (fixtures)
 from test_web_server import FakeDiscord, healthy
 
+from eca_bot.core import answers as answers_module
 from eca_bot.core.commands import Commands
 from eca_bot.core.errors import UserError
 from eca_bot.core.playlists import Playlists
@@ -25,7 +26,6 @@ from eca_bot.storage import library as library_module
 from eca_bot.storage.db import Database
 from eca_bot.storage.history import History
 from eca_bot.storage.playlists import PlaylistStore
-from eca_bot.web import api_library
 from eca_bot.web.catalog import LIMIT as CATALOG_LIMIT
 from eca_bot.web.catalog import Catalog
 from eca_bot.web.interfaces import Guild, Parts
@@ -561,7 +561,7 @@ def clock(monkeypatch):
             return self.now
 
     clock = Clock()
-    monkeypatch.setattr(api_library, "time", clock)
+    monkeypatch.setattr(answers_module, "time", clock)
     return clock
 
 
@@ -679,7 +679,7 @@ async def test_same_question_at_the_same_time(site, outcome):
 
 @pytest.mark.parametrize("outcome", ["answer", "failure"])
 async def test_question_survives_whoever_asked_it(caplog, outcome):
-    answers, asked = api_library.Answers(60, 5), []
+    answers, asked = answers_module.Answers(60, 5), []
     ready = asyncio.get_running_loop().create_future()
 
     async def ask():
@@ -706,7 +706,7 @@ async def test_question_survives_whoever_asked_it(caplog, outcome):
 
 
 async def test_answers_that_are_over_take_no_memory(clock):
-    answers = api_library.Answers(60, 50)
+    answers = answers_module.Answers(60, 50)
 
     async def ask():
         return "found"

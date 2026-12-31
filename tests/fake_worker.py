@@ -109,6 +109,8 @@ def answer(number, op, args):
         ok = {"problem": os.environ.get("ECA_TEST_PROBLEM") or None, "login": True}
     elif op == "home":
         ok = {"sections": [{"title": "Row", "cards": cards("x")}]}
+    elif op == "lyrics":
+        ok = {"text": None if text == "none" else f"line of {text}", "source": "LyricFind"}
     elif op == "find":
         ok = {"cards": cards(f"{args['kind']} {args['limit']}")}
     else:

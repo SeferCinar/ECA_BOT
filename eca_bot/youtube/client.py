@@ -44,6 +44,7 @@ JOB_NAMES = {
     "collection": "Liste",
     "home": "Keşfet sayfası",
     "find": "Keşfet'te arama",
+    "lyrics": "Sözler aranıyor",
     "related": "Benzer şarkılar",
     "check": "Erişim denemesi",
 }
@@ -74,6 +75,12 @@ class Section:
 
     title: str
     cards: list[Card]
+
+
+@dataclass(frozen=True, slots=True)
+class Lyrics:
+    text: str
+    source: str  # who has collected them; can be empty
 
 
 @dataclass(eq=False, slots=True)
@@ -254,6 +261,14 @@ class YouTube:
         """Search YouTube Music for "songs", "albums" or "playlists"."""
         args = {"query": query, "kind": kind, "limit": limit}
         return await self._run("find", args, _cards, Priority.BROWSE)
+
+    async def lyrics(self, video_id: str) -> Lyrics | None:
+        """None: YouTube Music has none for this song."""
+
+        def convert(answer: dict) -> Lyrics | None:
+            return Lyrics(answer["text"], answer["source"]) if answer["text"] else None
+
+        return await self._run("lyrics", {"video_id": video_id}, convert, Priority.BROWSE)
 
     async def related(
         self, video_id: str, limit: int = 25, priority: Priority = Priority.PREFETCH

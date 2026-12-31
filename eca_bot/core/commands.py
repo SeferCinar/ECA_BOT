@@ -697,6 +697,7 @@ ACTION_NAMES = {
     "clear": "Kuyruğu temizle",
     "set_setting": "Ayar değiştir",
     "set_blocked": "Autoplay engelini değiştir",
+    "lyrics": "Şarkı sözleri",
     "favorites_add": "Favorilere ekle",
     "favorites_remove": "Favorilerden çıkar",
     "favorites_play": "Favorileri çal",

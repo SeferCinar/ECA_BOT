@@ -16,12 +16,14 @@ from aiohttp import web
 from disnake.ext import commands as ext
 
 from eca_bot.config import Config
+from eca_bot.core import lrclib
 from eca_bot.core.blocks import Blocks
 from eca_bot.core.commands import Commands
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
 from eca_bot.core.favorites import Favorites
 from eca_bot.core.keeper import Keeper
+from eca_bot.core.lyrics import LyricsFinder
 from eca_bot.core.playlists import Playlists
 from eca_bot.core.redact import redact
 from eca_bot.core.settings import Settings
@@ -223,7 +225,15 @@ class App:
                 self.cog.notices,
             )
         )
-        self.bot.add_cog(FunCog(self.commands, favorites, self.cog.cards, self.cog.notices))
+        self.bot.add_cog(
+            FunCog(
+                self.commands,
+                favorites,
+                LyricsFinder(self.youtube, lrclib.ask),
+                self.cog.cards,
+                self.cog.notices,
+            )
+        )
         discord = PanelDiscord(
             self.bot,
             self.commands,

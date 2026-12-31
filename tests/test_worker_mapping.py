@@ -834,8 +834,46 @@ def test_browsing_ends_before_the_client_ends_the_worker(monkeypatch):
         release.set()
 
 
+def test_lyrics_of_a_song():
+    service, library = build(
+        get_watch_playlist={"tracks": [], "lyrics": "MPLYt_x"},
+        get_lyrics={
+            "lyrics": "satır\nsatır",
+            "source": "Source: LyricFind",
+            "hasTimestamps": False,
+        },
+    )
+    assert service.lyrics(None, "a") == {"text": "satır\nsatır", "source": "LyricFind"}
+    assert library.calls == [
+        ("get_watch_playlist", (), {"videoId": "a", "limit": 1}),
+        ("get_lyrics", ("MPLYt_x",), {}),
+    ]
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        {"get_watch_playlist": {"lyrics": None}},
+        {"get_watch_playlist": {"lyrics": "MPLYt_x"}, "get_lyrics": None},
+        {
+            "get_watch_playlist": {"lyrics": "MPLYt_x"},
+            "get_lyrics": {"lyrics": " ", "source": None},
+        },
+    ],
+)
+def test_lyrics_of_a_song_without_any(answers):
+    service, _ = build(**answers)
+    assert service.lyrics(None, "a") == {"text": None, "source": ""}
+
+
+def test_lyrics_without_a_source():
+    found = {"lyrics": "satır", "source": None}
+    service, _ = build(get_watch_playlist={"lyrics": "MPLYt_x"}, get_lyrics=found)
+    assert service.lyrics(None, "a") == {"text": "satır", "source": ""}
+
+
 def test_browsing_is_part_of_the_protocol():
-    assert {"home", "find"} <= {*worker.OPERATIONS}
+    assert {"home", "find", "lyrics"} <= {*worker.OPERATIONS}
 
 
 PUBLIC = "93.184.216.34"

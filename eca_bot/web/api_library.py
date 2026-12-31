@@ -1,13 +1,12 @@
 """Playlists, the history, the music folder and YouTube Music."""
 
-import asyncio
-import time
-from collections.abc import Awaitable, Callable, Hashable
+from collections.abc import Awaitable, Callable
 from types import UnionType
 from typing import Any
 
 from aiohttp import web
 
+from eca_bot.core.answers import Answers
 from eca_bot.core.commands import COLLECTION_LIMIT
 from eca_bot.core.errors import UserError
 from eca_bot.core.plain import storable
@@ -36,44 +35,6 @@ _LONG_QUERY = f"❌ Arama en fazla {MAX_QUERY} karakter olabilir!"
 _NO_QUERY = "❌ Aramak için bir şey yaz!"
 _BAD_KIND = "❌ Yalnızca şarkı, albüm ve liste aranabilir!"
 _BAD_REF = "❌ Bu bir liste ya da albüm değil!"
-
-
-class Answers:
-    """The last answers to some questions, so that YouTube is asked rarely.
-
-    The same question at the same time is asked once, and goes on if nobody waits for it any more.
-    Failures are not kept.
-    """
-
-    def __init__(self, seconds: float, most: int) -> None:
-        self._seconds = seconds
-        self._most = most
-        self._kept: dict[Hashable, tuple[float, Any]] = {}  # with their end, the oldest first
-        self._asking: dict[Hashable, asyncio.Task] = {}
-
-    async def get(self, question: Hashable, ask: Callable[[], Awaitable[Any]]) -> Any:
-        end, answer = self._kept.get(question, (0.0, None))
-        if time.monotonic() < end:
-            return answer
-        task = self._asking.get(question)
-        if task is None:
-            task = self._asking[question] = asyncio.create_task(self._ask(question, ask))
-            # A failure is no news if nobody waits for it any more.
-            task.add_done_callback(lambda task: task.cancelled() or task.exception())
-        return await asyncio.shield(task)
-
-    async def _ask(self, question: Hashable, ask: Callable[[], Awaitable[Any]]) -> Any:
-        try:
-            answer = await ask()
-        finally:
-            del self._asking[question]
-        now = time.monotonic()
-        self._kept.pop(question, None)
-        self._kept = {key: kept for key, kept in self._kept.items() if now < kept[0]}
-        while len(self._kept) >= self._most:
-            del self._kept[next(iter(self._kept))]
-        self._kept[question] = now + self._seconds, answer
-        return answer
 
 
 _HOME = web.AppKey("home", Answers)

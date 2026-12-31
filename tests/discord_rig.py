@@ -90,7 +90,7 @@ class DiscordRig(Rig):
         self.library_cog = LibraryCog(
             self.commands, self.settings, None, None, None, self.cog.cards, self.cog.notices
         )
-        self.fun_cog = FunCog(self.commands, self.favorites, self.cog.cards, self.cog.notices)
+        self.fun_cog = FunCog(self.commands, self.favorites, None, self.cog.cards, self.cog.notices)
         for cog in (self.cog, self.library_cog, self.settings_cog, self.fun_cog):
             self.bot.all_slash_commands |= {c.name: c for c in cog.get_slash_commands()}
 
@@ -101,7 +101,8 @@ class DiscordRig(Rig):
     async def run(self, name, author=None, channel=None, inter=None, **args):
         """Use a slash command the way disnake does."""
         inter = inter or self.inter(author, channel)
-        cog = self.cog if hasattr(self.cog, name) else self.library_cog
+        cogs = (self.cog, self.library_cog, self.fun_cog)
+        cog = next(cog for cog in cogs if hasattr(cog, name))
         await cog.cog_before_slash_command_invoke(inter)
         try:
             await getattr(cog, name).callback(cog, inter, **args)

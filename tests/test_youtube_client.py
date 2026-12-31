@@ -13,7 +13,7 @@ from fakes import settle
 from eca_bot.core.events import EventBus
 from eca_bot.model import Priority, Track
 from eca_bot.youtube import client
-from eca_bot.youtube.client import Access, Card, Section, YouTube
+from eca_bot.youtube.client import Access, Card, Lyrics, Section, YouTube
 from eca_bot.youtube.errors import YouTubeError
 
 FAKE = [sys.executable, "-I", "-S", str(Path(__file__).with_name("fake_worker.py"))]
@@ -659,6 +659,13 @@ async def test_malformed_cards_are_a_youtube_error(start):
         await start().find("malformed", "songs")
 
 
+async def test_lyrics(start):
+    youtube = start()
+    assert await youtube.lyrics("abc") == Lyrics("line of abc", "LyricFind")
+    assert await youtube.lyrics("none") is None
+    assert "Sözler aranıyor" in of_kind(youtube, "youtube_job_started")[0].message
+
+
 async def test_browsing_waits_for_songs(start, tmp_path):
     youtube = start(slots=1)
     blocker = await hold(youtube, tmp_path / "go")
@@ -666,6 +673,7 @@ async def test_browsing_waits_for_songs(start, tmp_path):
     for work in (
         youtube.home(),
         youtube.find("x", "songs"),
+        youtube.lyrics("x"),
         youtube.collection("PLx", 5, Priority.BROWSE),
         youtube.resolve(song("next"), Priority.PREFETCH, "next"),
         youtube.search("x"),
@@ -676,7 +684,17 @@ async def test_browsing_waits_for_songs(start, tmp_path):
     (tmp_path / "go").touch()
     await asyncio.gather(blocker, *tasks)
     started = [e.op or e.data["name"] for e in of_kind(youtube, "youtube_job_started")]
-    assert started == ["search", "now", "search", "next", "home", "find", "collection", "saved"]
+    assert started == [
+        "search",
+        "now",
+        "search",
+        "next",
+        "home",
+        "find",
+        "lyrics",
+        "collection",
+        "saved",
+    ]
 
 
 def running(youtube):

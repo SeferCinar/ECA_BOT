@@ -1,6 +1,7 @@
 """What replies show: embeds and texts, all within the limits of Discord."""
 
 import re
+import textwrap
 from collections.abc import Callable, Iterable
 from typing import Any
 
@@ -13,7 +14,7 @@ from eca_bot.core.playlists import LIMIT, Imported, Played
 from eca_bot.core.settings import GUILD_SETTINGS
 from eca_bot.core.texts import format_time
 from eca_bot.core.tracks import public_address
-from eca_bot.discord_ui.text import plain_title, safe, title_of
+from eca_bot.discord_ui.text import clip, plain_title, safe, title_of
 from eca_bot.model import Track
 from eca_bot.player.audio import FILTERS
 from eca_bot.player.player import Player
@@ -24,6 +25,9 @@ from eca_bot.storage.stats import Summary
 RESULTS = 5
 PAGE = 10
 LISTS = 25
+
+_LYRICS_PAGE = 3500  # characters, of the 4096 that Discord takes
+_LYRICS_LINE = 1000  # and at most twice as many with those that safe() adds
 
 _LEVEL_SIGNS = {"debug": "⚪", "info": "🟢", "warning": "🟡", "error": "🔴"}
 _LOOP_NAMES = {"off": "kapalı", "song": "şarkı", "queue": "kuyruk"}
@@ -161,6 +165,34 @@ def favorites_embed(tracks: list[Track], shared: bool, number: int, pages: int) 
     )
     about = f"Sayfa {number + 1}/{pages} · {len(tracks)} şarkı"
     embed.set_footer(text=f"{about} · Menüden seçilen şarkı kuyruğa eklenir")
+    return embed
+
+
+def lyrics_pages(text: str) -> list[str]:
+    """The lyrics in parts for lyrics_embed(). A new one starts with a new line."""
+    pages, page = [], ""
+    for line in re.sub(r"\n\s*\n\s*\n+", "\n\n", text.strip()).splitlines():
+        # Nobody writes lines this long, but one must not cost the rest.
+        for piece in textwrap.wrap(line, _LYRICS_LINE) or [""]:
+            shown = safe(piece, 2 * _LYRICS_LINE)
+            if page and len(page) + 1 + len(shown) > _LYRICS_PAGE:
+                pages.append(page.strip())
+                page = shown
+            else:
+                page = f"{page}\n{shown}" if page else shown
+    return [*pages, page.strip()]
+
+
+def lyrics_embed(track: Track, text: str, source: str, number: int, pages: int) -> disnake.Embed:
+    """`text` is page `number`, from 0, of lyrics_pages()."""
+    embed = disnake.Embed(
+        title=f"🎤 {plain_title(track, 200)}", description=text, color=disnake.Color.purple()
+    )
+    about = [f"Sayfa {number + 1}/{pages}"] if pages > 1 else []
+    if source:
+        about.append(f"Kaynak: {clip(source, 100)}")
+    if about:
+        embed.set_footer(text=" · ".join(about))
     return embed
 
 

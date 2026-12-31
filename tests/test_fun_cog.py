@@ -3,10 +3,14 @@ import asyncio
 import disnake
 import pytest
 from discord_rig import GUILD, DiscordRig
+from fakes import settle, song
 
+from eca_bot.core.errors import UserError
 from eca_bot.discord_ui import fun_cog
+from eca_bot.discord_ui.pages import lyrics_pages
 from eca_bot.model import Actor, Requester, Track
 from eca_bot.storage.marks import SHARED
+from eca_bot.youtube.client import Lyrics
 
 ALI, VELI = 1, 7
 SELECT = 2
@@ -134,3 +138,78 @@ async def test_slow_database_suggests_nothing(rig, monkeypatch):
     monkeypatch.setattr(fun_cog, "SUGGEST_SECONDS", 0.01)
     monkeypatch.setattr(rig.favorites, "tracks", never)
     assert await suggested(rig) == []
+
+
+# --- Lyrics. All texts are made up. ---
+
+
+class Finder:
+    def __init__(self, text, source="LyricFind"):
+        self.answer = Lyrics(text, source)
+        self.asked = []
+
+    async def of(self, track):
+        self.asked.append(track.title)
+        if self.answer.text is None:
+            raise UserError("🔍 yok")
+        return self.answer
+
+
+async def ask_lyrics(rig, text, source="LyricFind", **options):
+    rig.finder = rig.fun_cog._lyrics = Finder(text, source)
+    return await rig.run("lyrics", **({"song": ""} | options))
+
+
+async def test_lyrics_of_the_current_song(rig):
+    await rig.run("join")
+    rig.player.add([song("A*")])
+    await settle()
+    rig.events.clear()
+    inter = await ask_lyrics(rig, "*bir*\n\n\n\niki <@1>")
+    embed = inter.last["embed"]
+    assert rig.finder.asked == ["A*"] and embed.title == r"🎤 A\*"
+    assert embed.description == "\\*bir\\*\n\niki \\<@1\\>"
+    assert "LyricFind" in embed.footer.text and "view" not in inter.last
+    assert rig.events == []
+
+
+async def test_lyrics_of_another_song(rig):
+    rig.youtube.found = [Track("yt:B", "B", "", 200), Track("yt:C", "C", "", 200)]
+    inter = await ask_lyrics(rig, "bir", source="", song="b şarkısı")
+    assert rig.finder.asked == ["B"] and rig.player.current is None
+    assert inter.last["embed"].footer.text is None
+
+
+async def test_lyrics_that_are_not_there(rig):
+    inter = await ask_lyrics(rig, "bir")
+    assert "hiçbir şarkı çalmıyor" in inter.text and inter.last["ephemeral"]
+    rig.youtube.found = [Track("yt:B", "B", "", 200)]
+    inter = await ask_lyrics(rig, None, song="b")
+    assert inter.text == "🔍 yok" and inter.last["ephemeral"]
+    actions = [event.data["action"] for event in rig.of_kind("command")]
+    assert actions == ["lyrics", "search", "lyrics"]
+
+
+async def test_long_lyrics_have_pages(rig):
+    rig.youtube.found = [Track("yt:B", "B", "", 200)]
+    lines = [f"satır {number} " + "*" * 40 for number in range(300)]
+    inter = await ask_lyrics(rig, "\n".join(lines), song="b")
+    view, shown = inter.last["view"], []
+    back, forward = view.children
+    assert back.disabled
+    while True:
+        embed = inter.last["embed"]
+        assert len(embed.description) <= 3500
+        shown += embed.description.split("\n")
+        if forward.disabled:
+            break
+        inter = await rig.press(view, 1, rig.veli)
+    assert [line.replace("\\", "") for line in shown] == lines
+    assert "Sayfa" in embed.footer.text and "LyricFind" in embed.footer.text
+    view.stop()
+
+
+def test_endless_line_is_no_problem():
+    pages = lyrics_pages("*" * 9000 + "\nson")
+    assert all(0 < len(page) <= 3500 for page in pages)
+    assert "".join(pages).count("*") == 9000 and pages[-1].endswith("son")

@@ -124,6 +124,21 @@ class QueueView(_PagesView):
         self._last_use = inter
 
 
+class FixedPagesView(_PagesView):
+    """Pages that are all there from the start."""
+
+    def __init__(self, asked: disnake.Interaction, pages: list[disnake.Embed]) -> None:
+        super().__init__(asked)
+        self._pages = pages
+        self._be_at(0, len(pages))
+
+    async def _turn(self, step: int, inter: disnake.MessageInteraction) -> None:
+        self._be_at(self._page + step, len(self._pages))
+        embed = self._pages[self._page]
+        await inter.response.edit_message(embed=embed, view=self, allowed_mentions=NO_MENTIONS)
+        self._last_use = inter
+
+
 @dataclass(frozen=True, slots=True)
 class TracksPage:
     embed: disnake.Embed

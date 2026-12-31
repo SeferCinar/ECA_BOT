@@ -627,6 +627,18 @@ class Service:
         cards = [card for card in cards_from_music(found) if f"{card['kind']}s" == kind]
         return {"cards": cards[:limit]}
 
+    def lyrics(self, log: Log, video_id: str) -> dict:
+        """`text` is None if YouTube Music has none."""
+
+        def ask(music) -> dict | None:
+            place = music.get_watch_playlist(videoId=video_id, limit=1).get("lyrics")
+            return music.get_lyrics(place) if place else None
+
+        found = self._browse(ask) or {}
+        text = (found.get("lyrics") or "").strip()
+        source = (found.get("source") or "").strip().removeprefix("Source: ") if text else ""
+        return {"text": text or None, "source": source}
+
     def check(self, log: Log) -> dict:
         """What is wrong with our access to YouTube, if anything, and whether the cookies are those
         of an account. An error if the first stays open.
@@ -760,7 +772,7 @@ class Service:
 
 # --- Protocol ---
 
-OPERATIONS = ("resolve", "search", "collection", "related", "home", "find", "check")
+OPERATIONS = ("resolve", "search", "collection", "related", "home", "find", "lyrics", "check")
 
 
 def _take_protocol() -> tuple[TextIO, TextIO]:

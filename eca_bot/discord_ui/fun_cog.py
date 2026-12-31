@@ -1,4 +1,4 @@
-"""What people like: /favorites."""
+"""Favorites and lyrics: /favorites and /lyrics."""
 
 import asyncio
 import hashlib
@@ -11,13 +11,22 @@ from disnake.ext import commands as ext
 from eca_bot.core.commands import Commands
 from eca_bot.core.errors import UserError
 from eca_bot.core.favorites import NO_FAVORITES, NO_SHARED, Favorites
+from eca_bot.core.lyrics import LyricsFinder
+from eca_bot.core.texts import NOTHING_PLAYING
 from eca_bot.core.tracks import public_key, raw_title
 from eca_bot.discord_ui.adding import queue_songs
 from eca_bot.discord_ui.card_manager import CardManager
 from eca_bot.discord_ui.library_cog import SUGGEST_SECONDS
 from eca_bot.discord_ui.notices import Notices
-from eca_bot.discord_ui.pages import PAGE, added_text, favorites_embed, played_text
-from eca_bot.discord_ui.pickers import TracksPage, TracksView
+from eca_bot.discord_ui.pages import (
+    PAGE,
+    added_text,
+    favorites_embed,
+    lyrics_embed,
+    lyrics_pages,
+    played_text,
+)
+from eca_bot.discord_ui.pickers import FixedPagesView, TracksPage, TracksView
 from eca_bot.discord_ui.replies import NO_MENTIONS, actor_of, answer, report_error
 from eca_bot.discord_ui.settings_cog import SUGGESTIONS
 from eca_bot.discord_ui.text import clip, title_of
@@ -43,11 +52,13 @@ class FunCog(
         self,
         commands: Commands,
         favorites: Favorites,
+        lyrics: LyricsFinder,
         cards: CardManager,
         notices: Notices,
     ) -> None:
         self._commands = commands
         self._favorites = favorites
+        self._lyrics = lyrics
         self._cards = cards
         self._notices = notices
 
@@ -142,6 +153,39 @@ class FunCog(
                 key = track.key
         track = await self._favorites.remove(inter.guild_id, owner_id, key, actor_of(inter))
         await answer(inter, f"💔 **{title_of(track)}** favorilerinden çıkarıldı.")
+
+    # --- Lyrics ---
+
+    @ext.slash_command(description="Çalan şarkının ya da istediğin bir şarkının sözleri")
+    async def lyrics(
+        self,
+        inter: disnake.ApplicationCommandInteraction,
+        song: str = ext.Param(
+            default="",
+            max_length=200,
+            description="Şarkı adı. Boş bırakırsan çalan şarkının sözleri gelir",
+        ),
+    ):
+        await inter.response.defer()
+        guild_id, actor = inter.guild_id, actor_of(inter)
+        if song.strip():
+            track = (await self._commands.search(song, actor, guild_id))[0]
+        else:
+            track = None
+        with self._commands.recorded("lyrics", guild_id, actor, only_failure=True):
+            if track is None:
+                current = self._commands.player(guild_id).current
+                if current is None:
+                    raise UserError(NOTHING_PLAYING)
+                track = current.track
+            lyrics = await self._lyrics.of(track)
+        texts = lyrics_pages(lyrics.text)
+        pages = [
+            lyrics_embed(track, text, lyrics.source, number, len(texts))
+            for number, text in enumerate(texts)
+        ]
+        view = FixedPagesView(inter, pages) if len(pages) > 1 else None
+        await answer(inter, embed=pages[0], view=view)
 
 
 def _owner(inter: disnake.Interaction, whose: str) -> int:
