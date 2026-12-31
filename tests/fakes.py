@@ -219,6 +219,7 @@ class Rig:
     """A player with fakes all around. `outcomes` are used up by the decks, in order.
 
     An outcome is None (audio at once), an exception, or a Future to hold prime().
+    `blocked` has the keys of the songs that autoplay leaves out.
     """
 
     def __init__(self, make_deck=None):
@@ -229,12 +230,14 @@ class Rig:
         self.decks = []
         self.outcomes = []
         self.clock = 0.0
+        self.blocked = set()
         self.player = Player(
             5,
             self.resolver,
             self.bus,
             make_deck=make_deck or self.make_deck,
             clock=lambda: self.clock,
+            is_blocked=lambda key: key in self.blocked,
         )
         self.output = FakeOutput()
 

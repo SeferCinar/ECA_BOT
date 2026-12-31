@@ -393,7 +393,9 @@ async def rig(library):
     rig.youtube = FakeYouTube()
     rig.player._loads._resolver = Sources(rig.youtube, library)
     settings = Settings(MemoryStore(), rig.bus)
-    rig.commands = Commands(rig.youtube, rig.bus, lambda guild_id: rig.player, settings, library)
+    rig.commands = Commands(
+        rig.youtube, rig.bus, lambda guild_id: rig.player, settings, library, None
+    )
     rig.commands.player(GUILD)
     await rig.player.attach(rig.output)
     yield rig

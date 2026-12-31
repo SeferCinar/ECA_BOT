@@ -8,6 +8,7 @@ import sqlite3
 import sys
 import threading
 from collections.abc import Awaitable, Callable
+from functools import partial
 from pathlib import Path
 
 import disnake
@@ -15,6 +16,7 @@ from aiohttp import web
 from disnake.ext import commands as ext
 
 from eca_bot.config import Config
+from eca_bot.core.blocks import Blocks
 from eca_bot.core.commands import Commands
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
@@ -41,6 +43,7 @@ from eca_bot.storage.events import Events
 from eca_bot.storage.files import DATABASE, require_writable, set_aside
 from eca_bot.storage.history import History
 from eca_bot.storage.library import Library
+from eca_bot.storage.marks import MarkStore
 from eca_bot.storage.meta import Meta
 from eca_bot.storage.playlists import PlaylistStore
 from eca_bot.storage.queues import QueueStore
@@ -158,12 +161,17 @@ class App:
         await asyncio.to_thread(library.remove_leftovers)
         self._importing = asyncio.create_task(self._import_v1(library))
         sources = Sources(self.youtube, library)
+        blocks = Blocks(MarkStore(self.database))
+        await blocks.load()
         self.commands = Commands(
             self.youtube,
             self.bus,
-            lambda guild_id: Player(guild_id, sources, self.bus),
+            lambda guild_id: Player(
+                guild_id, sources, self.bus, is_blocked=partial(blocks.has, guild_id)
+            ),
             settings,
             library,
+            blocks,
         )
         self.keeper = Keeper(
             self.commands, QueueStore(self.database), self._voice_channel_of, self.bus

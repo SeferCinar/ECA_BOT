@@ -57,7 +57,7 @@ async def panel(tmp_path, library):  # noqa: F811
     rig, store = Rig(), MemoryStore()
     rig.youtube = rig.player._loads._resolver = FakeYouTube()
     settings, files = Settings(store, rig.bus), FakeLibrary()
-    commands = Commands(rig.youtube, rig.bus, lambda guild_id: rig.player, settings, files)
+    commands = Commands(rig.youtube, rig.bus, lambda guild_id: rig.player, settings, files, None)
     commands.player(GUILD)
     db = await Database.open(tmp_path / "bot.db")
     catalog = Catalog(History(db), library)

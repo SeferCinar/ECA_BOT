@@ -3,11 +3,13 @@ import logging
 import re
 import sys
 import time
+from functools import partial
 from pathlib import Path
 
 import pytest
 from fakes import FakeLibrary, FakeResolver, MemoryStore, Rig, settle, song, stream_of
 
+from eca_bot.core.blocks import Blocks
 from eca_bot.core.commands import ACTION_NAMES, ACTIONS, Commands, parse_seek
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
@@ -15,6 +17,8 @@ from eca_bot.core.settings import SETTINGS, Settings
 from eca_bot.core.texts import UNEXPECTED
 from eca_bot.model import Actor, Priority, Requester, Track
 from eca_bot.player.player import State
+from eca_bot.storage.db import Database
+from eca_bot.storage.marks import MarkStore
 from eca_bot.youtube.client import YouTube
 from eca_bot.youtube.errors import TEXTS, YouTubeError
 
@@ -58,13 +62,17 @@ async def rig(caplog):
     rig.youtube = rig.player._loads._resolver = rig.resolver = FakeYouTube()
     settings = Settings(MemoryStore(), rig.bus)
     rig.library = FakeLibrary()
+    rig.db = await Database.open(Path(":memory:"))
+    rig.blocks = Blocks(MarkStore(rig.db))
+    rig.player.is_blocked = partial(rig.blocks.has, GUILD)
     rig.commands = Commands(
-        rig.youtube, rig.bus, lambda guild_id: rig.player, settings, rig.library
+        rig.youtube, rig.bus, lambda guild_id: rig.player, settings, rig.library, rig.blocks
     )
     rig.commands.player(GUILD)
     yield rig
     await rig.commands.close()
     await rig.player.detach()
+    await rig.db.close()
     await settle()
     assert rig.open_decks == []
     assert "never retrieved" not in caplog.text
@@ -183,7 +191,9 @@ async def test_link_that_starts_during_its_lookup_is_one_job(tmp_path):
     fake = [sys.executable, "-I", "-S", str(Path(__file__).with_name("fake_worker.py"))]
     youtube = rig.player._loads._resolver = YouTube(rig.bus, command=fake, timeout=10.0, slots=1)
     settings = Settings(MemoryStore(), rig.bus)
-    commands = Commands(youtube, rig.bus, lambda guild_id: rig.player, settings, FakeLibrary())
+    commands = Commands(
+        youtube, rig.bus, lambda guild_id: rig.player, settings, FakeLibrary(), None
+    )
     a = song("A")
     a.stream = stream_of(a.track)
     await rig.play(a)
@@ -718,11 +728,84 @@ def test_players_are_created_on_first_use():
         return Rig().player
 
     bus = EventBus()
-    commands = Commands(FakeYouTube(), bus, make, Settings(MemoryStore(), bus), FakeLibrary())
+    settings = Settings(MemoryStore(), bus)
+    commands = Commands(FakeYouTube(), bus, make, settings, FakeLibrary(), None)
     assert commands.players == []
     first = commands.player(1)
     assert commands.player(1) is first and commands.players == [first]
     assert made == [1]
+
+
+# --- Songs that autoplay leaves out ---
+
+
+async def test_set_blocked_sends_one_event_only_if_something_changed(rig):
+    (a,) = tracks("A")
+    assert await rig.commands.set_blocked(GUILD, a, True, VELI) is True
+    (event,) = rig.events
+    assert (event.kind, event.level, event.guild_id) == ("blocks_changed", "info", GUILD)
+    assert event.message == "🚫 Autoplay'den çıkarıldı: A (Veli)"
+    assert event.data == {
+        "track": a,
+        "on": True,
+        "via": "card",
+        "user_id": 7,
+        "user_name": "Veli",
+    }
+    rig.events.clear()
+    assert await rig.commands.set_blocked(GUILD, a, True, ALI) is False
+    assert rig.events == [] and rig.blocks.has(GUILD, a.key)
+
+    assert await rig.commands.set_blocked(GUILD, a, False, ALI) is True
+    (event,) = rig.events
+    assert event.message == "📻 Autoplay'e geri alındı: A (Ali)" and event.data["on"] is False
+    rig.events.clear()
+    assert await rig.commands.set_blocked(GUILD, a, False, ALI) is False
+    assert rig.events == [] and not rig.blocks.has(GUILD, a.key)
+
+
+async def test_blocked_song_leaves_the_queue(rig):
+    pick, own = song("X", autoplay=True), song("X")
+    await rig.play(song("A"), pick)
+    rig.player.queue.add([own])
+    rig.events.clear()
+    await rig.commands.set_blocked(GUILD, pick.track, True, ALI)
+    assert rig.player.queue.items == [own]
+    assert [event.kind for event in rig.events] == ["blocks_changed", "player_changed"]
+
+
+async def test_blocking_makes_no_player(rig):
+    assert await rig.commands.set_blocked(6, tracks("A")[0], True, ALI) is True
+    assert rig.blocks.has(6, "yt:A") and 6 not in rig.commands._players
+
+
+async def test_block_without_the_secrets_of_its_address(rig):
+    link = "https://example.com/a.mp3?token=abc"
+    await rig.commands.set_blocked(GUILD, Track(f"url:{link}", link, url=link), True, ALI)
+    (event,) = rig.events
+    assert "example.com/a.mp3" in event.message and "abc" not in event.message
+
+
+async def test_block_that_cannot_be_saved(rig):
+    await rig.db.run(lambda con: con.execute("DROP TABLE autoplay_blocks"))
+    work = rig.commands.set_blocked(GUILD, tracks("A")[0], True, ALI)
+    assert await refused(work) == UNEXPECTED
+    assert not rig.blocks.has(GUILD, "yt:A") and rig.of_kind("blocks_changed") == []
+    assert last_command(rig).data["action"] == "set_blocked"
+
+
+async def test_block_of_a_cancelled_caller_is_carried_out(rig):
+    pick = song("X", autoplay=True)
+    await rig.play(song("A"), pick)
+    caller = asyncio.create_task(rig.commands.set_blocked(GUILD, pick.track, True, ALI))
+    await asyncio.sleep(0)
+    caller.cancel()
+    await asyncio.wait({caller})
+    assert caller.cancelled()
+    async with asyncio.timeout(5):
+        while not rig.of_kind("blocks_changed"):
+            await asyncio.sleep(0.002)
+    assert rig.blocks.has(GUILD, "yt:X") and rig.queued == []
 
 
 # --- Local files and find() ---

@@ -41,7 +41,7 @@ class DiscordRig(Rig):
         self.library = FakeLibrary()
         self.settings = Settings(self.store, self.bus)
         self.commands = Commands(
-            self.youtube, self.bus, lambda guild_id: self.player, self.settings, self.library
+            self.youtube, self.bus, lambda guild_id: self.player, self.settings, self.library, None
         )
         self.commands.player(GUILD)
         self.guild = FakeGuild()

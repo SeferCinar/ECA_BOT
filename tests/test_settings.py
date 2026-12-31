@@ -44,7 +44,9 @@ class Bot(Rig):
     def __init__(self, store):
         super().__init__()
         self.settings = Settings(store, self.bus)
-        self.commands = Commands(None, self.bus, lambda guild_id: self.player, self.settings, None)
+        self.commands = Commands(
+            None, self.bus, lambda guild_id: self.player, self.settings, None, None
+        )
 
     async def do(self, action, actor=ALI, **args):
         return await self.commands.do(GUILD, action, actor, **args)
@@ -310,7 +312,7 @@ async def test_guilds_have_their_own_settings(store):
     bus = EventBus()
     players = {5: Rig().player, 6: Rig().player}
     settings = Settings(store, bus)
-    commands = Commands(None, bus, players.get, settings, None)
+    commands = Commands(None, bus, players.get, settings, None, None)
     await commands.do(5, "volume", ALI, level=30)
     await commands.set_setting(5, "leave_after", 9, ALI)
     assert (settings.get(5, "volume"), settings.get(5, "leave_after")) == (30, 9)

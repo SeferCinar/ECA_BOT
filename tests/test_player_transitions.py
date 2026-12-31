@@ -752,6 +752,96 @@ async def test_switching_autoplay_off_removes_its_songs(radio):
     assert rig.queued == [] and rig.open_decks == [rig.deck]
 
 
+# --- Songs that autoplay leaves out ---
+
+
+async def test_autoplay_skips_blocked_songs(radio):
+    rig = radio
+    rig.blocked = {"yt:X", "yt:Y"}
+    await rig.play(song("A"))
+    await rig.reach(50)
+    assert rig.queued == ["Z"] and rig.player.queue.items[0].autoplay
+
+
+async def test_only_blocked_songs_found_is_told_once_music_stops(radio, caplog):
+    rig = radio
+    rig.blocked = {"yt:X", "yt:Y", "yt:Z"}
+    await rig.play(song("A"))
+    await rig.reach(50)
+    await rig.reach(40)
+    assert rig.queued == [] and len(rig.resolver.searches) == 1 and "autoplay" in caplog.text
+    assert rig.of_kind("autoplay_failed") == []  # there is still something to hear
+    await rig.finish()
+    await rig.tick()
+    assert rig.player.state is State.IDLE and len(rig.of_kind("autoplay_failed")) == 1
+
+
+async def test_blocking_the_waiting_song_brings_another(radio):
+    rig = radio
+    await rig.play(song("A"))
+    await rig.reach(50)
+    await rig.reach(14)
+    prepared = rig.decks[1]
+    assert rig.queued == ["X"] and prepared.key == "yt:X" and not prepared.closed
+    rig.events.clear()
+
+    rig.blocked = {"yt:X"}
+    rig.player.drop_blocked()
+    assert rig.queued == [] and prepared.closed
+    assert [event.kind for event in rig.events] == ["player_changed"]
+    await rig.tick()
+    assert rig.queued == ["Y"]
+    await rig.reach(10)
+    await rig.reach(6)
+    assert rig.title == "Y" and fading(rig)[1] == 6
+    assert rig.ends == [("A", "ended")]
+
+
+@pytest.mark.parametrize("song_ends", [False, True])
+async def test_blocking_the_last_song_found_starts_a_search(radio, song_ends):
+    rig = radio
+    rig.resolver.radios["A"] = tracks("X")
+    await rig.play(song("A"))
+    await rig.reach(50)
+    assert rig.queued == ["X"]
+    rig.resolver.radios["A"] = tracks("X", "Q")
+    rig.blocked = {"yt:X"}
+    rig.player.drop_blocked()
+    if song_ends:
+        await rig.finish()
+        assert rig.title == "Q" and rig.player.state is State.PLAYING
+    else:
+        await rig.tick()
+        assert rig.queued == ["Q"]
+    assert rig.of_kind("autoplay_failed") == []
+
+
+async def test_blocked_song_of_a_user_plays(radio):
+    rig = radio
+    rig.blocked = {"yt:A", "yt:B"}
+    await rig.play(song("A"), song("B"))
+    rig.events.clear()
+    rig.player.drop_blocked()
+    assert rig.queued == ["B"] and rig.events == []
+    rig.player.set_loop("queue")
+    await rig.finish()
+    assert rig.title == "B" and rig.queued == ["A"]
+    await rig.finish()
+    assert rig.title == "A" and rig.queued == ["B"]
+
+
+async def test_blocking_does_not_interrupt_the_current_song(radio):
+    rig = radio
+    await rig.play(song("A"))
+    rig.player.skip(VELI)
+    await settle()
+    pick, deck = rig.player.current, rig.deck
+    assert pick.autoplay
+    rig.blocked = {pick.track.key}
+    rig.player.drop_blocked()
+    assert rig.player.current is pick and rig.deck is deck and not deck.closed
+
+
 # --- Autoplay and the songs of users ---
 
 

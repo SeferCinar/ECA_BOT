@@ -1119,7 +1119,9 @@ async def test_newer_database_stops_the_start(program, caplog):
 
 async def test_no_start_when_the_old_database_cannot_be_copied(program, caplog):
     folder = program.config.data_dir
-    (folder / f"{DATABASE}.before-2.part").mkdir(parents=True)  # in the way of the copy
+    (folder / f"{DATABASE}.before-{len(MIGRATIONS)}.part").mkdir(
+        parents=True
+    )  # in the way of the copy
     con = sqlite3.connect(folder / DATABASE)
     for statement in MIGRATIONS[0]:
         con.execute(statement)

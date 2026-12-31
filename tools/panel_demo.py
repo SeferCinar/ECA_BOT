@@ -41,10 +41,12 @@ import time
 from collections.abc import Callable
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 from aiohttp import web
 
+from eca_bot.core.blocks import Blocks
 from eca_bot.core.commands import Commands, action_name
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import Event, EventBus
@@ -72,6 +74,7 @@ from eca_bot.storage.library import (
     KEY_PREFIX,
     Library,
 )
+from eca_bot.storage.marks import MarkStore
 from eca_bot.storage.meta import Meta
 from eca_bot.storage.mp3 import Encoder, Stopped
 from eca_bot.storage.playlists import PlaylistStore
@@ -931,12 +934,21 @@ class Site:
 
         library = DemoLibrary(self._folder / "music")
         sources = Sources(youtube, library)
+        blocks = Blocks(MarkStore(database))
+        await blocks.load()
         commands = Commands(
             youtube,
             bus,
-            lambda guild_id: Player(guild_id, sources, bus, make_deck=SilentDeck),
+            lambda guild_id: Player(
+                guild_id,
+                sources,
+                bus,
+                make_deck=SilentDeck,
+                is_blocked=partial(blocks.has, guild_id),
+            ),
             settings,
             library,
+            blocks,
         )
         self._ends.push_async_callback(_end, commands)
         self._run(Ticker(lambda: commands.players, bus).run())

@@ -45,7 +45,7 @@ class ListRig(Rig):
         self.library = Folder()
         settings = Settings(MemoryStore(), self.bus)
         self.commands = Commands(
-            self.youtube, self.bus, lambda guild_id: self.player, settings, self.library
+            self.youtube, self.bus, lambda guild_id: self.player, settings, self.library, None
         )
         self.lists = Playlists(self.commands, PlaylistStore(db), self.youtube, self.library)
 

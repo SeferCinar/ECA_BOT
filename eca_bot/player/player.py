@@ -74,8 +74,10 @@ class Player:
         *,
         make_deck: Callable[..., Deck] = open_deck,
         clock: Callable[[], float] = time.monotonic,
+        is_blocked: Callable[[str], bool] = lambda key: False,
     ) -> None:
         self.guild_id = guild_id
+        self.is_blocked = is_blocked  # by the key of a song: does autoplay leave it out?
         self.queue = Queue()
         self.volume = 50
         self.crossfade = 6
@@ -403,6 +405,16 @@ class Player:
             self._discard_stale_next()
         self._announce.changed()
 
+    def drop_blocked(self) -> None:
+        """Take the blocked songs of autoplay out of the queue. The next tick picks another one
+        if it is needed; the current song plays on, and those of users stay."""
+        waiting = self.queue.items
+        self.queue.items = [
+            item for item in waiting if not (item.autoplay and self.is_blocked(item.track.key))
+        ]
+        if len(self.queue.items) < len(waiting):
+            self._queue_changed()
+
     def tick(self) -> None:
         """Called every 0.5 s. The place for every rule that depends on time."""
         if self.output is None or not self._check_connection():
@@ -635,7 +647,8 @@ class Player:
         return item
 
     def _take_autoplay(self) -> QueueItem | None:
-        return self._autoplay.take({item.track.key for item in self.queue.items})
+        queued = {item.track.key for item in self.queue.items}
+        return self._autoplay.take(queued, self.is_blocked)
 
     def _follow_users(self, items: list[QueueItem]) -> None:
         for item in items:

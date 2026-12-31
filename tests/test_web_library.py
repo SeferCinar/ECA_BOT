@@ -84,7 +84,7 @@ class Site:
         self.youtube = self.rig.player._loads._resolver = Browsable()
         self.settings = Settings(MemoryStore(), self.rig.bus)
         self.commands = Commands(
-            self.youtube, self.rig.bus, lambda guild_id: self.rig.player, self.settings, files
+            self.youtube, self.rig.bus, lambda guild_id: self.rig.player, self.settings, files, None
         )
         self.history = History(self.db)
         self.lists = Playlists(self.commands, PlaylistStore(self.db), self.youtube, files)

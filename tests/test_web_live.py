@@ -87,7 +87,7 @@ class Site:
         }
         settings = Settings(MemoryStore(), self.bus)
         self.commands = Commands(
-            self.youtube, self.bus, self.players.__getitem__, settings, self.library
+            self.youtube, self.bus, self.players.__getitem__, settings, self.library, None
         )
         discord = FakeDiscord(Guild(GUILD, "Ev", ""), Guild(OTHER, "Diğer", ""))
         self.health = healthy()

@@ -85,4 +85,20 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
             PRIMARY KEY (playlist_id, place)
         )""",
     ),
+    (
+        # The owner is a user, or storage.marks.SHARED.
+        """CREATE TABLE favorites (
+            guild_id INTEGER NOT NULL,
+            owner_id INTEGER NOT NULL,
+            track_key TEXT NOT NULL REFERENCES tracks (key),
+            added_at REAL NOT NULL,
+            PRIMARY KEY (guild_id, owner_id, track_key)
+        )""",
+        """CREATE TABLE autoplay_blocks (
+            guild_id INTEGER NOT NULL,
+            track_key TEXT NOT NULL REFERENCES tracks (key),
+            added_at REAL NOT NULL,
+            PRIMARY KEY (guild_id, track_key)
+        )""",
+    ),
 )

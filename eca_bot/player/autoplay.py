@@ -53,11 +53,13 @@ class Autoplay:
         if item.track.key.startswith(_YOUTUBE):
             self._seed = item
 
-    def take(self, queued: set[str]) -> QueueItem | None:
-        """The next song that was found and is neither in `queued` nor played recently."""
+    def take(self, queued: set[str], is_blocked: Callable[[str], bool]) -> QueueItem | None:
+        """The next song that was found and is neither in `queued`, played recently nor blocked."""
         while self._pool:
             track = self._pool.popleft()
-            if track.key not in queued and track.key not in self._played:
+            if track.key in queued or track.key in self._played:
+                continue
+            if not is_blocked(track.key):
                 return QueueItem(track, REQUESTER, autoplay=True)
         return None
 

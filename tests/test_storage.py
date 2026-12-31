@@ -175,6 +175,8 @@ async def test_close_twice_then_run_fails(tmp_path):
 # --- Upgrade from phase 1 ---
 
 PHASE_2 = {"meta", "settings", "player_state", "queue_items", "playlists", "playlist_items"}
+PHASE_4 = {"favorites", "autoplay_blocks"}
+COPY = f"eca.db.before-{len(MIGRATIONS)}"
 
 
 def read(path, sql):
@@ -216,26 +218,26 @@ def assert_is_phase_1(path):
 
 async def upgrade(path):
     await (await Database.open(path)).close()
-    assert read(path, "PRAGMA user_version") == [(2,)]
+    assert read(path, "PRAGMA user_version") == [(len(MIGRATIONS),)]
 
 
 async def test_phase_1_database_is_upgraded(old_file):
     await upgrade(old_file)
-    assert tables(old_file) == {"tracks", "plays", "events"} | PHASE_2
+    assert tables(old_file) == {"tracks", "plays", "events"} | PHASE_2 | PHASE_4
     assert read(old_file, "SELECT track_key, listened FROM plays") == [("yt:abc", 12.5)]
 
 
 async def test_old_file_is_kept_before_an_upgrade(old_file, caplog):
     caplog.set_level(logging.INFO)
     await upgrade(old_file)
-    kept = old_file.with_name("eca.db.before-2")
+    kept = old_file.with_name(COPY)
     assert_is_phase_1(kept)
     (record,) = caplog.records
     assert record.levelno == logging.INFO and kept.name in record.message
     before = kept.read_bytes()
     await upgrade(old_file)  # nothing is left to upgrade
     assert kept.read_bytes() == before
-    assert sorted(file.name for file in old_file.parent.iterdir()) == ["eca.db", "eca.db.before-2"]
+    assert sorted(file.name for file in old_file.parent.iterdir()) == ["eca.db", COPY]
 
 
 async def test_new_database_has_no_copy(tmp_path):
@@ -244,7 +246,7 @@ async def test_new_database_has_no_copy(tmp_path):
 
 
 async def test_existing_copy_is_not_overwritten(old_file, caplog):
-    kept = old_file.with_name("eca.db.before-2")
+    kept = old_file.with_name(COPY)
     kept.write_bytes(b"older")
     await upgrade(old_file)
     assert kept.read_bytes() == b"older"
@@ -252,20 +254,20 @@ async def test_existing_copy_is_not_overwritten(old_file, caplog):
 
 
 async def test_half_written_copy_is_made_again(old_file):
-    part = old_file.with_name("eca.db.before-2.part")  # the process was killed while writing it
+    part = old_file.with_name(f"{COPY}.part")  # the process was killed while writing it
     part.write_bytes(b"half")
     await upgrade(old_file)
-    assert_is_phase_1(old_file.with_name("eca.db.before-2"))
+    assert_is_phase_1(old_file.with_name(COPY))
     assert not part.exists()
 
 
 async def test_no_upgrade_without_a_copy(old_file):
-    obstacle = old_file.with_name("eca.db.before-2.part")
+    obstacle = old_file.with_name(f"{COPY}.part")
     obstacle.mkdir()
-    with pytest.raises(CopyFailed, match="before-2"):
+    with pytest.raises(CopyFailed, match=COPY):
         await Database.open(old_file)
     assert_is_phase_1(old_file)
-    assert not old_file.with_name("eca.db.before-2").exists()
+    assert not old_file.with_name(COPY).exists()
     obstacle.rmdir()
     await upgrade(old_file)
 
@@ -297,7 +299,7 @@ async def fail_to_upgrade(path, monkeypatch, *migrations):
 async def test_failed_upgrade_can_be_repeated(old_file, monkeypatch):
     await fail_to_upgrade(old_file, monkeypatch, (*MIGRATIONS[1], "not sql"))
     await upgrade(old_file)
-    assert_is_phase_1(old_file.with_name("eca.db.before-2"))
+    assert_is_phase_1(old_file.with_name(COPY))
 
 
 async def test_failed_upgrade_leaves_no_copy(old_file, monkeypatch):
@@ -312,7 +314,7 @@ async def test_upgrade_over_several_versions_is_all_or_nothing(old_file, monkeyp
 
 
 async def test_failed_upgrade_keeps_the_copy_from_before(old_file, monkeypatch):
-    kept = old_file.with_name("eca.db.before-2")
+    kept = old_file.with_name(COPY)
     kept.write_bytes(b"older")
     await fail_to_upgrade(old_file, monkeypatch, (*MIGRATIONS[1], "not sql"))
     assert kept.read_bytes() == b"older"

@@ -26,6 +26,7 @@ from pathlib import Path
 
 import audioop
 
+from eca_bot.core.blocks import Blocks
 from eca_bot.core.commands import Commands
 from eca_bot.core.events import Event, EventBus
 from eca_bot.core.keeper import Keeper
@@ -37,6 +38,7 @@ from eca_bot.player.player import Player
 from eca_bot.player.ticker import Ticker
 from eca_bot.storage.db import Database
 from eca_bot.storage.library import Library
+from eca_bot.storage.marks import MarkStore
 from eca_bot.storage.queues import QueueStore
 from eca_bot.storage.settings import SettingsStore
 from eca_bot.youtube.client import YouTube
@@ -422,10 +424,11 @@ async def run(names: list[str]) -> int:
     settings = Settings(SettingsStore(database), bus)
     library = Library(Path("no-music-folder"))  # only YouTube is tried here
     store = QueueStore(database)
+    blocks = Blocks(MarkStore(database))  # none: the scenes block no song
 
     def make_commands() -> Commands:
         return Commands(
-            youtube, bus, lambda guild_id: Player(guild_id, youtube, bus), settings, library
+            youtube, bus, lambda guild_id: Player(guild_id, youtube, bus), settings, library, blocks
         )
 
     scenes = [Scene(name, number, make_commands, store) for number, name in enumerate(names, 1)]

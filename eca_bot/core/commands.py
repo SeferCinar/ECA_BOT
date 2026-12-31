@@ -9,12 +9,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from eca_bot.core.blocks import Blocks
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
 from eca_bot.core.redact import redact
 from eca_bot.core.saves import Saves
 from eca_bot.core.settings import SETTINGS, Settings, check, shown
 from eca_bot.core.texts import UNEXPECTED
+from eca_bot.core.tracks import raw_title
 from eca_bot.model import Actor, Priority, QueueItem, Track
 from eca_bot.player.interfaces import State
 from eca_bot.player.player import Player
@@ -80,6 +82,7 @@ class Commands:
         make_player: Callable[[int], Player],
         settings: Settings,
         library: Library,
+        blocks: Blocks,
     ) -> None:
         self._youtube = youtube
         self._library = library
@@ -87,9 +90,10 @@ class Commands:
         self._bus = bus
         self._make_player = make_player
         self._settings = settings
+        self._blocks = blocks
         self._players: dict[int, Player] = {}
         self._lookups: set[asyncio.Task] = set()
-        self._changes: set[asyncio.Task] = set()  # of settings
+        self._changes: set[asyncio.Task] = set()  # of settings and blocks
         self._stopped = False
         self._closed = False
         # The ends of the play() and add_tracks() calls going on, by guild, oldest first.
@@ -320,8 +324,8 @@ class Commands:
             return result
 
     async def _to_the_end(self, work: Coroutine[Any, Any, Any]) -> Any:
-        """Await the change of a setting. A cancelled caller does not cancel it, which could
-        leave the player with a value that is not saved."""
+        """Await the change of a setting or block. A cancelled caller does not cancel it, which
+        could leave the player with something else than what is saved."""
         task = asyncio.create_task(work, eager_start=True)
         self._changes.add(task)
         task.add_done_callback(self._change_over)
@@ -362,6 +366,35 @@ class Commands:
                 check(key, value)
             call.settings = values
             await self._settings.set_all(call.guild_id, values, call.actor)
+
+    async def set_blocked(self, guild_id: int, track: Track, on: bool, actor: Actor) -> bool:
+        """Let autoplay leave out this song, or not any more. Gives whether that is a change.
+
+        Only a failure sends the event of the command: a change has its own.
+        """
+        call = _Call("set_blocked", guild_id, actor)
+        return await self._to_the_end(self._set_blocked(call, track, on))
+
+    async def _set_blocked(self, call: _Call, track: Track, on: bool) -> bool:
+        with self._recorded(call, only_failure=True):
+            if not await self._blocks.set(call.guild_id, track, on):
+                return False
+            what = "🚫 Autoplay'den çıkarıldı" if on else "📻 Autoplay'e geri alındı"
+            who = call.actor.requester
+            self._bus.emit(
+                "blocks_changed",
+                redact(f"{what}: {raw_title(track)} ({who.name})"),
+                guild_id=call.guild_id,
+                track=track,
+                on=on,
+                via=call.actor.via,
+                user_id=who.id,
+                user_name=who.name,
+            )
+            # Without a player nothing waits, and this is no reason to make one.
+            if (player := self._players.get(call.guild_id)) is not None:
+                player.drop_blocked()
+            return True
 
     @contextmanager
     def recorded(
@@ -655,6 +688,7 @@ ACTION_NAMES = {
     "move": "Kuyrukta taşı",
     "clear": "Kuyruğu temizle",
     "set_setting": "Ayar değiştir",
+    "set_blocked": "Autoplay engelini değiştir",
     "join": "Kanala katıl",
     "leave": "Kanaldan ayrıl",
     "cookies": "Çerez yükle",

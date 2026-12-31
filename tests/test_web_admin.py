@@ -55,7 +55,7 @@ class Site:
             self.made.append(guild_id)
             return self.rig.player
 
-        self.commands = Commands(youtube, self.bus, make_player, self.settings, FakeLibrary())
+        self.commands = Commands(youtube, self.bus, make_player, self.settings, FakeLibrary(), None)
         self.discord = FakeDiscord(Guild(GUILD, "Ev", ""), Guild(OTHER, "Diğer", ""))
         self.discord.texts = [
             TextChannel(BIG, "genel", writable=True, embeds=True),
