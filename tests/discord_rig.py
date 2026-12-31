@@ -21,7 +21,9 @@ from test_commands import FakeYouTube
 from eca_bot.core.blocks import Blocks
 from eca_bot.core.commands import Commands
 from eca_bot.core.favorites import Favorites
+from eca_bot.core.playlists import Playlists
 from eca_bot.core.settings import Settings
+from eca_bot.core.suggestions import Suggestions
 from eca_bot.discord_ui import channels
 from eca_bot.discord_ui.cog import MusicCog
 from eca_bot.discord_ui.fun_cog import FunCog
@@ -29,7 +31,9 @@ from eca_bot.discord_ui.library_cog import LibraryCog
 from eca_bot.discord_ui.settings_cog import SettingsCog
 from eca_bot.storage.db import Database
 from eca_bot.storage.events import Stored
+from eca_bot.storage.history import History
 from eca_bot.storage.marks import MarkStore
+from eca_bot.storage.playlists import PlaylistStore
 
 
 class FakeLog:
@@ -70,7 +74,17 @@ class DiscordRig(Rig):
             all_slash_commands={},
         )
         self.favorites = Favorites(self.commands, None, self.library)
-        self.cog = MusicCog(self.bot, self.commands, self.settings, self.log, self.favorites)
+        self.lists = Playlists(self.commands, None, self.youtube, self.library)
+        self.suggestions = Suggestions(self.favorites, None, self.lists, self.library)
+        self.cog = MusicCog(
+            self.bot,
+            self.commands,
+            self.settings,
+            self.log,
+            self.favorites,
+            self.lists,
+            self.suggestions,
+        )
         self.health = SimpleNamespace(problem=None, since=None)
         self.settings_cog = SettingsCog(self.commands, self.settings, self.health)
         self.library_cog = LibraryCog(
@@ -124,10 +138,12 @@ class DiscordRig(Rig):
         return inter
 
     async def with_marks(self):
-        """Give favorites and blocks a database, which close() closes."""
+        """Give favorites, blocks, lists and history a database, which close() closes."""
         self.db = await Database.open(Path(":memory:"))
         marks = MarkStore(self.db)
         self.favorites._store = marks
+        self.lists._store = PlaylistStore(self.db)
+        self.suggestions._history = History(self.db)
         self.blocks = self.commands._blocks = Blocks(marks)
         self.player.is_blocked = partial(self.blocks.has, GUILD)
 

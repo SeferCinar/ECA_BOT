@@ -26,6 +26,7 @@ from eca_bot.core.playlists import Playlists
 from eca_bot.core.redact import redact
 from eca_bot.core.settings import Settings
 from eca_bot.core.sources import Sources
+from eca_bot.core.suggestions import Suggestions
 from eca_bot.discord_ui.bot import Bot
 from eca_bot.discord_ui.channels import bot_channel, stop_look_ups
 from eca_bot.discord_ui.cog import MusicCog
@@ -197,7 +198,12 @@ class App:
             self.bot.add_listener(self._on_channels_changed, f"on_guild_channel_{change}")
         events = Events(self.database, self.recorder)
         favorites = Favorites(self.commands, marks, library)
-        self.cog = MusicCog(self.bot, self.commands, settings, events, favorites)
+        history = History(self.database)
+        playlists = Playlists(self.commands, PlaylistStore(self.database), self.youtube, library)
+        suggestions = Suggestions(favorites, history, playlists, library)
+        self.cog = MusicCog(
+            self.bot, self.commands, settings, events, favorites, playlists, suggestions
+        )
         self.bot.add_cog(self.cog)
         self.returner = Returner(
             self.bot, self.commands, self.cog.notices, saved, self.keeper.return_decided
@@ -205,8 +211,6 @@ class App:
         self.idle = IdleWatcher(self.bot, self.commands, settings, self.cog.notices)
         self.presence = Presence(self.bot, self.commands)
         self.presence.start()
-        history = History(self.database)
-        playlists = Playlists(self.commands, PlaylistStore(self.database), self.youtube, library)
         self.bot.add_cog(SettingsCog(self.commands, settings, self.health))
         self.bot.add_cog(
             LibraryCog(

@@ -1,15 +1,18 @@
 """The slash commands. What they do is in Commands; here is only what Discord needs."""
 
 import asyncio
+import logging
 from functools import partial
 
 import disnake
 from disnake.ext import commands as ext
 
-from eca_bot.core.commands import Commands
+from eca_bot.core.commands import NO_LISTS, Commands
 from eca_bot.core.errors import UserError
 from eca_bot.core.favorites import Favorites
+from eca_bot.core.playlists import Playlists
 from eca_bot.core.settings import Settings
+from eca_bot.core.suggestions import Suggestions
 from eca_bot.core.texts import NOTHING_PLAYING, format_time
 from eca_bot.discord_ui.adding import queue_songs
 from eca_bot.discord_ui.card import CardView, build_embed, next_loop_mode
@@ -22,12 +25,14 @@ from eca_bot.discord_ui.channels import (
     require_same_channel,
     start_waiting,
 )
+from eca_bot.discord_ui.library_cog import SUGGEST_SECONDS
 from eca_bot.discord_ui.notices import Notices
 from eca_bot.discord_ui.pages import (
     added_text,
     help_embed,
     logs_embed,
     page_count,
+    played_text,
     queue_embed,
     search_embed,
 )
@@ -43,6 +48,8 @@ from eca_bot.model import Track
 from eca_bot.player.audio import FILTERS
 from eca_bot.player.player import MAX_CROSSFADE, MAX_VOLUME
 from eca_bot.storage.events import Events
+
+logger = logging.getLogger(__name__)
 
 SEARCH_SECONDS = 60.0
 LOG_LINES = 15
@@ -66,10 +73,14 @@ class MusicCog(
         settings: Settings,
         log: Events,
         favorites: Favorites,
+        playlists: Playlists,
+        suggestions: Suggestions,
     ) -> None:
         self._bot = bot
         self._commands = commands
         self._favorites = favorites
+        self._playlists = playlists
+        self._suggestions = suggestions
         self._log = log
         self.cards = CardManager(bot, commands, settings)
         self._card_view: CardView | None = None
@@ -149,12 +160,24 @@ class MusicCog(
 
     # --- Adding songs ---
 
+    async def _suggest(
+        self, inter: disnake.ApplicationCommandInteraction, typed: str
+    ) -> list[disnake.OptionChoice]:
+        try:
+            async with asyncio.timeout(SUGGEST_SECONDS):
+                found = await self._suggestions.find(inter.guild_id, inter.author.id, typed)
+        except TimeoutError:
+            logger.warning("the database is too slow to suggest songs")
+            return []
+        return [disnake.OptionChoice(suggestion.label, suggestion.value) for suggestion in found]
+
     @ext.slash_command(description="Müzik çal: şarkı adı, link, liste veya kendi dosyan")
     async def play(
         self,
         inter: disnake.ApplicationCommandInteraction,
         query: str = ext.Param(
-            description="Şarkı adı, link, YouTube listesi veya müzik klasöründeki dosyanın tam adı"
+            description="Şarkı adı, link, YouTube listesi veya müzik klasöründeki dosyanın tam adı",
+            autocomplete=_suggest,
         ),
         download: str = ext.Param(
             default="off",
@@ -163,8 +186,22 @@ class MusicCog(
         ),
     ):
         await inter.response.defer()
-        play = partial(self._commands.play, inter.guild_id, query, download=download == "on")
-        added = await queue_songs(inter, self._commands, self.cards, "play", play)
+        guild_id, save = inter.guild_id, download == "on"
+        with self._commands.recorded("play", guild_id, actor_of(inter), only_failure=True):
+            chosen = await self._suggestions.chosen(query)
+            if isinstance(chosen, str) and save:
+                raise UserError(NO_LISTS)
+        if isinstance(chosen, str):
+            play = partial(self._playlists.play, guild_id, chosen)
+            played = await queue_songs(inter, self._commands, self.cards, "playlist_play", play)
+            await answer(inter, played_text(played))
+            return
+        if chosen is None:
+            action, add = "play", partial(self._commands.play, guild_id, query, download=save)
+        else:
+            action = "add_track"
+            add = partial(self._commands.add_track, guild_id, chosen, download=save)
+        added = await queue_songs(inter, self._commands, self.cards, action, add)
         await answer(inter, added_text(added))
 
     @ext.slash_command(description="YouTube'da şarkı ara ve seç")

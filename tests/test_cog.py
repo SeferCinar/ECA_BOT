@@ -67,7 +67,7 @@ async def test_every_command_is_registered():
     flags = ext.CommandSyncFlags.none()
     bot = ext.InteractionBot(intents=disnake.Intents.none(), command_sync_flags=flags)
     commands = Commands(None, EventBus(), None, None, None, None)
-    bot.add_cog(MusicCog(bot, commands, None, None, None))
+    bot.add_cog(MusicCog(bot, commands, None, None, None, None, None))
     await settle()
     assert sorted(command.name for command in bot.slash_commands) == sorted(COMMANDS)
     options = {}
@@ -406,6 +406,75 @@ async def test_play_that_is_refused_sends_one_event(rig):
     assert is_private(inter) and "Önce bir ses kanalına" in inter.text
     (event,) = rig.of_kind("command")
     assert (event.data["action"], event.data["error"]) == ("play", inter.text)
+
+
+# --- What /play suggests ---
+
+
+@pytest.fixture
+async def remembering(rig):
+    """The bot knows A* as a favorite of Ali, and the list Yaz with B and C."""
+    await rig.with_marks()
+    ali = Actor(Requester(1, "Ali"), "web")
+    await rig.favorites.add(GUILD, 1, found("A*")[0], ali)
+    await rig.lists.create(GUILD, "Yaz", ali)
+    rig.youtube.lists["PL1"] = ("", found("B", "C"))
+    await rig.lists.import_(GUILD, "Yaz", "https://youtube.com/playlist?list=PL1", ali)
+    rig.events.clear()
+    rig.youtube.asked.clear()
+    return rig
+
+
+async def suggested(rig, typed=""):
+    complete = rig.cog.play.autocompleters["query"]
+    return {choice.name: choice.value for choice in await complete(rig.cog, rig.inter(), typed)}
+
+
+async def test_play_with_a_suggested_song_asks_youtube_for_nothing_else(remembering):
+    rig = remembering
+    choices = await suggested(rig)
+    assert list(choices) == ["❤️ A* · Sanatçı", "📃 Yaz"]
+    inter = await rig.run("play", query=choices["❤️ A* · Sanatçı"])
+    assert r"**A\***" in inter.text and rig.title == "A*"
+    assert not any(isinstance(asked, str) and "song:" in asked for asked in rig.youtube.asked)
+    assert [e.data["action"] for e in rig.of_kind("command")] == ["add_track"]
+
+
+async def test_play_with_a_suggested_list_queues_the_list(remembering):
+    rig = remembering
+    inter = await rig.run("play", query=(await suggested(rig, "yaz"))["📃 Yaz"])
+    assert "**Yaz** listesinden 2 şarkı" in inter.text
+    assert rig.title == "B" and rig.queued == ["C"]
+
+
+async def test_play_with_a_list_deleted_meanwhile(remembering):
+    rig = remembering
+    value = (await suggested(rig, "yaz"))["📃 Yaz"]
+    await rig.lists.delete(GUILD, "Yaz", Actor(Requester(1, "Ali"), "web"))
+    inter = await rig.run("play", query=value)
+    assert inter.text == "🔍 Bu adda bir liste yok!" and is_private(inter)
+
+
+async def test_download_of_what_was_suggested(remembering):
+    rig = remembering
+    choices = await suggested(rig)
+    inter = await rig.run("play", query=choices["📃 Yaz"], download="on")
+    assert "Listeler kaydedilemez" in inter.text and rig.player.current is None
+    await rig.run("play", query=choices["❤️ A* · Sanatçı"], download="on")
+    await until(lambda: rig.library.saved)
+    assert [track.title for track in rig.library.saved] == ["A*"]
+
+
+async def test_slow_database_gives_no_suggestions(remembering, monkeypatch, caplog):
+    rig = remembering
+
+    async def never(*args):
+        await asyncio.get_running_loop().create_future()
+
+    monkeypatch.setattr(cog, "SUGGEST_SECONDS", 0.01)
+    monkeypatch.setattr(rig.favorites, "tracks", never)
+    assert await suggested(rig, "a") == {} and "too slow" in caplog.text
+    assert "**Bir**" in (await rig.run("play", query="metin")).text
 
 
 async def test_every_use_sends_one_event(playing):

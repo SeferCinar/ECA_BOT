@@ -33,7 +33,7 @@ _STOPPED = "🔄 Bot yeniden başlatılıyor, birazdan tekrar dene."
 _CANCELLED = "🚫 Komut yarıda kesildi."
 _NOT_SAVED = "⚠️ Şimdi geçerli ama kaydedilemedi: bot yeniden başlayınca eski ayara döner."
 _EMPTY_LIST = "📭 Bu listede çalınabilecek şarkı yok!"
-_NO_LISTS = "❌ Listeler kaydedilemez! `download` ile tek bir şarkı aç ya da listeyi onsuz çal."
+NO_LISTS = "❌ Listeler kaydedilemez! `download` ile tek bir şarkı aç ya da listeyi onsuz çal."
 _NOT_WAITING = "❌ Bu şarkı artık kuyrukta değil!"
 _NO_PLACE = "❌ Önüne taşınacak şarkı artık kuyrukta değil!"
 _BAD_SEEK = "❌ Geçersiz konum! Örnek: `1:30`, `90`, `+15`, `-10`"
@@ -149,7 +149,7 @@ class Commands:
             self._in_line(guild_id) as earlier,
         ):
             if download and isinstance(links.parse(text), links.Collection):
-                raise UserError(_NO_LISTS)
+                raise UserError(NO_LISTS)
             title, tracks = await self._find(text)
             added = await self._add(call, earlier, tracks, title)
             if download:
@@ -191,13 +191,21 @@ class Commands:
                 require_playable_address(link)
                 return None, [_bare_link(f"url:{link}", link)]
 
-    async def add_track(self, guild_id: int, track: Track, actor: Actor) -> Added:
-        """Queue a song that search() found or that is stored: its address is not checked."""
+    async def add_track(
+        self, guild_id: int, track: Track, actor: Actor, *, download: bool = False
+    ) -> Added:
+        """Queue a song that search() found or that is stored: its address is not checked.
+
+        `download` is that of play().
+        """
         with (
             self._recorded(_Call("add_track", guild_id, actor)) as call,
             self._in_line(guild_id) as earlier,
         ):
-            return await self._add(call, earlier, [track])
+            added = await self._add(call, earlier, [track])
+            if download:
+                self._saves.add(self.player(guild_id), added.items[0])
+            return added
 
     async def add_tracks(
         self,
