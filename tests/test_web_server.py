@@ -10,6 +10,7 @@ import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from yarl import URL
 
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
@@ -235,6 +236,29 @@ async def test_websocket_of_another_page_is_refused(site):
         with pytest.raises(aiohttp.WSServerHandshakeError) as caught:
             await site.client.ws_connect("/api/any", origin=origin)
         assert caught.value.status == status  # 404: it got past the guard
+
+
+@pytest.mark.parametrize("path", ["/api/some?guild=5", "/api/bootstrap", "/%61pi/bootstrap"])
+async def test_other_sites_cannot_even_read(site, path):
+    """They see no answer, but asking alone can make the bot search YouTube."""
+    path = URL(path, encoded=True)
+    for where, status in (
+        ("cross-site", 403),
+        ("same-origin", 200),
+        ("same-site", 200),
+        ("none", 200),  # typed into the address bar
+        (None, 200),  # older browsers, and all that is no browser
+    ):
+        headers = {"Sec-Fetch-Site": where} if where else {}
+        async with site.client.get(path, headers=headers) as answer:
+            assert answer.status == status, where
+            assert status == 200 or list(await answer.json()) == ["error"]
+
+
+async def test_links_from_other_sites_lead_to_the_page(site):
+    for path in ("/", "/assets/app.js", "/health"):
+        answer = await site.client.get(path, headers={"Sec-Fetch-Site": "cross-site"})
+        assert answer.status == 200, path
 
 
 async def test_body_has_to_be_json(site):

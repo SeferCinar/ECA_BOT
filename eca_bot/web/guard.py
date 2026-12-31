@@ -171,6 +171,11 @@ def _check(request: web.Request) -> None:
     is_websocket = "websocket" in request.headers.get("Upgrade", "").lower()
     if (changes or is_websocket) and not _is_from_the_panel(request):
         raise Refused(403, _FOREIGN)
+    # It could not read the answer, but asking alone can make the bot search YouTube. Browsers
+    # tell where a request comes from, others leave the header out.
+    is_foreign = request.headers.get("Sec-Fetch-Site") == "cross-site"
+    if is_foreign and request.path.startswith("/api/"):
+        raise Refused(403, _FOREIGN)
     is_json = request.content_type == "application/json" or request.path == _PLAIN_TEXT
     if changes and request.body_exists and not is_json:
         raise Refused(415, _NOT_JSON)
