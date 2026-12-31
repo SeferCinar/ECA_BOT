@@ -66,7 +66,8 @@ def is_private(inter):
 async def test_every_command_is_registered():
     flags = ext.CommandSyncFlags.none()
     bot = ext.InteractionBot(intents=disnake.Intents.none(), command_sync_flags=flags)
-    bot.add_cog(MusicCog(bot, Commands(None, EventBus(), None, None, None, None), None, None))
+    commands = Commands(None, EventBus(), None, None, None, None)
+    bot.add_cog(MusicCog(bot, commands, None, None, None))
     await settle()
     assert sorted(command.name for command in bot.slash_commands) == sorted(COMMANDS)
     options = {}
@@ -619,7 +620,7 @@ async def test_logs_show_what_is_about_the_whole_bot(rig, tmp_path):
 async def test_help_lists_every_command(rig):
     inter = await rig.run("help")
     text = inter.last["embed"].description
-    assert all(f"`/{name}" in text for name in [*COMMANDS, "history", "stats"])
+    assert all(f"`/{name}" in text for name in [*COMMANDS, "history", "stats", "favorites play"])
     assert "`/volume [vol:]`" in text and len(text) <= 4096
     # Of a command with sub commands only those can be used.
     assert all(f"`/settings {name}" in text for name in SETTINGS) and "`/settings`" not in text

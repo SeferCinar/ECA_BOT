@@ -5,8 +5,7 @@ import pytest
 from discord_fakes import not_found
 from discord_rig import GUILD, DiscordRig
 from disnake.ext import commands as ext
-from fakes import settle
-from test_playlists import Folder
+from fakes import FakeLibrary, settle
 
 from eca_bot.core.playlists import Playlists
 from eca_bot.discord_ui import library_cog
@@ -318,7 +317,7 @@ LIST = "https://www.youtube.com/playlist?list=PL1"
 async def lists(rig, tmp_path):
     """The rig with a database for playlists."""
     db = await Database.open(tmp_path / "bot.db")
-    rig.folder = rig.commands._library = Folder()
+    rig.folder = rig.commands._library = FakeLibrary()
     rig.library_cog._playlists = Playlists(rig.commands, PlaylistStore(db), rig.youtube, rig.folder)
     yield rig
     await db.close()

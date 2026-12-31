@@ -274,10 +274,10 @@ class FakeResponse:
         self.type = type
         self._inter.log.append((name, payload))
 
-    async def defer(self, *, ephemeral=False):
+    async def defer(self, *, with_message=False, ephemeral=False):
         kind = disnake.InteractionResponseType
-        component = self._inter.component
-        type = kind.deferred_message_update if component else kind.deferred_channel_message
+        update = self._inter.component and not with_message
+        type = kind.deferred_message_update if update else kind.deferred_channel_message
         self._answer("defer", type, {"ephemeral": ephemeral})
 
     async def send_message(self, content=None, **payload):

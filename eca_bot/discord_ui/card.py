@@ -7,11 +7,13 @@ import disnake
 
 from eca_bot.core.commands import Commands
 from eca_bot.core.errors import UserError
+from eca_bot.core.favorites import Favorites
 from eca_bot.core.texts import NOTHING_PLAYING, format_time
 from eca_bot.core.tracks import public_address
 from eca_bot.discord_ui.channels import require_same_channel
-from eca_bot.discord_ui.replies import actor_of, report_error
+from eca_bot.discord_ui.replies import actor_of, answer, report_error
 from eca_bot.discord_ui.text import plain_title, safe, title_of
+from eca_bot.model import Track
 from eca_bot.player.audio import FILTERS
 from eca_bot.player.interfaces import State
 from eca_bot.player.player import Player
@@ -121,6 +123,8 @@ def card_buttons(player: Player | None = None) -> list[list[disnake.ui.Button]]:
     paused = player is not None and player.state is State.PAUSED
     loop = player.queue.loop if player is not None else "off"
     autoplay = player is not None and player.autoplay
+    current = player.current if player is not None else None
+    blocked = current is not None and player.is_blocked(current.track.key)
     plain, lit = disnake.ButtonStyle.secondary, disnake.ButtonStyle.primary
 
     def button(action: str, emoji: str, style: disnake.ButtonStyle = plain) -> disnake.ui.Button:
@@ -138,6 +142,11 @@ def card_buttons(player: Player | None = None) -> list[list[disnake.ui.Button]]:
             button("loop", "🔂" if loop == "song" else "🔁", plain if loop == "off" else lit),
             button("autoplay", "📻", lit if autoplay else plain),
         ],
+        # Everybody sees the same card, so it cannot tell whose favorite the song is.
+        [
+            button("favorite", "❤️"),
+            button("block", "🚫", disnake.ButtonStyle.danger if blocked else plain),
+        ],
     ]
 
 
@@ -145,13 +154,16 @@ class CardView(disnake.ui.View):
     """Reacts to the buttons of all cards. Registered once with the bot; cards are sent with
     card_buttons() only and do not get views of their own."""
 
-    def __init__(self, commands: Commands) -> None:
+    def __init__(self, commands: Commands, favorites: Favorites) -> None:
         super().__init__(timeout=None)
         self._commands = commands
+        self._favorites = favorites
+        marks = {"favorite": self._toggle_favorite, "block": self._toggle_block}
         for row, buttons in enumerate(card_buttons()):
             for button in buttons:
                 button.row = row
-                button.callback = partial(self._pressed, button.custom_id.removeprefix("np:"))
+                action = button.custom_id.removeprefix("np:")
+                button.callback = marks.get(action) or partial(self._pressed, action)
                 self.add_item(button)
 
     async def _pressed(self, action: str, inter: disnake.MessageInteraction) -> None:
@@ -169,6 +181,40 @@ class CardView(disnake.ui.View):
         elif action == "loop":
             args["mode"] = next_loop_mode(player.queue.loop)
         await self._commands.do(inter.guild_id, action, actor, **args)
+
+    async def _toggle_favorite(self, inter: disnake.MessageInteraction) -> None:
+        """For whoever pressed it, wherever they are: nobody else notices."""
+        actor = actor_of(inter, "card")
+        with self._commands.recorded("favorites_add", inter.guild_id, actor, only_failure=True):
+            track = self._current_track(inter)
+        await inter.response.defer(with_message=True, ephemeral=True)
+        added = await self._favorites.toggle(inter.guild_id, inter.author.id, track, actor)
+        name = f"**{title_of(track)}**"
+        text = (
+            f"❤️ {name} favorilerine eklendi." if added else f"💔 {name} favorilerinden çıkarıldı."
+        )
+        await answer(inter, text)
+
+    async def _toggle_block(self, inter: disnake.MessageInteraction) -> None:
+        actor = actor_of(inter, "card")
+        with self._commands.recorded("set_blocked", inter.guild_id, actor, only_failure=True):
+            track = self._current_track(inter)
+            require_same_channel(inter)
+        on = not self._commands.player(inter.guild_id).is_blocked(track.key)
+        await inter.response.defer(with_message=True, ephemeral=True)
+        await self._commands.set_blocked(inter.guild_id, track, on, actor)
+        name = f"**{title_of(track)}**"
+        if on:
+            text = f"🚫 {name} autoplay'de artık çalmayacak. Geri almak için bir daha bas."
+        else:
+            text = f"📻 {name} autoplay'e geri alındı."
+        await answer(inter, text)
+
+    def _current_track(self, inter: disnake.MessageInteraction) -> Track:
+        current = self._commands.player(inter.guild_id).current
+        if current is None:
+            raise UserError(NOTHING_PLAYING)
+        return current.track
 
     async def on_error(
         self, error: Exception, item: disnake.ui.Item, interaction: disnake.MessageInteraction

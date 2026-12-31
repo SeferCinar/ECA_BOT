@@ -8,6 +8,7 @@ from disnake.ext import commands as ext
 
 from eca_bot.core.commands import Commands
 from eca_bot.core.errors import UserError
+from eca_bot.core.favorites import Favorites
 from eca_bot.core.settings import Settings
 from eca_bot.core.texts import NOTHING_PLAYING, format_time
 from eca_bot.discord_ui.adding import queue_songs
@@ -64,9 +65,11 @@ class MusicCog(
         commands: Commands,
         settings: Settings,
         log: Events,
+        favorites: Favorites,
     ) -> None:
         self._bot = bot
         self._commands = commands
+        self._favorites = favorites
         self._log = log
         self.cards = CardManager(bot, commands, settings)
         self._card_view: CardView | None = None
@@ -74,7 +77,7 @@ class MusicCog(
         self._closing: asyncio.Task | None = None
 
     async def cog_load(self) -> None:
-        self._card_view = CardView(self._commands)
+        self._card_view = CardView(self._commands, self._favorites)
         self._bot.add_view(self._card_view)
         self.cards.start()
         self.notices.start()

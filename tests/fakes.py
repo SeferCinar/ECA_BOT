@@ -176,6 +176,9 @@ class FakeLibrary:
     async def check(self, track):
         await asyncio.sleep(0)
 
+    def paths(self, tracks):
+        return {track.key: track.title for track in tracks if track in self.files.values()}
+
     async def save(self, stream):
         outcome = self.saving
         if isinstance(outcome, asyncio.Future):

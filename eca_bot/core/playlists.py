@@ -259,7 +259,7 @@ class Playlists:
             playlist, tracks, cut = await self.content(guild_id, name)
             if not tracks:
                 raise UserError(EMPTY)
-            there = await asyncio.to_thread(self._without_missing_files, tracks)
+            there = await asyncio.to_thread(without_missing_files, self._library, tracks)
             if not there:
                 raise UserError(_FILES_GONE)
             missing = len(tracks) - len(there)
@@ -283,17 +283,6 @@ class Playlists:
         if not tracks:
             raise UserError(_NOTHING_THERE)
         return tracks[:LIMIT], len(tracks) > LIMIT
-
-    def _without_missing_files(self, tracks: list[Track]) -> list[Track]:
-        """Reads the music folder, so not for the event loop."""
-        try:
-            files = self._library.paths(tracks)
-        except OSError as error:  # then none is known to be missing
-            logger.warning("could not look for the songs of a playlist: %s", error)
-            return tracks
-        return [
-            track for track in tracks if not track.key.startswith(KEY_PREFIX) or track.key in files
-        ]
 
     def _checking(self, action: str, guild_id: int, actor: Actor) -> AbstractContextManager[None]:
         """Only a failure sends the event of the command: all else is told by what follows."""
@@ -329,6 +318,16 @@ class Playlists:
             user_name=actor.requester.name,
             **({"old_name": old_name} if old_name is not None else {}),
         )
+
+
+def without_missing_files(library: Library, tracks: list[Track]) -> list[Track]:
+    """Reads the music folder, so not for the event loop."""
+    try:
+        files = library.paths(tracks)
+    except OSError as error:  # then none is known to be missing
+        logger.warning("could not look for the songs of a list: %s", error)
+        return tracks
+    return [track for track in tracks if not track.key.startswith(KEY_PREFIX) or track.key in files]
 
 
 def _new_name(name: str) -> str:

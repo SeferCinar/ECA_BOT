@@ -1,6 +1,8 @@
 """A guild with a text channel, two voice channels and real Commands and Player behind the cog."""
 
 import asyncio
+from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 
 from discord_fakes import (
@@ -16,13 +18,18 @@ from disnake.ext.commands.params import call_param_func
 from fakes import FakeLibrary, MemoryStore, Rig, settle
 from test_commands import FakeYouTube
 
+from eca_bot.core.blocks import Blocks
 from eca_bot.core.commands import Commands
+from eca_bot.core.favorites import Favorites
 from eca_bot.core.settings import Settings
 from eca_bot.discord_ui import channels
 from eca_bot.discord_ui.cog import MusicCog
+from eca_bot.discord_ui.fun_cog import FunCog
 from eca_bot.discord_ui.library_cog import LibraryCog
 from eca_bot.discord_ui.settings_cog import SettingsCog
+from eca_bot.storage.db import Database
 from eca_bot.storage.events import Stored
+from eca_bot.storage.marks import MarkStore
 
 
 class FakeLog:
@@ -53,6 +60,7 @@ class DiscordRig(Rig):
         self.ali = FakeMember(self.guild, 1, "Ali").enter(self.voice)
         self.veli = FakeMember(self.guild, 7, "Veli")
         self.log = FakeLog()
+        self.db = None  # see with_marks()
         self.views = []
         self.inters = []
         self.bot = SimpleNamespace(
@@ -61,13 +69,15 @@ class DiscordRig(Rig):
             get_guild={GUILD: self.guild}.get,
             all_slash_commands={},
         )
-        self.cog = MusicCog(self.bot, self.commands, self.settings, self.log)
+        self.favorites = Favorites(self.commands, None, self.library)
+        self.cog = MusicCog(self.bot, self.commands, self.settings, self.log, self.favorites)
         self.health = SimpleNamespace(problem=None, since=None)
         self.settings_cog = SettingsCog(self.commands, self.settings, self.health)
         self.library_cog = LibraryCog(
             self.commands, self.settings, None, None, None, self.cog.cards, self.cog.notices
         )
-        for cog in (self.cog, self.library_cog, self.settings_cog):
+        self.fun_cog = FunCog(self.commands, self.favorites, self.cog.cards, self.cog.notices)
+        for cog in (self.cog, self.library_cog, self.settings_cog, self.fun_cog):
             self.bot.all_slash_commands |= {c.name: c for c in cog.get_slash_commands()}
 
     def inter(self, author=None, channel=None, **options):
@@ -113,11 +123,35 @@ class DiscordRig(Rig):
         await settle()
         return inter
 
+    async def with_marks(self):
+        """Give favorites and blocks a database, which close() closes."""
+        self.db = await Database.open(Path(":memory:"))
+        marks = MarkStore(self.db)
+        self.favorites._store = marks
+        self.blocks = self.commands._blocks = Blocks(marks)
+        self.player.is_blocked = partial(self.blocks.has, GUILD)
+
+    async def favorite(self, sub_command, /, author=None, **options):
+        """Use a sub command of /favorites the way disnake does, with the defaults of options."""
+        cog, inter = self.fun_cog, self.inter(author)
+        await cog.cog_before_slash_command_invoke(inter)
+        try:
+            await cog.favorites.callback(cog, inter)
+            child = cog.favorites.children[sub_command]
+            await call_param_func(child.callback, inter, cog, **options)
+        except Exception as error:
+            await cog.cog_slash_command_error(inter, ext.CommandInvokeError(error))
+        await cog.cog_after_slash_command_invoke(inter)
+        await settle()
+        return inter
+
     async def close(self):
         await self.cog.close()
         self.cog.cog_unload()
         await self.commands.close()
         await self.player.detach()
+        if self.db is not None:
+            await self.db.close()
         await settle()
 
 

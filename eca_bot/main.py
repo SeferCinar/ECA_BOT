@@ -20,6 +20,7 @@ from eca_bot.core.blocks import Blocks
 from eca_bot.core.commands import Commands
 from eca_bot.core.errors import UserError
 from eca_bot.core.events import EventBus
+from eca_bot.core.favorites import Favorites
 from eca_bot.core.keeper import Keeper
 from eca_bot.core.playlists import Playlists
 from eca_bot.core.redact import redact
@@ -28,6 +29,7 @@ from eca_bot.core.sources import Sources
 from eca_bot.discord_ui.bot import Bot
 from eca_bot.discord_ui.channels import bot_channel, stop_look_ups
 from eca_bot.discord_ui.cog import MusicCog
+from eca_bot.discord_ui.fun_cog import FunCog
 from eca_bot.discord_ui.idle import IdleWatcher
 from eca_bot.discord_ui.library_cog import LibraryCog
 from eca_bot.discord_ui.panel import PanelDiscord
@@ -161,7 +163,8 @@ class App:
         await asyncio.to_thread(library.remove_leftovers)
         self._importing = asyncio.create_task(self._import_v1(library))
         sources = Sources(self.youtube, library)
-        blocks = Blocks(MarkStore(self.database))
+        marks = MarkStore(self.database)
+        blocks = Blocks(marks)
         await blocks.load()
         self.commands = Commands(
             self.youtube,
@@ -193,7 +196,8 @@ class App:
         for change in ("create", "delete", "update"):
             self.bot.add_listener(self._on_channels_changed, f"on_guild_channel_{change}")
         events = Events(self.database, self.recorder)
-        self.cog = MusicCog(self.bot, self.commands, settings, events)
+        favorites = Favorites(self.commands, marks, library)
+        self.cog = MusicCog(self.bot, self.commands, settings, events, favorites)
         self.bot.add_cog(self.cog)
         self.returner = Returner(
             self.bot, self.commands, self.cog.notices, saved, self.keeper.return_decided
@@ -215,6 +219,7 @@ class App:
                 self.cog.notices,
             )
         )
+        self.bot.add_cog(FunCog(self.commands, favorites, self.cog.cards, self.cog.notices))
         discord = PanelDiscord(
             self.bot,
             self.commands,

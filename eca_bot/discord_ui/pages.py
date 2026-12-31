@@ -128,11 +128,7 @@ def playlist_embed(
     playlist: Playlist, tracks: list[Track], cut: bool, number: int, pages: int
 ) -> disnake.Embed:
     """Page `number`, from 0, of its songs. `tracks` are all of them, or with `cut` the first."""
-    start = number * PAGE
-    lines = [
-        f"**{place}.** {_song(track)}"
-        for place, track in enumerate(tracks[start : start + PAGE], start + 1)
-    ]
+    lines = _numbered(tracks, number)
     if cut:
         lines = [f"✂️ Liste daha uzun, bunlar ilk {len(tracks)} şarkısı.", "", *lines]
     if playlist.kind == "linked":
@@ -146,6 +142,25 @@ def playlist_embed(
     embed.set_footer(
         text=f"Sayfa {number + 1}/{pages} · {count} · Menüden seçilen şarkı kuyruğa eklenir"
     )
+    return embed
+
+
+def _numbered(tracks: list[Track], number: int) -> list[str]:
+    """The lines of page `number`, from 0."""
+    start = number * PAGE
+    shown = tracks[start : start + PAGE]
+    return [f"**{place}.** {_song(track)}" for place, track in enumerate(shown, start + 1)]
+
+
+def favorites_embed(tracks: list[Track], shared: bool, number: int, pages: int) -> disnake.Embed:
+    """Page `number`, from 0. `tracks` are all of them."""
+    embed = disnake.Embed(
+        title="❤️ Ortak favoriler" if shared else "❤️ Favorilerin",
+        description="\n".join(_numbered(tracks, number)),
+        color=disnake.Color.red(),
+    )
+    about = f"Sayfa {number + 1}/{pages} · {len(tracks)} şarkı"
+    embed.set_footer(text=f"{about} · Menüden seçilen şarkı kuyruğa eklenir")
     return embed
 
 

@@ -30,19 +30,12 @@ def tracks(*names):
     return [Track(f"yt:{name}", name, "Sanatçı", 200) for name in names]
 
 
-class Folder(FakeLibrary):
-    """Also tells which of its files are still there."""
-
-    def paths(self, tracks):
-        return {track.key: track.title for track in tracks if track in self.files.values()}
-
-
 class ListRig(Rig):
     def __init__(self, db):
         super().__init__()
         self.db = db
         self.youtube = self.player._loads._resolver = self.resolver = FakeYouTube()
-        self.library = Folder()
+        self.library = FakeLibrary()
         settings = Settings(MemoryStore(), self.bus)
         self.commands = Commands(
             self.youtube, self.bus, lambda guild_id: self.player, settings, self.library, None

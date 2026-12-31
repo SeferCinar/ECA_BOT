@@ -102,7 +102,8 @@ class CardManager:
             card.failed_op = None
         elif event.kind == "setting_changed" and event.data["key"] == "card_channel":
             card.refused = None
-        elif event.kind != "player_changed":  # follows every change, also these two
+        # The first follows every change of the player, also the ends above. A block is none.
+        elif event.kind not in ("player_changed", "blocks_changed"):
             return
         card.refresh()
 

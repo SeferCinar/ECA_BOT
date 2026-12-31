@@ -8,14 +8,16 @@ from discord_fakes import WRITE, FakeTextChannel, forbidden, http_error, not_fou
 from discord_rig import GUILD, DiscordRig, until
 from fakes import settle, song
 
+from eca_bot.core import favorites
 from eca_bot.discord_ui import card_manager
 from eca_bot.discord_ui.card import CardView, build_embed, card_buttons
 from eca_bot.discord_ui.card_manager import CardManager
 from eca_bot.discord_ui.text import safe, title_of
-from eca_bot.model import QueueItem, Requester, Track
+from eca_bot.model import Actor, QueueItem, Requester, Track
 from eca_bot.youtube.errors import YouTubeError
 
 INTERVAL = 0.03
+ALI = Actor(Requester(1, "Ali"), "web")
 
 
 @pytest.fixture
@@ -131,7 +133,7 @@ async def test_buttons_follow_the_player(rig):
     await rig.play(song("A"))
 
     def looks():
-        (_, pause, _), (_, loop, autoplay) = card_buttons(rig.player)
+        (_, pause, _), (_, loop, autoplay), _ = card_buttons(rig.player)
         return str(pause.emoji), str(loop.emoji), loop.style.name, autoplay.style.name
 
     assert looks() == ("⏸️", "🔁", "secondary", "secondary")
@@ -147,15 +149,15 @@ async def test_buttons_follow_the_player(rig):
 
 
 async def test_buttons_have_stable_ids(rig):
-    view = CardView(rig.commands)
-    ids = "np:previous np:pause np:skip np:shuffle np:loop np:autoplay".split()
+    view = CardView(rig.commands, rig.favorites)
+    ids = "np:previous np:pause np:skip np:shuffle np:loop np:autoplay np:favorite np:block".split()
     assert [button.custom_id for button in view.children] == ids
     assert [b.custom_id for row in card_buttons(rig.player) for b in row] == ids
     assert view.timeout is None and view.is_persistent()
 
 
 async def test_card_buttons_work(rig):
-    view = CardView(rig.commands)
+    view = CardView(rig.commands, rig.favorites)
     previous, pause, skip, shuffle, loop, autoplay = range(6)
     await rig.run("join")
     rig.player.add([song("A"), song("B"), song("C")])
@@ -181,7 +183,7 @@ async def test_card_buttons_work(rig):
 
 @pytest.mark.parametrize("button", [4, 5])
 async def test_setting_button_is_acknowledged_before_it_is_saved(rig, button):
-    view = CardView(rig.commands)
+    view = CardView(rig.commands, rig.favorites)
     await rig.run("join")
     rig.player.add([song("A")])
     await settle()
@@ -198,17 +200,17 @@ async def test_setting_button_is_acknowledged_before_it_is_saved(rig, button):
 
 
 async def test_card_from_before_a_restart(rig):
-    view = CardView(rig.commands)
-    for button in range(6):
+    view = CardView(rig.commands, rig.favorites)
+    for button in range(8):
         inter = await rig.press(view, button)
         assert inter.names == ["send"] and inter.last["ephemeral"]
         assert "hiçbir şarkı çalmıyor" in inter.text
-    actions = "previous pause skip shuffle loop autoplay".split()
+    actions = "previous pause skip shuffle loop autoplay favorites_add set_blocked".split()
     assert [e.data["action"] for e in rig.of_kind("command")] == actions
 
 
 async def test_button_needs_the_same_voice_channel(rig):
-    view = CardView(rig.commands)
+    view = CardView(rig.commands, rig.favorites)
     await rig.run("join")
     rig.player.add([song("A")])
     await settle()
@@ -221,6 +223,112 @@ async def test_button_needs_the_same_voice_channel(rig):
         assert (event.data["action"], event.data["via"]) == ("skip", "card")
         assert event.data["error"] == inter.text and event.data["user_name"] == "Veli"
     assert rig.title == "A"
+
+
+# --- Favorites and blocks ---
+
+HEART, BLOCK = 6, 7
+
+
+@pytest.fixture
+async def marked(rig):
+    """A plays in the channel of Ali, B waits, and favorites and blocks have a database."""
+    await rig.with_marks()
+    rig.card = CardView(rig.commands, rig.favorites)
+    await rig.run("join")
+    rig.player.add([song("A*"), song("B")])
+    await settle()
+    rig.events.clear()
+    return rig
+
+
+async def test_heart_needs_no_voice_channel(marked):
+    rig = marked
+    assert rig.veli.voice is None
+    inter = await rig.press(rig.card, HEART, rig.veli)
+    assert inter.names == ["defer", "edit"] and inter.log[0][1]["ephemeral"]
+    assert inter.text == r"❤️ **A\*** favorilerine eklendi."
+    assert [track.title for track in await rig.favorites.tracks(GUILD, 7)] == ["A*"]
+    inter = await rig.press(rig.card, HEART, rig.veli)
+    assert inter.text == r"💔 **A\*** favorilerinden çıkarıldı."
+    assert await rig.favorites.tracks(GUILD, 7) == [] and rig.events == []
+
+
+async def test_two_people_have_their_own_hearts(marked):
+    rig = marked
+    for author in (rig.ali, rig.veli, rig.veli):
+        await rig.press(rig.card, HEART, author)
+    assert len(await rig.favorites.tracks(GUILD, 1)) == 1
+    assert await rig.favorites.tracks(GUILD, 7) == []
+
+
+async def test_heart_is_for_the_song_that_was_pressed(marked):
+    rig = marked
+    pressing = asyncio.create_task(rig.press(rig.card, HEART))
+    await asyncio.sleep(0)
+    rig.player.skip(Requester(1, "Ali"))
+    assert "A" in (await pressing).text and rig.title == "B"
+
+
+async def test_heart_with_a_full_list(marked, monkeypatch):
+    rig = marked
+    monkeypatch.setattr(favorites, "LIMIT", 0)
+    inter = await rig.press(rig.card, HEART)
+    assert "Favoriler dolu" in inter.text and inter.last["ephemeral"]
+    (event,) = rig.events
+    assert (event.data["action"], event.data["via"]) == ("favorites_add", "card")
+
+
+async def test_block_and_unblock(marked):
+    rig = marked
+    inter = await rig.press(rig.card, BLOCK)
+    assert inter.names == ["defer", "edit"] and inter.log[0][1]["ephemeral"]
+    assert inter.text.startswith(r"🚫 **A\*** autoplay'de artık çalmayacak.")
+    assert rig.blocks.has(GUILD, "yt:A*") and rig.title == "A*"
+    inter = await rig.press(rig.card, BLOCK)
+    assert inter.text == r"📻 **A\*** autoplay'e geri alındı."
+    assert not rig.blocks.has(GUILD, "yt:A*")
+    assert [event.data["via"] for event in rig.of_kind("blocks_changed")] == ["card", "card"]
+
+
+async def test_block_needs_the_same_channel(marked):
+    rig = marked
+    for channel in (None, rig.other_voice):
+        rig.veli.enter(channel)
+        inter = await rig.press(rig.card, BLOCK, rig.veli)
+        assert "Genel" in inter.text and inter.last["ephemeral"]
+    assert not rig.blocks.has(GUILD, "yt:A*")
+    assert [event.data["action"] for event in rig.events] == ["set_blocked"] * 2
+
+
+async def test_block_button_is_red_for_a_blocked_song(rig):
+    def style():
+        return card_buttons(rig.player)[2][1].style
+
+    assert style() is disnake.ButtonStyle.secondary
+    rig.blocked = {"yt:A"}
+    await rig.play(song("A"), song("B"))
+    assert style() is disnake.ButtonStyle.danger
+    rig.player.skip(Requester(1, "Ali"))
+    assert style() is disnake.ButtonStyle.secondary
+
+
+async def test_card_shows_a_block_from_elsewhere(carded):
+    rig = carded
+    await rig.with_marks()
+    await rig.commands.set_blocked(GUILD, rig.player.current.track, True, ALI)
+    await quiet(rig)
+    (message,) = rig.text.messages
+    assert message.shown["components"][2][1].style is disnake.ButtonStyle.danger
+
+
+async def test_buttons_when_the_song_ended_meanwhile(marked):
+    rig = marked
+    rig.player.stop()
+    for button in (HEART, BLOCK):
+        inter = await rig.press(rig.card, button)
+        assert "hiçbir şarkı çalmıyor" in inter.text and inter.last["ephemeral"]
+    assert await rig.favorites.tracks(GUILD, 1) == []
 
 
 # --- Keeping it up to date ---
