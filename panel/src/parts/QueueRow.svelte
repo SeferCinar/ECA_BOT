@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { addedBy, lengthOf, timeOf } from "../lib/format";
+  import { lengthOf, personOf, timeOf } from "../lib/format";
   import type { Item } from "../lib/types";
   import Cover from "./Cover.svelte";
   import Grip from "./Grip.svelte";
@@ -15,7 +15,7 @@
   let { item, start, entries }: Props = $props();
 
   const track = $derived(item.track);
-  const from = $derived(addedBy(item.requester, item.autoplay));
+  const person = $derived(personOf(item.requester, item.autoplay));
 </script>
 
 <Grip />
@@ -23,7 +23,8 @@
 <span class="song">
   <b class="line" dir="auto" title={track.title}>{track.title}</b>
   <span class="line mute">
-    {#if track.artist}<bdi>{track.artist}</bdi>{", "}{/if}<bdi>{from}</bdi>
+    {#if track.artist}<bdi>{track.artist}</bdi>{", "}{/if}
+    {#if person === null}autoplay{:else}ekleyen <bdi>{person}</bdi>{/if}
   </span>
 </span>
 <span class="when digits">

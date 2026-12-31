@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { untrack, type Component } from "svelte";
+  import { tick, untrack, type Component } from "svelte";
   import { upload } from "./lib/cookies.svelte";
+  import { titleOf } from "./lib/format";
   import { live } from "./lib/live.svelte";
   import { runClock } from "./lib/now.svelte";
   import { pressOnce } from "./lib/press";
@@ -47,29 +48,55 @@
   let main: HTMLElement;
 
   // A page that is opened begins at its top, one that "back" leads to where it was left.
-  const places = new Map<number, number>();
+  const places = new Map<number, { top: number; link: string | null }>();
   let shown = untrack(() => route.entry);
+  let arrived = untrack(() => route.entry);
   $effect.pre(() => {
     const { entry } = route;
-    if (entry !== shown) places.set(shown, main.scrollTop); // before it is taken away
+    if (entry !== shown) {
+      const link = document.activeElement?.closest("main a")?.getAttribute("href") ?? null;
+      places.set(shown, { top: main.scrollTop, link }); // before it is taken away
+    }
     shown = entry;
   });
   $effect(() => {
     void route.visit; // the same page can be about something else by now
     const { entry } = route;
-    main.scrollTop = places.get(entry) ?? 0;
+    const place = places.get(entry);
+    main.scrollTop = place?.top ?? 0;
     places.delete(entry);
+    if (entry === arrived) return;
+    arrived = entry;
+    // Later, as dialogs that end with the page give the focus back first.
+    void tick().then(() => land(place?.link));
   });
+
+  /** The keyboard and the screen reader go to the new page too: to the link that led away from it,
+   * else to its beginning, which says its name. */
+  function land(link: string | null | undefined) {
+    const active = document.activeElement;
+    // Whoever types goes on typing, and what the page itself has chosen counts.
+    if (active !== main && active?.closest("main, form, dialog[open]")) return;
+    main.blur(); // else nothing is told if it had the focus already
+    const from = link && main.querySelector<HTMLElement>(`a[href="${CSS.escape(link)}"]`);
+    (from || main).focus({ preventScroll: true });
+  }
+
+  function skip(event: MouseEvent) {
+    event.preventDefault(); // the address says which page is open
+    main.focus();
+  }
 </script>
 
 <svelte:window onkeydown={pressOnce} />
 
 <svelte:head>
-  <title>{route.page === "play" ? "ECA-BOT" : `${PAGES[route.page]} - ECA-BOT`}</title>
+  <title>{titleOf(PAGES[route.page], live.player?.current?.track.title)}</title>
 </svelte:head>
 
 <Backdrop src={live.player?.current?.track.thumbnail ?? ""} />
 
+<a class="pill on skip" href="#content" onclick={skip}>İçeriğe geç</a>
 <div class="app">
   <Nav />
   <header>
@@ -79,7 +106,7 @@
     </div>
     <Alerts />
   </header>
-  <main bind:this={main}>
+  <main bind:this={main} id="content" tabindex="-1" aria-label={PAGES[route.page]}>
     {#if hasGuild}
       {#key live.guild}
         <Open />
@@ -121,13 +148,32 @@
     grid-template:
       "nav top side" auto
       "nav main side" minmax(0, 1fr)
-      "bar bar bar" auto / 168px minmax(0, 1fr) auto;
+      "bar bar bar" auto / calc(10.5rem + env(safe-area-inset-left)) minmax(0, 1fr) auto;
     height: 100%;
+  }
+
+  /* Only for the keyboard. */
+  .skip {
+    position: fixed;
+    top: calc(12px + env(safe-area-inset-top));
+    left: calc(12px + env(safe-area-inset-left));
+    z-index: 3;
+  }
+
+  .skip:not(:focus) {
+    clip-path: inset(50%);
+  }
+
+  /* What is at the edge of a phone that lies on its side is not under its camera. */
+  header,
+  main {
+    padding-right: calc(var(--edge) + env(safe-area-inset-right));
   }
 
   header {
     grid-area: top;
-    padding: 18px var(--edge) 0;
+    padding-top: calc(18px + env(safe-area-inset-top));
+    padding-left: var(--edge);
   }
 
   .top {
@@ -139,8 +185,11 @@
 
   main {
     grid-area: main;
-    padding: 16px var(--edge) 24px;
+    padding-top: 16px;
+    padding-bottom: 24px;
+    padding-left: var(--edge);
     overflow: hidden auto;
+    outline: none;
     overscroll-behavior: contain;
   }
 
@@ -153,7 +202,8 @@
     display: flex;
     grid-area: side;
     flex-direction: column;
-    width: 326px;
+    width: calc(20.375rem + env(safe-area-inset-right));
+    padding-right: env(safe-area-inset-right);
     background: var(--veil);
   }
 
@@ -174,7 +224,7 @@
     border-top: 1px solid var(--track);
   }
 
-  @media (max-width: 759px) {
+  @media (max-width: 47.4375em) {
     .app {
       grid-template:
         "top" auto

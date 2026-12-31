@@ -4,7 +4,7 @@
 
 <script lang="ts">
   import { tick } from "svelte";
-  import { fadeOf, whenOf } from "../lib/format";
+  import { fadeOf, fadeSaid, whenOf } from "../lib/format";
   import { live } from "../lib/live.svelte";
   import { now } from "../lib/now.svelte";
   import { route } from "../lib/route.svelte";
@@ -66,7 +66,12 @@
   {:else}
     <section aria-labelledby="playing">
       <h2 id="playing">Çalma</h2>
-      <SettingSlider key="crossfade" hint="Bir şarkı biterken sonraki başlar." textOf={fadeOf} />
+      <SettingSlider
+        key="crossfade"
+        hint="Bir şarkı biterken sonraki başlar."
+        textOf={fadeOf}
+        saidOf={fadeSaid}
+      />
       <SettingSwitch key="normalize" hint="Bütün şarkılar aynı yükseklikte çalar." />
       <SettingSwitch key="autoplay" hint="Kuyruk bitince benzer şarkılarla sürer." />
     </section>

@@ -26,7 +26,7 @@
   }
 </script>
 
-<div class="alerts" role="status">
+<div class="alerts" role="status" aria-atomic="false">
   {#each isOpen ? alerts : alerts.slice(0, 1) as alert, index (alert.id)}
     <div class="alert">
       <p>

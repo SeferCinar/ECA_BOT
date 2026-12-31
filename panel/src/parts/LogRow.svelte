@@ -26,7 +26,7 @@
 <style>
   .row {
     display: grid;
-    grid-template-columns: 62px 52px minmax(0, 1fr);
+    grid-template-columns: 3.875rem 3.25rem minmax(0, 1fr);
     gap: 0 var(--gap);
     align-items: baseline;
     width: calc(100% + 16px);
@@ -69,11 +69,11 @@
 
   @media (hover: hover) {
     .row:hover {
-      background: var(--track);
+      background: var(--veil); /* on --track the small words would be too faint */
     }
   }
 
-  @media (max-width: 759px) {
+  @media (max-width: 47.4375em) {
     .row {
       grid-template-columns: auto minmax(0, 1fr);
     }

@@ -13,18 +13,20 @@
   --strip-ink: #3d2000;
 
   --font: "Instrument Sans Variable", system-ui, sans-serif;
-  --title: 50px;
-  --head: 22px;
-  --sub: 17px;
-  --body: 15px;
-  --small: 14px;
-  --tiny: 13px;
+  /* In rem, 16 px: whoever has larger letters in the browser gets them here too, with the room
+     that they need. So the widths of the media queries are in em. */
+  --title: 3.125rem; /* 50 px */
+  --head: 1.375rem; /* 22 px */
+  --sub: 1.0625rem; /* 17 px */
+  --body: 0.9375rem; /* 15 px */
+  --small: 0.875rem; /* 14 px */
+  --tiny: 0.8125rem; /* 13 px */
 
   --edge: 24px; /* between the content and the sides of its area */
   --gap: 12px;
-  --row: 54px; /* a song in a list */
+  --row: 3.375rem; /* 54 px, a song in a list */
   --touch: 36px; /* the smallest thing to press */
-  --bar: 84px;
+  --bar: 5.25rem; /* 84 px */
   --corner: 6px; /* of covers; what can be pressed is round, areas have none */
 }
 
@@ -42,16 +44,16 @@
 }
 
 /* The same widths are in lib/screen.svelte.ts. */
-@media (max-width: 759px) {
+@media (max-width: 47.4375em) {
   :root {
-    --title: 36px;
+    --title: 2.25rem; /* 36 px */
     --edge: 14px;
-    --row: 60px;
-    --bar: 64px;
+    --row: 3.75rem; /* 60 px */
+    --bar: 4rem; /* 64 px */
   }
 }
 
-@media (max-width: 759px), (any-pointer: coarse) {
+@media (max-width: 47.4375em), (any-pointer: coarse) {
   :root {
     --touch: 44px;
   }
@@ -184,6 +186,7 @@ a {
   align-items: center;
   justify-content: center;
   gap: 8px;
+  max-width: 100%; /* large letters on a small phone: two lines */
   min-height: var(--touch);
   padding: 0 14px;
   border-radius: 22px;
@@ -208,19 +211,26 @@ a {
   background: var(--veil);
 }
 
+/* It is empty there and has no hint in it, and the fill alone is too faint to be seen. */
+dialog .field {
+  border: 1px solid var(--mute);
+}
+
 .field::placeholder {
   color: var(--mute);
   opacity: 1;
 }
 
 @media (any-pointer: coarse) {
-  .field {
-    font-size: 16px; /* iPhones zoom in on anything smaller */
+  .field,
+  select {
+    font-size: max(16px, 1rem); /* iPhones zoom in on anything smaller */
   }
 }
 
 /* A button that is only words, for what is seldom needed. */
 .quiet {
+  min-width: var(--touch);
   min-height: var(--touch);
   color: var(--mute);
   font-size: var(--small);

@@ -75,7 +75,7 @@
     column-gap: 16px;
   }
 
-  @media (max-width: 759px) {
+  @media (max-width: 47.4375em) {
     .shelf,
     .songs.shelf {
       grid-template-columns: none;

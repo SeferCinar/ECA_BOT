@@ -33,11 +33,14 @@
 <h1>Geçmiş</h1>
 <FindField label="Çalınan şarkılarda ara" value={q} onfind={find} />
 
+<p class="unseen" role="status">
+  {#if heard.failure !== null}{:else if !answer}Yükleniyor
+  {:else if songs.length}Sayfa {answer.page}/{answer.pages}{:else}Şarkı yok{/if}
+</p>
 <div class="songs">
   {#if heard.failure !== null}
     <Failure text={heard.failure} onretry={() => heard.again()} />
   {:else if !answer}
-    <p class="unseen" role="status">Yükleniyor</p>
     <Waiting of="songs" count={PAGE_SIZE} />
   {:else if songs.length}
     <SongList songs={songs.map((song) => song.track)} {notes} />
@@ -87,9 +90,9 @@
     justify-self: end;
   }
 
-  @media (max-width: 759px) {
+  @media (max-width: 47.4375em) {
     .songs {
-      --row: 76px; /* when and who are a line of their own */
+      --row: 4.75rem; /* when and who are a line of their own */
     }
   }
 </style>

@@ -61,7 +61,7 @@
     }
   }
 
-  @media (max-width: 759px) {
+  @media (max-width: 47.4375em) {
     .shelf {
       grid-template-columns: none;
       grid-auto-columns: 136px;

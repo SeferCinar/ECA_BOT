@@ -102,5 +102,9 @@
     button:hover:not(:disabled) {
       background: var(--track);
     }
+
+    button:hover:not(:disabled) .mute {
+      color: var(--ink); /* too faint there */
+    }
   }
 </style>

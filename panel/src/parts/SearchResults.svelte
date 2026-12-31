@@ -53,17 +53,19 @@
 {/if}
 
 <p class="mute" role="status">
-  {#if isWaiting}Aranıyor{:else if found.answer && count}{count} sonuç{/if}
+  {#if isWaiting}Aranıyor
+  {:else if count}{count} sonuç
+  {:else if found.answer}
+    “<bdi>{q}</bdi>” için bir şey bulunamadı. Daha kısa ya da başka bir ad dene.
+  {/if}
 </p>
 {#if isWaiting}
   <Waiting of={kind === "songs" ? "songs" : "cards"} count={8} />
 {:else if found.failure !== null}
   <Failure text={found.failure} onretry={() => found.again()} />
-{:else if !count}
-  <p dir="auto">“{q}” için bir şey bulunamadı. Daha kısa ya da başka bir ad dene.</p>
-{:else if kind === "songs"}
+{:else if count && kind === "songs"}
   <SongList {songs} />
-{:else}
+{:else if count}
   <CardGrid {cards} />
 {/if}
 

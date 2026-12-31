@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { addedBy, lengthOf } from "../lib/format";
+  import { lengthOf, personOf } from "../lib/format";
   import { addSong, songEntries } from "../lib/songs";
   import type { Note, Track } from "../lib/types";
   import Cover from "./Cover.svelte";
@@ -16,6 +16,7 @@
   /** A song that can be queued: with one click anywhere on it. For the inside of an <li>. */
   let { track, note, entries = () => songEntries(track) }: Props = $props();
 
+  const person = $derived(note?.who ? personOf(note.who) : "");
   let isAdding = $state(false);
 
   async function add(event: MouseEvent) {
@@ -35,7 +36,8 @@
   {#if note}
     <span class="note mute">
       <span class="line digits">{note.when}</span>
-      {#if note.who}<span class="line"><bdi>{addedBy(note.who)}</bdi></span>{/if}
+      {#if person === null}<span class="line">autoplay</span>
+      {:else if person}<span class="line">ekleyen <bdi>{person}</bdi></span>{/if}
     </span>
   {/if}
   {#if track.duration !== null}
@@ -83,7 +85,7 @@
 
   .note {
     flex: none;
-    width: 150px;
+    width: 9.375rem;
   }
 
   .add {
@@ -91,7 +93,7 @@
   }
 
   /* There is no place beside the title: the note is a third line. */
-  @media (max-width: 759px) {
+  @media (max-width: 47.4375em) {
     .noted {
       display: grid;
       grid-template-columns: 40px minmax(0, 1fr) auto auto;

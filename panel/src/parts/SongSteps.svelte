@@ -119,7 +119,7 @@
 
   li {
     display: grid;
-    grid-template-columns: 74px minmax(0, 1fr);
+    grid-template-columns: 4.625rem minmax(0, 1fr);
     gap: 0 var(--gap);
     align-items: baseline;
     padding: 6px 0;

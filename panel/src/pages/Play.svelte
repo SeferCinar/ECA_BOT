@@ -84,9 +84,9 @@
   }
 
   /* A narrow window with the queue beside it. */
-  @container (max-width: 600px) {
+  @container (max-width: 37.5rem) {
     .song h1 {
-      font-size: 36px;
+      font-size: 2.25rem;
     }
   }
 
@@ -105,7 +105,7 @@
     -webkit-line-clamp: 2;
     line-clamp: 2;
     overflow-wrap: anywhere;
-    font-size: 20px;
+    font-size: 1.25rem;
   }
 
   .hint {
@@ -125,7 +125,7 @@
     margin-top: 24px;
   }
 
-  @media (max-width: 759px) {
+  @media (max-width: 47.4375em) {
     .calm {
       margin-top: 14px;
     }
@@ -142,6 +142,7 @@
     /* The queue below has to be in sight too. */
     .cover {
       --cover-shape: 1.25;
+      max-width: 62dvh; /* in a low window, also a zoomed one, more than the cover is seen */
     }
 
     .artist {

@@ -349,6 +349,51 @@ test("a list that came back while there was no connection is shown too", async (
   expect(keys()).toBe("abc");
 });
 
+/** To the first list, as the browser does it. */
+function goBack(state: unknown) {
+  history.replaceState(state, "", "");
+  go(hrefOf("playlist", { name: NAME }), true);
+}
+
+test("a list that was deleted and linked again while another page was open is shown", async () => {
+  const back = history.state;
+  go(hrefOf("playlists"));
+  await settle();
+  const link = { name: NAME, kind: "linked", link: "https://x", count: null };
+  for (all of [[], [link]]) {
+    live.events = [...live.events, event(all.length ? "link" : "delete", NAME)];
+    live.changes.playlists++;
+    lists.openLists(); // what that page does
+    await settle();
+  }
+  kind = "linked";
+  goBack(back);
+  for (let turn = 0; turn < 3; turn++) {
+    look();
+    await settle();
+  }
+  expect(lists.opened.isGone).toBe(false);
+  expect(lists.songs.answer?.kind).toBe("linked"); // not the songs of the deleted one
+  expect(opened()).toEqual([NAME, NAME]);
+});
+
+test("but it is gone if all lists were asked for before it was deleted", async () => {
+  const back = history.state;
+  all = [{ name: NAME, kind: "saved", link: null, count: 3 }];
+  lists.openLists();
+  await settle();
+  go(hrefOf("logs"));
+  live.events = [...live.events, event("delete", NAME)];
+  live.changes.playlists++;
+  all = [];
+  goBack(back);
+  look();
+  await settle();
+  look();
+  expect(lists.opened.isGone).toBe(true);
+  expect(opened()).toEqual([NAME]);
+});
+
 test("a list that was made here is loaded once", async () => {
   const good = answer;
   answer = (address) => (address.includes("/songs?") ? good(address) : json({ name: "Yaz" }));

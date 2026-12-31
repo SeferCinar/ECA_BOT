@@ -27,19 +27,20 @@
     display: flex;
     grid-area: nav;
     flex-direction: column;
-    padding: 20px 12px;
+    padding: calc(20px + env(safe-area-inset-top)) 12px 20px;
+    padding-left: calc(12px + env(safe-area-inset-left));
     overflow-y: auto;
   }
 
   b {
     padding: 0 10px 18px;
-    font-size: 19px;
+    font-size: 1.1875rem;
   }
 
   a {
     display: flex;
     align-items: center;
-    min-height: 42px;
+    min-height: max(42px, var(--touch));
     padding: 0 10px;
     border-radius: 21px;
     color: var(--mute);
@@ -57,7 +58,7 @@
     font-size: var(--sub);
   }
 
-  @media (max-width: 759px) {
+  @media (max-width: 47.4375em) {
     nav {
       display: grid;
       grid-template-columns: repeat(5, minmax(0, 1fr));

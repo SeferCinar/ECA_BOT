@@ -15,10 +15,13 @@
 <h2>Müzik klasörü</h2>
 <FindField label="Dosya ara" value={folder.q} onfind={(q) => folder.find(q)} />
 
+<p class="unseen" role="status">
+  {#if files.failure !== null}{:else if files.isOpen}Yükleniyor
+  {:else if names.length}{names.length} dosya{:else}Dosya yok{/if}
+</p>
 {#if files.failure !== null}
   <Failure text={files.failure} onretry={() => files.again()} />
 {:else if files.isOpen}
-  <p class="unseen" role="status">Yükleniyor</p>
   <Waiting of="songs" count={8} />
 {:else if names.length}
   <SongList songs={songsOf(names, folder.most)} />

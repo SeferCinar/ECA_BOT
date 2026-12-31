@@ -1,5 +1,17 @@
 import { expect, test } from "vitest";
-import { addedBy, clockOf, lengthOf, sizeOf, spanOf, timeOf, whenOf } from "./format";
+import {
+  clockOf,
+  fadeOf,
+  fadeSaid,
+  lengthOf,
+  lengthSaid,
+  personOf,
+  sizeOf,
+  spanOf,
+  timeOf,
+  titleOf,
+  whenOf,
+} from "./format";
 
 test("lengths", () => {
   expect(lengthOf(0)).toBe("0:00");
@@ -33,10 +45,10 @@ test("when something was: a day that is near by its name", () => {
 });
 
 test("who added a song", () => {
-  expect(addedBy("Ayşe")).toBe("ekleyen Ayşe");
-  expect(addedBy("Autoplay", false)).toBe("ekleyen Autoplay"); // somebody of that name
-  expect(addedBy("Autoplay", true)).toBe("autoplay");
-  expect(addedBy("Autoplay")).toBe("autoplay"); // the history has only the name
+  expect(personOf("Ayşe")).toBe("Ayşe");
+  expect(personOf("Autoplay", false)).toBe("Autoplay"); // somebody of that name
+  expect(personOf("Autoplay", true)).toBeNull();
+  expect(personOf("Autoplay")).toBeNull(); // the history has only the name
 });
 
 test("the time of day to the second", () => {
@@ -57,4 +69,22 @@ test("how long something took", () => {
     "1 sa 2 dk",
     "0 sn",
   ]);
+});
+
+test("a screen reader is told lengths in words", () => {
+  expect(lengthSaid(0)).toBe("0 saniye");
+  expect(lengthSaid(42.9)).toBe("42 saniye");
+  expect(lengthSaid(60)).toBe("1 dakika");
+  expect(lengthSaid(90)).toBe("1 dakika 30 saniye");
+  expect(lengthSaid(3600)).toBe("1 saat");
+  expect(lengthSaid(7105)).toBe("1 saat 58 dakika 25 saniye");
+  expect(lengthSaid(-3)).toBe("0 saniye");
+  expect([fadeOf(5), fadeSaid(5)]).toEqual(["5 sn", "5 saniye"]);
+  expect([fadeOf(0), fadeSaid(0)]).toEqual(["kapalı", "kapalı"]);
+});
+
+test("the title of the window says the page and the song", () => {
+  expect(titleOf("Çal", "Gece")).toBe("Çal - Gece - ECA-BOT");
+  expect(titleOf("Loglar", "Gece")).toBe("Loglar - Gece - ECA-BOT");
+  expect(titleOf("Loglar", undefined)).toBe("Loglar - ECA-BOT");
 });

@@ -45,6 +45,15 @@
     dialog?.showModal(); // the first button has the focus now, which suits a question
     if (isSheet) content?.focus();
   });
+
+  /** What had the focus before can be gone, for example with its row. */
+  function closed() {
+    open = false;
+    const active = document.activeElement;
+    if (active !== document.body && !dialog?.contains(active)) return;
+    const around = [...document.querySelectorAll<HTMLElement>("dialog[open] > .content")].at(-1);
+    (around ?? document.querySelector("main"))?.focus({ preventScroll: true });
+  }
 </script>
 
 <!-- A click on the dialog itself is one beside its content. For the keyboard there is Escape. -->
@@ -53,7 +62,7 @@
   bind:this={dialog}
   class={{ sheet: isSheet, wide: isWide }}
   aria-label={label}
-  onclose={() => (open = false)}
+  onclose={closed}
   onclick={(event) => event.target === dialog && (open = false)}
 >
   {#if open}
@@ -68,6 +77,7 @@
     max-height: calc(100dvh - 28px);
     padding: 0;
     overflow: auto;
+    overscroll-behavior: contain;
     border: 0;
     border-radius: 16px;
     background: var(--bg);

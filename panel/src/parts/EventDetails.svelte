@@ -52,7 +52,7 @@
     overflow-wrap: anywhere;
   }
 
-  @media (max-width: 759px), (any-pointer: coarse) {
+  @media (max-width: 47.4375em), (any-pointer: coarse) {
     summary {
       min-height: var(--touch);
     }

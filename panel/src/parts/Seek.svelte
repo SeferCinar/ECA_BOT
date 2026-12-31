@@ -1,7 +1,7 @@
 <script lang="ts">
   import { act } from "../lib/act";
   import { positionAt } from "../lib/clock";
-  import { lengthOf } from "../lib/format";
+  import { lengthOf, lengthSaid } from "../lib/format";
   import { live } from "../lib/live.svelte";
   import { now } from "../lib/now.svelte";
   import Slider from "./Slider.svelte";
@@ -25,7 +25,7 @@
     value={Math.floor(position)}
     max={length ?? 0}
     disabled={!canSeek}
-    textOf={lengthOf}
+    textOf={lengthSaid}
     of={player?.current?.id}
     onrelease={seek}
     bind:held

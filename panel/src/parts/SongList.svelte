@@ -42,7 +42,7 @@
     column-gap: 16px;
   }
 
-  @media (max-width: 759px) {
+  @media (max-width: 47.4375em) {
     .shelf {
       grid-template-rows: repeat(4, var(--row));
       grid-template-columns: none;

@@ -43,7 +43,7 @@
     if (!needsSong || untrack(() => screen.isPhone || dialogs.areOpen)) return;
     if (!matchMedia("(pointer: fine)").matches) return; // it would open the keyboard on the screen
     const { activeElement } = document;
-    if (activeElement === document.body || activeElement?.closest("nav")) input.focus();
+    if (activeElement?.matches("body, main, nav *")) input.focus();
   });
 
   /** All searches of one go of typing are one step in the history. */
@@ -74,6 +74,7 @@
       if (screen.isPhone) input.blur(); // the keyboard covers what was found
     } else if (kind === "list-link") {
       text = "";
+      input.blur(); // to the list
       go(hrefOf("collection", { ref: listIn(wanted) ?? "" }));
     } else if (!isAdding) {
       isAdding = true;

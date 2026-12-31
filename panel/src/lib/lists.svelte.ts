@@ -29,6 +29,7 @@ interface Made {
 }
 
 let guild = ""; // whose lists were asked for
+let heard: LiveEvent | undefined; // the last event before they were asked for
 let place = ""; // the server and the step in the history for which the list was opened
 let name = ""; // of the open list, by now
 let about = ""; // the same, and another one after the list was made again
@@ -60,7 +61,11 @@ export function knownList(name: string): Playlist | undefined {
 
 export function openLists(): void {
   guild = live.guild;
-  lists.ask(guild, () => get(live.path("/playlists")), live.changes.playlists);
+  const fetch = () => {
+    heard = live.events.at(-1);
+    return get<{ playlists: Playlist[] }>(live.path("/playlists"));
+  };
+  lists.ask(guild, fetch, live.changes.playlists);
 }
 
 /** YouTube is asked rarely. So the songs are only loaded again if the list is known to be a saved
@@ -139,12 +144,15 @@ export function watchList(): void {
   if (placeNow() !== place) return; // another list is about to be opened
   const news = after(seen, events);
   seen = events.at(-1);
-  for (const { data } of news) {
+  for (const event of news) {
+    const { data } = event;
     // The address can have the name in another spelling than the server.
     const known = untrack(() => songs.answer)?.name ?? name;
     if (data.change === "delete" && data.playlist === known) {
       gone = known;
-      amendLists((all) => all.filter((list) => list.name !== known));
+      // If they are newer than that, a list of this name is another one: openList() shows it.
+      const isOld = !heard || events.indexOf(heard) < events.indexOf(event);
+      if (isOld) amendLists((all) => all.filter((list) => list.name !== known));
     }
     if (data.change === "rename" && data.old_name === known) followTo(`${data.playlist}`);
   }

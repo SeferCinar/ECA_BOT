@@ -47,7 +47,12 @@
 
 <section class="bar" aria-label="Çalar">
   {#if screen.isPhone}
-    <button class="song" aria-label="Çaları aç" onclick={() => (isOpen = true)}>
+    <button
+      class="song"
+      aria-label="Çaları aç, {track?.title ?? 'hiçbir şey çalmıyor'}"
+      aria-haspopup="dialog"
+      onclick={() => (isOpen = true)}
+    >
       {@render song(time)}
     </button>
     <div class="few">
@@ -95,8 +100,10 @@
     grid-template-columns: minmax(0, 290px) minmax(0, 1fr) minmax(0, 290px);
     gap: 24px;
     align-items: center;
+    box-sizing: content-box;
     height: var(--bar);
-    padding: 0 var(--edge);
+    padding: 0 calc(var(--edge) + env(safe-area-inset-right)) env(safe-area-inset-bottom)
+      calc(var(--edge) + env(safe-area-inset-left));
     background: var(--veil);
   }
 
@@ -145,17 +152,18 @@
     justify-self: center;
   }
 
-  @media (max-width: 999px) {
+  @media (max-width: 62.4375em) {
     .bar {
       grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1fr);
       gap: 16px;
     }
   }
 
-  @media (max-width: 759px) {
+  @media (max-width: 47.4375em) {
     .bar {
       grid-template-columns: minmax(0, 1fr) auto;
       gap: var(--gap);
+      padding-bottom: 0; /* the tabs are below it */
     }
 
     .cover {

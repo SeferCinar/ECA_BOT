@@ -13,10 +13,27 @@ export function lengthOf(seconds: number): string {
   return `${Math.floor(minutes / 60)}:${two(minutes % 60)}:${two(whole % 60)}`;
 }
 
-/** Who added a song. The history knows autoplay only by its name, REQUESTER in
- * eca_bot/player/autoplay.py. */
-export function addedBy(requester: string, isAutoplay = requester === "Autoplay"): string {
-  return isAutoplay ? "autoplay" : `ekleyen ${requester}`;
+/** The same in words, for screen readers: 90 -> "1 dakika 30 saniye". */
+export function lengthSaid(seconds: number): string {
+  const whole = Math.max(0, Math.floor(seconds));
+  const parts = [
+    [Math.floor(whole / 3600), "saat"],
+    [Math.floor(whole / 60) % 60, "dakika"],
+    [whole % 60, "saniye"],
+  ] as const;
+  const said = parts.filter(([count]) => count).map(([count, unit]) => `${count} ${unit}`);
+  return said.join(" ") || "0 saniye";
+}
+
+/** Who added a song, null if it was autoplay. The history knows that only by its name, REQUESTER
+ * in eca_bot/player/autoplay.py. */
+export function personOf(requester: string, isAutoplay = requester === "Autoplay"): string | null {
+  return isAutoplay ? null : requester;
+}
+
+/** Of the window. The page comes first: screen readers begin with it. */
+export function titleOf(page: string, song: string | undefined): string {
+  return [page, song, "ECA-BOT"].filter(Boolean).join(" - ");
 }
 
 /** The time of day, "22:43", where this browser is. `moment` is Date.now(). */
@@ -52,6 +69,11 @@ export function sizeOf(bytes: number): string {
 /** How long two songs overlap. */
 export function fadeOf(seconds: number): string {
   return seconds ? `${seconds} sn` : "kapalı";
+}
+
+/** The same for screen readers. */
+export function fadeSaid(seconds: number): string {
+  return seconds ? `${seconds} saniye` : "kapalı";
 }
 
 /** "bugün", "dün" or "25 Ara", where this browser is. `now` is now.today for a time that the bot

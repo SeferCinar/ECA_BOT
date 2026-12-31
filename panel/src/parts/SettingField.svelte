@@ -12,12 +12,14 @@
     hint?: string;
     /** The control needs a line of its own. */
     isWide?: boolean;
+    /** Shows what is saved in place of a text that was not. */
+    ondrop?: (field: Field<K>) => void;
     /** `about` is for aria-describedby. */
     control: Snippet<[{ field: Field<K>; id: string; name: string; about: string }]>;
   }
 
   /** A setting with its name, what changes it, and what became of the last change. */
-  let { key, hint = "", isWide = false, control }: Props = $props();
+  let { key, hint = "", isWide = false, ondrop, control }: Props = $props();
 
   const field = untrack(() => fieldOf(key));
   $effect(() => field.watch());
@@ -44,6 +46,15 @@
         <p class="failure" role="alert"><Text text={field.failure} /></p>
       {/if}
     </div>
+    {#if ondrop && field.unsaved !== null}
+      <!-- mousedown: the field would be left by it, and what is typed there sent. -->
+      <button
+        class="quiet"
+        data-drop
+        onmousedown={(event) => event.preventDefault()}
+        onclick={() => ondrop(field)}>Vazgeç</button
+      >
+    {/if}
   </div>
   <div class="control">{@render control({ field, id, name, about: `${id}-about` })}</div>
 </div>
@@ -84,7 +95,7 @@
     min-width: 0;
   }
 
-  @media (max-width: 759px) {
+  @media (max-width: 47.4375em) {
     .row {
       grid-template-columns: minmax(0, 1fr);
       padding: 10px 0;

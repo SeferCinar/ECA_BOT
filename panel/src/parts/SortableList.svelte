@@ -71,7 +71,7 @@
     transition: none;
   }
 
-  @media (max-width: 759px) {
+  @media (max-width: 47.4375em) {
     li {
       gap: 10px;
     }

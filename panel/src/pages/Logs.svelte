@@ -121,6 +121,11 @@
   </div>
   <FindField label="Loglarda ara" value={filter.q} least={2} onfind={(q) => choose({ q })} />
 
+  <!-- Without their number: it grows while somebody reads. -->
+  <p class="unseen" role="status">
+    {#if logbook.failure !== null}{:else if !logbook.isLoaded}Yükleniyor
+    {:else if entries.length}Kayıtlar yüklendi{:else}Kayıt yok{/if}
+  </p>
   {#if fresh}
     <div class="new"><button class="pill on" onclick={showNew}>{fresh} yeni</button></div>
   {/if}
@@ -155,7 +160,7 @@
   {:else if logbook.failure !== null}
     <Failure text={logbook.failure} onretry={() => logbook.again()} />
   {:else if !logbook.isLoaded}
-    <p role="status">Yükleniyor.</p>
+    <p aria-hidden="true">Yükleniyor.</p>
   {:else if isFiltered}
     <p>Bu süzgeçle kayıt bulunamadı. Başka bir düzey, konu ya da kelime dene.</p>
   {:else}

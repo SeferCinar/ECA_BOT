@@ -37,7 +37,7 @@
   }
 
   /* One line, or the queue below would be out of sight. */
-  @media (max-width: 759px) {
+  @media (max-width: 47.4375em) {
     .filters {
       flex-wrap: nowrap;
       margin-inline: calc(-1 * var(--edge));

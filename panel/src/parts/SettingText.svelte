@@ -19,6 +19,7 @@
   let { key, hint, unit, isLong = false, proposals = [] }: Props = $props();
 
   const draft = new Draft();
+  let input = $state<HTMLElement>();
   const bounds = $derived(settings.answer?.bounds[key]);
   const shownIn = (field: Field<Key>) => field.unsaved ?? `${field.value ?? ""}`;
 
@@ -33,36 +34,44 @@
 
   function press(event: KeyboardEvent, field: Field<Key>) {
     if (event.isComposing) return;
-    if (event.key === "Escape") {
-      draft.drop();
-      field.restore();
-    }
+    if (event.key === "Escape") drop(field);
     if (event.key !== "Enter" || (isLong && event.shiftKey)) return;
     event.preventDefault();
     save(field, field.unsaved);
   }
 
-  /** A field that is taken away gets its "blur" while it is still there: that is no wish. */
-  async function leave(input: HTMLElement, field: Field<Key>) {
+  function drop(field: Field<Key>) {
+    // The button for it goes away. On a phone the focus would open the keyboard: only if it had it.
+    if (document.activeElement?.matches("[data-drop]")) input?.focus();
+    draft.drop();
+    field.restore();
+  }
+
+  /** A field that is taken away gets its "blur" while it is still there: that is no wish. Nor is
+   * going to the button that drops the text. */
+  async function leave({ relatedTarget }: FocusEvent, field: Field<Key>) {
     await Promise.resolve();
-    if (input.isConnected) save(field);
+    const isDropping = relatedTarget instanceof Element && relatedTarget.matches("[data-drop]");
+    if (input?.isConnected && !isDropping) save(field);
   }
 </script>
 
-<SettingField {key} {hint} isWide={isLong}>
+<SettingField {key} {hint} isWide={isLong} ondrop={drop}>
   {#snippet control({ field, id, about })}
     {#if isLong}
       <textarea
+        bind:this={input}
         {...shared(id, about)}
         class="field"
         rows="2"
         value={draft.text ?? shownIn(field)}
         oninput={(event) => draft.type(event.currentTarget.value, shownIn(field))}
         onkeydown={(event) => press(event, field)}
-        onblur={(event) => leave(event.currentTarget, field)}
+        onblur={(event) => leave(event, field)}
       ></textarea>
     {:else}
       <input
+        bind:this={input}
         {...shared(id, about)}
         class={["field", unit && "number"]}
         inputmode={unit ? "numeric" : "text"}
@@ -72,7 +81,7 @@
         value={draft.text ?? shownIn(field)}
         oninput={(event) => draft.type(event.currentTarget.value, shownIn(field))}
         onkeydown={(event) => press(event, field)}
-        onblur={(event) => leave(event.currentTarget, field)}
+        onblur={(event) => leave(event, field)}
       />
       {#if unit}
         <span class="mute digits">
@@ -90,7 +99,7 @@
 
 <style>
   .number {
-    width: 76px;
+    width: 4.75rem;
     text-align: center;
   }
 

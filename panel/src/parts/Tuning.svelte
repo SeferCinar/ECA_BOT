@@ -1,6 +1,6 @@
 <script lang="ts">
   import { act } from "../lib/act";
-  import { fadeOf } from "../lib/format";
+  import { fadeOf, fadeSaid } from "../lib/format";
   import { live } from "../lib/live.svelte";
   import Slider from "./Slider.svelte";
 
@@ -16,7 +16,7 @@
         label="Şarkı geçişi"
         value={player.crossfade}
         max={live.boot?.max_crossfade ?? player.crossfade}
-        textOf={fadeOf}
+        textOf={fadeSaid}
         of={live.guild}
         onrelease={(seconds) => act("crossfade", { seconds })}
         bind:held
@@ -43,7 +43,7 @@
 
   .crossfade {
     display: grid;
-    grid-template-columns: auto 110px 44px;
+    grid-template-columns: auto 110px 2.75rem;
     gap: 10px;
     align-items: center;
   }

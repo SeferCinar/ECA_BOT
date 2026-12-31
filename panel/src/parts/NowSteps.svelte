@@ -114,7 +114,7 @@
 
   li {
     display: grid;
-    grid-template-columns: 76px minmax(0, 1fr);
+    grid-template-columns: 4.75rem minmax(0, 1fr);
     gap: 10px;
     padding: 3px 0;
     color: var(--mute);
@@ -136,7 +136,7 @@
     font-weight: 400;
   }
 
-  @media (max-width: 759px) {
+  @media (max-width: 47.4375em) {
     section {
       margin-top: 12px;
     }
