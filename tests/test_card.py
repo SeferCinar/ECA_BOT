@@ -424,6 +424,76 @@ async def test_card_that_cannot_be_deleted_loses_its_buttons(carded):
     assert new.requests.count("edit") == 1 and len(newer.messages) == 1
 
 
+# --- Music that nobody asked for in Discord ---
+
+
+@pytest.fixture
+async def fresh(rig, monkeypatch):
+    """The bot has just started, and no command was used yet."""
+    monkeypatch.setattr(card_manager, "MIN_INTERVAL", INTERVAL)
+    rig.manager = CardManager(rig.bot, rig.commands, rig.settings)
+    rig.manager.start()
+    yield rig
+    await rig.manager.stop()
+
+
+async def test_music_from_the_panel_has_a_card_in_the_chosen_channel(fresh, chosen):
+    rig = fresh
+    await rig.settings.set(GUILD, "card_channel", chosen.id)
+    await rig.play(song("A"))
+    await until(lambda: chosen.messages)
+    await quiet(rig)
+    (message,) = chosen.messages
+    assert message.shown["embed"].title == "A" and message.shown["components"]
+    assert rig.text.requests == []
+
+
+async def test_music_from_the_panel_waits_for_a_command_without_a_chosen_channel(fresh):
+    rig = fresh
+    await rig.play(song("A"))
+    rig.player.set_volume(5)
+    await quiet(rig)
+    assert rig.text.requests == []
+    rig.manager.offer(GUILD, rig.text)
+    await quiet(rig)
+    assert shown(rig).title == "A"
+
+
+async def test_no_card_as_long_as_nothing_plays(fresh, chosen):
+    rig = fresh
+    rig.player.restore([song("A"), song("B")])
+    await choose(rig, chosen.id)
+    rig.player.shuffle()
+    await quiet(rig)
+    rig.manager.offer(GUILD, rig.text)
+    await quiet(rig)
+    assert rig.text.requests == [] and chosen.requests == []
+
+
+async def test_card_does_not_come_back_after_leaving(fresh, chosen):
+    rig = fresh
+    await rig.settings.set(GUILD, "card_channel", chosen.id)
+    await rig.play(song("A"))
+    await until(lambda: chosen.messages)
+    await rig.player.detach()  # as /leave
+    await quiet(rig)
+    chosen.messages.clear()  # and somebody deletes what is left of it
+    chosen.requests.clear()
+    await choose(rig, chosen.id)
+    rig.player.set_volume(9)
+    await quiet(rig)
+    assert chosen.messages == [] and chosen.requests == []
+
+
+async def test_no_card_once_the_bot_stops(fresh, chosen):
+    rig = fresh
+    await rig.settings.set(GUILD, "card_channel", chosen.id)
+    await rig.manager.stop()
+    await rig.play(song("A"))
+    await quiet(rig)
+    assert chosen.requests == []
+
+
 # --- A channel of its own ---
 
 

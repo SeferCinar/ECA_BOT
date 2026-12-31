@@ -88,6 +88,9 @@ class CardManager:
             return
         card = self._cards.get(event.guild_id)
         if card is None:
+            # Nobody used a command yet, but the panel can start music too.
+            if self._running and event.kind == "player_changed":
+                self._card_of(event.guild_id).refresh()
             return
         if event.kind == "track_failed":
             card.failure = f"**{title_of(event.data['track'])}**: {event.message}"
