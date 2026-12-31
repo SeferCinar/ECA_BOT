@@ -1,28 +1,22 @@
 <script lang="ts" module>
-  const PAUSE = 150; // ms
-
-  let told = 0; // the last one that was shown
+  const PAUSE = 150; // ms until a screen reader knows a new place
 </script>
 
 <script lang="ts">
-  import { dismiss, toasts } from "../lib/toasts.svelte";
+  import { dismiss, markTold, toastsFor } from "../lib/toasts.svelte";
   import Icon from "./Icon.svelte";
   import Text from "./Text.svelte";
 
   /** In a dialog they are at the top: a sheet has its controls at the bottom. */
   let { atTop = false }: { atTop?: boolean } = $props();
 
-  // A dialog that opens or closes has a new place for them. Screen readers have to know it before
-  // something is added, and are not told again what was in the last one.
   let isKnown = $state(false);
   $effect(() => {
     const timer = setTimeout(() => (isKnown = true), PAUSE);
     return () => clearTimeout(timer);
   });
-  const shown = $derived(toasts.shown.filter(({ id }) => isKnown || id <= told));
-  $effect(() => {
-    told = Math.max(told, shown.at(-1)?.id ?? 0);
-  });
+  const shown = $derived(toastsFor(isKnown));
+  $effect(() => markTold(shown));
 </script>
 
 <!-- It is always there: screen readers only tell what is added to a place that they know. -->

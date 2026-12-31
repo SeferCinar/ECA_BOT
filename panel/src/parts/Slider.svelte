@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Hold } from "../lib/hold.svelte";
+  import { Steady } from "../lib/steady";
 
   interface Props {
     id?: string;
@@ -13,6 +14,8 @@
     /** What the value is about, for example the id of the song. If that is another one when the
      * slider is let go, nothing is sent. */
     of?: unknown;
+    /** The value goes on by itself. */
+    isRunning?: boolean;
     /** Called once, when the slider is let go. Until it is done the slider stays there. */
     onrelease: (value: number) => Promise<unknown>;
     /** Only to read: where it is while it is dragged, else null. */
@@ -28,6 +31,7 @@
     disabled = false,
     textOf,
     of,
+    isRunning = false,
     onrelease,
     held = $bindable(null),
   }: Props = $props();
@@ -44,6 +48,17 @@
   $effect.pre(() => {
     held = hold.value;
   });
+
+  let isFocused = $state(false);
+  $effect(() => {
+    if (disabled) isFocused = false; // there is no "blur" then
+  });
+  const steady = new Steady();
+  const told = $derived(
+    isRunning
+      ? steady.next(shown, { of, isHeld: hold.value !== null, hasFocus: isFocused })
+      : shown,
+  );
 
   function release() {
     byKey = false;
@@ -62,7 +77,7 @@
   {disabled}
   value={shown}
   aria-label={label}
-  aria-valuetext={textOf(shown)}
+  aria-valuetext={textOf(told)}
   style:--filled="{max > 0 ? (shown / max) * 100 : 0}%"
   oninput={(event) => hold.take(event.currentTarget.valueAsNumber)}
   onchange={() => byKey || release()}
@@ -70,7 +85,11 @@
   onkeyup={release}
   onpointerup={release}
   onpointercancel={release}
-  onblur={release}
+  onfocus={() => (isFocused = true)}
+  onblur={() => {
+    isFocused = false;
+    release();
+  }}
 />
 
 <style>

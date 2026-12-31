@@ -1,6 +1,7 @@
 <script lang="ts">
   import { positionAt } from "../lib/clock";
   import { act } from "../lib/act";
+  import { focusPage } from "../lib/focus";
   import { lengthOf } from "../lib/format";
   import { live } from "../lib/live.svelte";
   import { now } from "../lib/now.svelte";
@@ -28,7 +29,10 @@
   let isOpen = $state(false);
   // Else it would come back when a window gets narrow again, or a phone is turned.
   $effect(() => {
-    if (!screen.isPhone) isOpen = false;
+    if (screen.isPhone || !isOpen) return;
+    isOpen = false;
+    // It is gone already, and so is the button that opened it.
+    if (document.activeElement === document.body) focusPage();
   });
   // A link in it leads to another page.
   $effect(() => {

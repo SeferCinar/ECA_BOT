@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { kindIn } from "../lib/explore";
+  import { focusPage } from "../lib/focus";
   import { kindOf, listIn, Typing } from "../lib/input";
   import { live } from "../lib/live.svelte";
   import { go, hrefOf, route } from "../lib/route.svelte";
@@ -71,7 +72,7 @@
       input.focus();
     } else if (kind === "text") {
       search(wanted, false);
-      if (screen.isPhone) input.blur(); // the keyboard covers what was found
+      if (screen.isPhone) focusPage(); // the keyboard covers what was found
     } else if (kind === "list-link") {
       text = "";
       input.blur(); // to the list

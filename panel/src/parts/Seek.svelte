@@ -27,6 +27,7 @@
     disabled={!canSeek}
     textOf={lengthSaid}
     of={player?.current?.id}
+    isRunning
     onrelease={seek}
     bind:held
   />

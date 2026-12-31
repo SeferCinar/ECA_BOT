@@ -52,6 +52,9 @@
     <p class="mute" dir="auto">{guilds.find(({ id }) => id === live.guild)?.name}</p>
   {/if}
 
+  <p class="unseen" role="status">
+    {#if view}Ayarlar yüklendi{:else if hasGuild && settings.isOpen}Yükleniyor{/if}
+  </p>
   {#if !hasGuild}
     <p class="mute">
       {live.discord
@@ -61,7 +64,6 @@
   {:else if settings.failure !== null}
     <Failure text={settings.failure} onretry={() => settings.again()} />
   {:else if !view}
-    <p class="unseen" role="status">Yükleniyor</p>
     <Waiting of="songs" count={8} />
   {:else}
     <section aria-labelledby="playing">

@@ -16,10 +16,13 @@
   <button class="pill" onclick={() => (asks.source = {})}>YouTube listesi ekle</button>
 </div>
 
+<p class="unseen" role="status">
+  {#if lists.failure !== null}{:else if lists.isOpen}Yükleniyor
+  {:else if all.length}{all.length} liste{:else}Liste yok{/if}
+</p>
 {#if lists.failure !== null}
   <Failure text={lists.failure} onretry={() => lists.again()} />
 {:else if lists.isOpen}
-  <p class="unseen" role="status">Yükleniyor</p>
   <Waiting of="songs" count={4} />
 {:else if all.length}
   <ul>

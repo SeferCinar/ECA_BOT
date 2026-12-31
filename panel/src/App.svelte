@@ -1,11 +1,13 @@
 <script lang="ts">
   import { tick, untrack, type Component } from "svelte";
   import { upload } from "./lib/cookies.svelte";
+  import { landing } from "./lib/focus";
   import { titleOf } from "./lib/format";
   import { live } from "./lib/live.svelte";
   import { runClock } from "./lib/now.svelte";
+  import { nameNow } from "./lib/open";
   import { pressOnce } from "./lib/press";
-  import { PAGES, route, type Page } from "./lib/route.svelte";
+  import { route, type Page } from "./lib/route.svelte";
   import { screen } from "./lib/screen.svelte";
   import Collection from "./pages/Collection.svelte";
   import Explore from "./pages/Explore.svelte";
@@ -44,6 +46,7 @@
   $effect(() => upload.look()); // whatever page is open
 
   const Open = $derived(pages[route.page]);
+  const name = $derived(nameNow());
   const hasGuild = $derived(live.guild !== "0");
   let main: HTMLElement;
 
@@ -71,15 +74,11 @@
     void tick().then(() => land(place?.link));
   });
 
-  /** The keyboard and the screen reader go to the new page too: to the link that led away from it,
-   * else to its beginning, which says its name. */
   function land(link: string | null | undefined) {
-    const active = document.activeElement;
-    // Whoever types goes on typing, and what the page itself has chosen counts.
-    if (active !== main && active?.closest("main, form, dialog[open]")) return;
+    const target = landing(document.activeElement, main, link);
+    if (!target) return;
     main.blur(); // else nothing is told if it had the focus already
-    const from = link && main.querySelector<HTMLElement>(`a[href="${CSS.escape(link)}"]`);
-    (from || main).focus({ preventScroll: true });
+    target.focus({ preventScroll: true });
   }
 
   function skip(event: MouseEvent) {
@@ -91,7 +90,7 @@
 <svelte:window onkeydown={pressOnce} />
 
 <svelte:head>
-  <title>{titleOf(PAGES[route.page], live.player?.current?.track.title)}</title>
+  <title>{titleOf(name, live.player?.current?.track.title)}</title>
 </svelte:head>
 
 <Backdrop src={live.player?.current?.track.thumbnail ?? ""} />
@@ -106,7 +105,7 @@
     </div>
     <Alerts />
   </header>
-  <main bind:this={main} id="content" tabindex="-1" aria-label={PAGES[route.page]}>
+  <main bind:this={main} id="content" tabindex="-1" aria-label={name}>
     {#if hasGuild}
       {#key live.guild}
         <Open />

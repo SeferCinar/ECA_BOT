@@ -70,10 +70,13 @@
 {#if track?.artist}<p class="mute" dir="auto">{track.artist}</p>{/if}
 {#if link}<a href={link} target="_blank" rel="noreferrer">Kaynağını aç</a>{/if}
 
+<p class="unseen" role="status">
+  {#if op && stored.answer}Adımlar yüklendi{:else if op && stored.isOpen}Yükleniyor{/if}
+</p>
 {#if op && stored.failure !== null}
   <Failure text={stored.failure} onretry={() => stored.again()} />
 {:else if op && !stored.answer}
-  <p class="mute" role="status">Yükleniyor.</p>
+  <p class="mute" aria-hidden="true">Yükleniyor.</p>
 {:else if entries.length >= MOST}
   <p class="mute">Yalnızca son {MOST} adım.</p>
 {/if}

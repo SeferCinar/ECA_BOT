@@ -52,6 +52,10 @@ export function openCollection(ref: string): void {
   collection.ask(ref, () => get(live.path(`/explore/collection?${query}`)));
 }
 
+export function nameOf({ title }: Collection): string {
+  return title || "Adsız liste";
+}
+
 /** The first files as songs. Only their names are known. */
 export function songsOf(names: string[], most = MOST_FILES): Track[] {
   return names.slice(0, most).map((name) => ({

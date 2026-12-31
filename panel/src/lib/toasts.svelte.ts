@@ -13,6 +13,7 @@ const MOST = 3; // at a time
 
 let shown = $state.raw<Toast[]>([]);
 let last = 0;
+let told = 0; // the last one that was shown
 
 export const toasts = {
   get shown() {
@@ -29,6 +30,17 @@ export function say(text: string): void {
 export function fail(error: unknown): void {
   if (error instanceof SessionExpired) return; // the strip at the top tells it, and stays
   add(textOf(error), true);
+}
+
+/** Those for a place on the page. A dialog that opens or closes has a new one, and screen readers
+ * have to know it before something is added: until then it only has what was told already. */
+export function toastsFor(isKnown: boolean): Toast[] {
+  return shown.filter(({ id }) => isKnown || id <= told);
+}
+
+/** They have been shown. */
+export function markTold(toasts: Toast[]): void {
+  told = Math.max(told, toasts.at(-1)?.id ?? 0);
 }
 
 /** What went wrong with a request, in words for the page. */

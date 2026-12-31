@@ -28,12 +28,18 @@
   // deleted is there again.
   const known = $derived(knownList(name));
   const list = $derived(content ?? known);
+  const waiting = $derived(
+    known?.kind === "linked" ? "Şarkılar YouTube'dan geliyor." : "Şarkılar yükleniyor.",
+  );
   $effect(() => {
     if (songs.failure !== null || opened.isGone) openLists();
   });
   $effect(endQuestions);
 </script>
 
+<p class="unseen" role="status">
+  {#if opened.isGone}{:else if content}Liste yüklendi{:else if songs.isOpen}{waiting}{/if}
+</p>
 {#if opened.isGone}
   <h1>Liste silindi</h1>
   <p class="mute">“<bdi>{name}</bdi>” artık yok.</p>
@@ -47,9 +53,7 @@
   {#if songs.failure !== null}
     <Failure text={songs.failure} onretry={openAgain} />
   {:else if !content}
-    <p class="mute" role="status">
-      {known?.kind === "linked" ? "Şarkılar YouTube'dan geliyor." : "Şarkılar yükleniyor."}
-    </p>
+    <p class="mute" aria-hidden="true">{waiting}</p>
     <Waiting of="songs" count={8} />
   {:else if content.kind === "linked"}
     <SongList songs={content.songs} />

@@ -27,6 +27,9 @@
   <SearchResults {q} kind={kindIn(route.query)} />
 {:else}
   <h1>Keşfet</h1>
+  <p class="unseen" role="status">
+    {#if home.answer}Öneriler yüklendi{:else if home.isOpen}Yükleniyor{/if}
+  </p>
   {#if home.failure !== null}
     <Failure text={home.failure} onretry={() => home.again()} />
   {:else if home.answer}
@@ -39,7 +42,7 @@
     {/each}
   {:else}
     <section>
-      <h2 class="wait"><span role="status">Yükleniyor</span></h2>
+      <h2 class="wait">Yükleniyor</h2>
       <Waiting of="songs" count={16} isShelf />
     </section>
     <section>
