@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from datetime import UTC, datetime
 
 import disnake
 import pytest
@@ -15,6 +16,7 @@ OPTIONS = {
     "leave": ["minutes", "channel", "message", "silent"],
     "card": ["channel"],
     "alerts": ["channel", "user"],
+    "recaps": ["channel", "weekly", "monthly", "time"],
     "timezone": ["name"],
 }
 
@@ -247,6 +249,36 @@ async def test_alerts_sets_both(rig):
     inter = await rig.configure("alerts", channel=rig.chosen)
     assert "<#90>" in inter.text and "kimse" in inter.text
     assert saved(rig) == {"alert_channel": 90, "alert_user": None}
+
+
+async def test_recaps_tells_the_next_dates(rig, monkeypatch):
+    now = datetime(2026, 12, 16, 12, tzinfo=UTC).timestamp()
+    monkeypatch.setattr(rig.recaps, "_clock", lambda: now)
+    inter = await rig.configure("recaps", channel=rig.chosen, time="9:30")
+    assert is_private(inter)
+    assert saved(rig) == {"recap_channel": 90, "recap_time": "09:30"}
+    sunday = int(datetime(2026, 12, 20, 6, 30, tzinfo=UTC).timestamp())
+    first = int(datetime(2027, 1, 1, 6, 30, tzinfo=UTC).timestamp())
+    assert f"<t:{sunday}:F>" in inter.text and f"<t:{first}:F>" in inter.text
+    assert "<#90>" in inter.text
+    inter = await rig.configure("recaps", weekly="off")
+    assert "Haftalık özet: kapalı" in inter.text and f"<t:{first}:F>" in inter.text
+    assert saved(rig) == {"recap_channel": 90, "recap_time": "09:30", "weekly_recap": False}
+
+
+async def test_recaps_without_a_channel(rig):
+    assert "Kanal seçilmedi" in (await rig.configure("recaps", monthly="on", weekly="off")).text
+
+
+@pytest.mark.parametrize("args", [{}, {"time": "25:00"}, {"time": "akşam", "weekly": "off"}])
+async def test_refused_recaps_change_nothing(rig, args):
+    assert is_refused(await rig.configure("recaps", **args)) and saved(rig) == {}
+
+
+async def test_recaps_need_embeds(rig):
+    rig.chosen.permissions = lacking("embed_links")
+    inter = await rig.configure("recaps", channel=rig.chosen)
+    assert is_refused(inter) and "bağlantı yerleştirme" in inter.text and saved(rig) == {}
 
 
 async def test_timezone(rig):

@@ -22,6 +22,7 @@ from eca_bot.core.blocks import Blocks
 from eca_bot.core.commands import Commands
 from eca_bot.core.favorites import Favorites
 from eca_bot.core.playlists import Playlists
+from eca_bot.core.recaps import Recaps
 from eca_bot.core.settings import Settings
 from eca_bot.core.suggestions import Suggestions
 from eca_bot.discord_ui import channels
@@ -86,7 +87,8 @@ class DiscordRig(Rig):
             self.suggestions,
         )
         self.health = SimpleNamespace(problem=None, since=None)
-        self.settings_cog = SettingsCog(self.commands, self.settings, self.health)
+        self.recaps = Recaps(self.commands, None, self.settings, None, None, lambda: [GUILD])
+        self.settings_cog = SettingsCog(self.commands, self.settings, self.health, self.recaps)
         self.library_cog = LibraryCog(
             self.commands, self.settings, None, None, None, self.cog.cards, self.cog.notices
         )

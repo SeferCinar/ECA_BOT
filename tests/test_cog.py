@@ -26,7 +26,7 @@ COMMANDS = (
     "join leave play search skip previous stop pause resume queue nowplaying seek loop "
     "filter crossfade volume remove clear shuffle autoplay logs help"
 ).split()
-SETTINGS = "show normalize leave card alerts timezone".split()
+SETTINGS = "show normalize leave card alerts recaps timezone".split()
 
 
 @pytest.fixture

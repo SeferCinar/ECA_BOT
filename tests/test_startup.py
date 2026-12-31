@@ -660,6 +660,17 @@ async def test_notices_learn_that_discord_is_back(program, monkeypatch, news):
     assert await program.end() == 0
 
 
+async def test_recaps_end_with_the_bot(program, monkeypatch, caplog):
+    program.bot = OfflineBot()
+    program.start()
+    await program.ready()
+    recapping = program.app._recapping
+    assert not recapping.done()
+    assert await program.end() == 0
+    assert recapping.cancelled()
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR], caplog.text
+
+
 async def test_shutdown_during_a_check(program, monkeypatch, caplog):
     monkeypatch.setattr(health, "FIRST_CHECK", 0)
     monkeypatch.setenv("ECA_TEST_CHECK", "hang")

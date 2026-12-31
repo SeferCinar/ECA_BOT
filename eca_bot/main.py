@@ -25,6 +25,7 @@ from eca_bot.core.favorites import Favorites
 from eca_bot.core.keeper import Keeper
 from eca_bot.core.lyrics import LyricsFinder
 from eca_bot.core.playlists import Playlists
+from eca_bot.core.recaps import Recaps
 from eca_bot.core.redact import redact
 from eca_bot.core.settings import Settings
 from eca_bot.core.sources import Sources
@@ -37,6 +38,7 @@ from eca_bot.discord_ui.idle import IdleWatcher
 from eca_bot.discord_ui.library_cog import LibraryCog
 from eca_bot.discord_ui.panel import PanelDiscord
 from eca_bot.discord_ui.presence import Presence
+from eca_bot.discord_ui.recap_post import RecapPoster
 from eca_bot.discord_ui.replies import DISCORD_ERRORS
 from eca_bot.discord_ui.returning import Returner
 from eca_bot.discord_ui.settings_cog import SettingsCog
@@ -113,6 +115,7 @@ class App:
         self._ticking: asyncio.Task | None = None
         self._watching: asyncio.Task | None = None  # over YouTube
         self._importing: asyncio.Task | None = None  # the data of v1
+        self._recapping: asyncio.Task | None = None  # every week and month
         self._connecting = False
 
     async def run(
@@ -213,13 +216,23 @@ class App:
         self.idle = IdleWatcher(self.bot, self.commands, settings, self.cog.notices)
         self.presence = Presence(self.bot, self.commands)
         self.presence.start()
-        self.bot.add_cog(SettingsCog(self.commands, settings, self.health))
+        stats = Stats(self.database)
+        self.recaps = Recaps(
+            self.commands,
+            stats,
+            settings,
+            Meta(self.database),
+            RecapPoster(self.bot, settings),
+            lambda: [guild.id for guild in self.bot.guilds],
+        )
+        self._recapping = asyncio.create_task(self._send_recaps())
+        self.bot.add_cog(SettingsCog(self.commands, settings, self.health, self.recaps))
         self.bot.add_cog(
             LibraryCog(
                 self.commands,
                 settings,
                 history,
-                Stats(self.database),
+                stats,
                 playlists,
                 self.cog.cards,
                 self.cog.notices,
@@ -261,6 +274,10 @@ class App:
     async def _watch_youtube(self) -> None:
         await self._was_ready.wait()  # before that nobody could be told anything
         await self.health.run()
+
+    async def _send_recaps(self) -> None:
+        await self._was_ready.wait()  # before that the servers are not known
+        await self.recaps.run()
 
     async def _import_v1(self, library: Library) -> None:
         """Has something to do only if there is data that no earlier start has imported."""
@@ -392,7 +409,7 @@ class App:
             if part is not None:
                 part.stop()
         stop_look_ups()
-        for task in (self._ticking, self._watching, self._importing):
+        for task in (self._ticking, self._watching, self._importing, self._recapping):
             if task is not None:
                 task.cancel()
         for name, part, close in (

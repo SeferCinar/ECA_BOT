@@ -11,6 +11,7 @@ from disnake.ext import commands as ext
 
 from eca_bot.core.commands import Commands
 from eca_bot.core.errors import UserError
+from eca_bot.core.recaps import Recaps
 from eca_bot.core.settings import (
     GUILD_SETTINGS,
     MAX_LEAVE_AFTER,
@@ -25,6 +26,8 @@ from eca_bot.discord_ui.text import safe
 from eca_bot.youtube.health import Health
 
 SUGGESTIONS = 25  # Discord takes no more
+
+_ON_OFF = {"aç": "on", "kapat": "off"}
 
 
 @cache
@@ -41,10 +44,13 @@ class SettingsCog(
     often one that only the admins see.
     """
 
-    def __init__(self, commands: Commands, settings: Settings, health: Health) -> None:
+    def __init__(
+        self, commands: Commands, settings: Settings, health: Health, recaps: Recaps
+    ) -> None:
         self._commands = commands
         self._settings = settings
         self._health = health
+        self._recaps = recaps
 
     async def cog_slash_command_error(
         self, inter: disnake.ApplicationCommandInteraction, error: Exception
@@ -177,6 +183,46 @@ class SettingsCog(
         where = "son komutun yazıldığı kanala" if channel is None else f"<#{channel.id}> kanalına"
         who = "kimse etiketlenmeyecek" if user is None else f"<@{user.id}> etiketlenecek"
         await answer(inter, f"🔔 Uyarılar bundan sonra {where} yazılacak, {who}.")
+
+    @settings.sub_command(description="Haftalık ve aylık özetler (vermediğin seçenek değişmez)")
+    async def recaps(
+        self,
+        inter: disnake.ApplicationCommandInteraction,
+        channel: disnake.TextChannel | None = ext.Param(
+            default=None, description="Özetlerin yazılacağı kanal"
+        ),
+        weekly: str | None = ext.Param(default=None, choices=_ON_OFF, description="Haftalık özet"),
+        monthly: str | None = ext.Param(default=None, choices=_ON_OFF, description="Aylık özet"),
+        time: str | None = ext.Param(
+            default=None, max_length=5, description="Saati, örnek: 21:00. Günlerini panelden seç"
+        ),
+    ):
+        given = {
+            "recap_channel": None if channel is None else channel.id,
+            "weekly_recap": None if weekly is None else weekly == "on",
+            "monthly_recap": None if monthly is None else monthly == "on",
+            "recap_time": None if time is None else time.strip().rjust(5, "0"),
+        }
+        values = {key: value for key, value in given.items() if value is not None}
+        with self._checking(inter):
+            if not values:
+                raise UserError(
+                    "❌ Neyi değiştireyim? `channel`, `weekly`, `monthly` ya da `time` seç."
+                )
+        await self._change(inter, values, channel, embeds=True)
+        await answer(inter, self._recaps_text(inter.guild_id))
+
+    def _recaps_text(self, guild_id: int) -> str:
+        lines = []
+        for kind, name in (("weekly", "📅 Haftalık özet"), ("monthly", "🗓️ Aylık özet")):
+            due = self._recaps.next_due(guild_id, kind)
+            lines.append(f"{name}: " + ("kapalı" if due is None else f"<t:{int(due)}:F>"))
+        channel_id = self._settings.get(guild_id, "recap_channel")
+        if channel_id is None:
+            lines.append("🔕 Kanal seçilmedi, bu yüzden gönderilemez. `channel` ile seç.")
+        else:
+            lines.append(f"📬 Kanal: <#{channel_id}>")
+        return "\n".join(lines)
 
     @settings.sub_command(description="Saat dilimi")
     async def timezone(
