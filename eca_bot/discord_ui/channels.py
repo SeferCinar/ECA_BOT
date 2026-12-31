@@ -9,7 +9,7 @@ import disnake
 
 from eca_bot.core.commands import Commands
 from eca_bot.core.errors import UserError
-from eca_bot.core.settings import Settings
+from eca_bot.core.settings import EMBED_CHANNELS, Settings
 from eca_bot.discord_ui.text import safe
 from eca_bot.discord_ui.voice import GuildVoiceClient, VoiceOutput, release
 from eca_bot.player.interfaces import State
@@ -277,7 +277,7 @@ def chosen_channel(
     guild = bot.get_guild(guild_id)
     if guild is None:
         return None
-    return text_channel(guild, settings.get(guild_id, key), embeds=key == "card_channel")
+    return text_channel(guild, settings.get(guild_id, key), embeds=key in EMBED_CHANNELS)
 
 
 def require_writable(channel: disnake.TextChannel, *, embeds: bool = False) -> None:

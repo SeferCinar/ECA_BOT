@@ -32,6 +32,12 @@ OTHERS = {
     "card_channel": 12,
     "alert_channel": 13,
     "alert_user": 14,
+    "recap_channel": 15,
+    "recap_time": "09:05",
+    "weekly_recap": False,
+    "weekly_day": 0,
+    "monthly_recap": False,
+    "monthly_day": 28,
     "timezone": "Europe/Berlin",
     "log_days": 90,
 }
@@ -510,3 +516,29 @@ async def test_unreadable_table_means_defaults(store, caplog):
     store.error = None
     await bot.do("volume", level=50)
     assert store.saved[GUILD]["volume"] == 50
+
+
+def test_recap_settings():
+    defaults = {key: SETTINGS[key].default for key in SETTINGS if "recap" in key or "_day" in key}
+    assert defaults == {
+        "recap_channel": None,
+        "recap_time": "21:00",
+        "weekly_recap": True,
+        "weekly_day": 6,
+        "monthly_recap": True,
+        "monthly_day": 1,
+        "log_days": 14,
+    }
+    for key, good, bad in (
+        (
+            "recap_time",
+            ("00:00", "23:59"),
+            ("24:00", "9:5", "09:60", "9:05", "09:05\n", "٠٩:٠٥", 9),
+        ),
+        ("weekly_day", (0, 6), (-1, 7, True, "1", None)),
+        ("monthly_day", (1, 28), (0, 29, True)),
+        ("weekly_recap", (True, False), (1, None)),
+        ("monthly_recap", (True, False), (0, "on")),
+    ):
+        assert all(SETTINGS[key].fits(value) for value in good), key
+        assert not any(SETTINGS[key].fits(value) for value in bad), key

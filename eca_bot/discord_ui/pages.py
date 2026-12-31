@@ -12,7 +12,7 @@ from eca_bot.core.commands import Added
 from eca_bot.core.events import Event
 from eca_bot.core.playlists import LIMIT, Imported, Played
 from eca_bot.core.settings import GUILD_SETTINGS
-from eca_bot.core.texts import format_time
+from eca_bot.core.texts import WEEKDAYS, format_time, hours_and_minutes
 from eca_bot.core.tracks import public_address
 from eca_bot.discord_ui.text import clip, plain_title, safe, title_of
 from eca_bot.model import Track
@@ -218,7 +218,7 @@ def stats_embed(summary: Summary, title: str) -> disnake.Embed:
     embed = disnake.Embed(
         title=title,
         description=(
-            f"🎵 **{summary.plays}** şarkı · 🎧 **{_listened(summary.listened)}** dinleme"
+            f"🎵 **{summary.plays}** şarkı · 🎧 **{hours_and_minutes(summary.listened)}** dinleme"
         ),
         color=disnake.Color.blurple(),
     )
@@ -266,12 +266,6 @@ def _linked_title(track: Track) -> str:
     return title_of(track, 80, 150)
 
 
-def _listened(seconds: float) -> str:
-    """3725 -> "1 sa 2 dk"."""
-    hours, minutes = divmod(int(seconds) // 60, 60)
-    return f"{hours} sa {minutes} dk" if hours else f"{minutes} dk"
-
-
 def _line(track: Track, requester_name: str) -> str:
     return f"{_song(track)} · {safe(requester_name, 40) or 'Bilinmiyor'}"
 
@@ -304,6 +298,13 @@ def _channel(empty: str) -> Callable[[int | None], str]:
     return lambda channel_id: empty if channel_id is None else f"<#{channel_id}>"
 
 
+def _ending(day: int) -> str:
+    """What Turkish adds to the number of a day: 1'i, 20'si."""
+    if day == 10:
+        return "u"
+    return ("si", "i", "si", "ü", "ü", "i", "sı", "si", "i", "u")[day % 10]
+
+
 # How the value of each setting reads.
 _SETTING_VALUES: dict[str, Callable[[Any], str]] = {
     "volume": lambda level: f"%{level}",
@@ -318,7 +319,13 @@ _SETTING_VALUES: dict[str, Callable[[Any], str]] = {
     "card_channel": _channel(_LAST_CHANNEL),
     "alert_channel": _channel(_LAST_CHANNEL),
     "alert_user": lambda user_id: "kimse" if user_id is None else f"<@{user_id}>",
+    "recap_channel": _channel("yok, özet gönderilmez"),
     "timezone": lambda name: f"`{name}`",
+}
+# When each recap comes, which settings say that, and how it reads.
+_RECAPS: dict[str, tuple[str, Callable[[int], str]]] = {
+    "weekly_recap": ("weekly_day", lambda day: WEEKDAYS[day]),
+    "monthly_recap": ("monthly_day", lambda day: f"Her ayın {day}'{_ending(day)}"),
 }
 
 
@@ -335,8 +342,19 @@ def settings_embed(
     """`values` has all of GUILD_SETTINGS. `problem` is that with YouTube."""
     lines = []
     for key, setting in GUILD_SETTINGS.items():
-        default = " (varsayılan)" if values[key] == setting.default else ""
-        lines.append(f"**{setting.name}:** {_SETTING_VALUES[key](values[key])}{default}")
+        about = [key]
+        if key in _RECAPS:
+            day, day_name = _RECAPS[key]
+            text = "kapalı"
+            if values[key]:
+                about += [day, "recap_time"]
+                text = f"{day_name(values[day])} {values['recap_time']}"
+        elif key in _SETTING_VALUES:
+            text = _SETTING_VALUES[key](values[key])
+        else:  # told with a recap
+            continue
+        is_default = all(values[name] == GUILD_SETTINGS[name].default for name in about)
+        lines.append(f"**{setting.name}:** {text}{' (varsayılan)' if is_default else ''}")
     youtube = "bilinen bir sorun yok"
     if problem is not None:
         youtube = f"{_YOUTUBE_PROBLEMS[problem]} (<t:{int(since)}:R>)"

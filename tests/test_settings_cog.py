@@ -82,9 +82,11 @@ async def test_show_lists_every_setting(rig):
     inter = await rig.configure("show")
     assert is_private(inter)
     *lines, youtube = inter.last["embed"].description.splitlines()
-    assert len(lines) == len(GUILD_SETTINGS) and youtube.startswith("**YouTube:**")
+    # When the recaps come is told in the line of each.
+    assert len(lines) == len(GUILD_SETTINGS) - 3 and youtube.startswith("**YouTube:**")
     assert all(line.startswith("**") and line.endswith("(varsayılan)") for line in lines)
     assert "**Ses seviyesi:** %50 (varsayılan)" in lines
+    assert "**Haftalık özet:** Pazar 21:00 (varsayılan)" in lines
     assert rig.events == []  # nothing was changed
 
 
@@ -102,6 +104,12 @@ async def test_show_tells_the_values(rig):
         "card_channel": 80,
         "alert_channel": 90,
         "alert_user": 7,
+        "recap_channel": 90,
+        "recap_time": "09:30",
+        "weekly_recap": False,
+        "weekly_day": 0,
+        "monthly_recap": False,
+        "monthly_day": 28,
         "timezone": "America/New_York",
     }
     assert set(values) == set(GUILD_SETTINGS)
@@ -120,7 +128,31 @@ async def test_show_tells_the_values(rig):
         "hiç",
         "<#90>",
     ]
-    assert list(shown.values())[-5:-1] == ["<#80>", "<#90>", "<@7>", "`America/New_York`"]
+    assert list(shown.values())[9:-1] == [
+        "<#80>",
+        "<#90>",
+        "<@7>",
+        "<#90>",
+        "kapalı",
+        "kapalı",
+        "`America/New_York`",
+    ]
+
+
+async def test_show_names_the_day_of_the_recap(rig):
+    async def lines():
+        text = (await rig.configure("show")).last["embed"].description
+        return [line for line in text.splitlines() if "özet:" in line]
+
+    assert await lines() == [
+        "**Haftalık özet:** Pazar 21:00 (varsayılan)",
+        "**Aylık özet:** Her ayın 1'i 21:00 (varsayılan)",
+    ]
+    await rig.settings.set_all(GUILD, {"recap_time": "09:30", "weekly_day": 0, "monthly_day": 20})
+    assert await lines() == [
+        "**Haftalık özet:** Pazartesi 09:30",
+        "**Aylık özet:** Her ayın 20'si 09:30",
+    ]
 
 
 # --- Changes ---

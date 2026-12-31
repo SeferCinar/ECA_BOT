@@ -3,6 +3,7 @@ they are now."""
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -24,6 +25,12 @@ BOT = 0  # stands for a guild where something is about the whole bot; it never h
 MAX_LEAVE_AFTER = 120  # minutes
 MAX_LEAVE_MESSAGE = 500  # characters
 MIN_LOG_DAYS, MAX_LOG_DAYS = 1, 90
+MAX_MONTHLY_DAY = 28  # every month has it
+
+# The chosen channels that get embeds, for which the bot needs one more right.
+EMBED_CHANNELS = ("card_channel", "recap_channel")
+
+_TIME_OF_DAY = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +60,10 @@ def _is_filter_or_none(value: Any) -> bool:
 
 def _is_message(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip()) and len(value) <= MAX_LEAVE_MESSAGE
+
+
+def _is_time_of_day(value: Any) -> bool:
+    return isinstance(value, str) and _TIME_OF_DAY.fullmatch(value) is not None
 
 
 def _is_timezone(value: Any) -> bool:
@@ -109,6 +120,27 @@ SETTINGS = {
     "card_channel": Setting("Kartın kanalı", None, _is_id_or_none, _CHANNEL),
     "alert_channel": Setting("Uyarı kanalı", None, _is_id_or_none, _CHANNEL),
     "alert_user": Setting("Uyarıda etiketlenen", None, _is_id_or_none, "❌ Geçersiz kullanıcı!"),
+    "recap_channel": Setting("Özetlerin kanalı", None, _is_id_or_none, _CHANNEL),
+    "recap_time": Setting(
+        "Özetlerin saati",
+        "21:00",
+        _is_time_of_day,
+        "❌ Geçersiz saat! 00:00 ile 23:59 arasında olmalı, örnek: `21:00`",
+    ),
+    "weekly_recap": Setting("Haftalık özet", True, _is_switch, _SWITCH),
+    "weekly_day": Setting(
+        "Haftalık özetin günü",
+        6,  # Sunday; Monday is 0
+        _up_to(6),
+        "❌ Haftanın günü 0 (pazartesi) ile 6 (pazar) arasında olmalı!",
+    ),
+    "monthly_recap": Setting("Aylık özet", True, _is_switch, _SWITCH),
+    "monthly_day": Setting(
+        "Aylık özetin günü",
+        1,
+        _up_to(MAX_MONTHLY_DAY, 1),
+        f"❌ Ayın günü 1-{MAX_MONTHLY_DAY} arasında olmalı!",
+    ),
     "timezone": Setting(
         "Saat dilimi",
         "Europe/Istanbul",

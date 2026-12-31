@@ -18,6 +18,17 @@ _SELECTOR = re.compile("[\u180b-\u180d\u180f\ufe00-\ufe0f\U000e0100-\U000e01ef]"
 _JOINERS = re.compile("[\u200c\u200d\U000e0020-\U000e007f]")
 
 
+# Not from `locale`: which ones there are depends on the machine.
+MONTHS = ("Ocak Şubat Mart Nisan Mayıs Haziran Temmuz Ağustos Eylül Ekim Kasım Aralık").split()
+WEEKDAYS = "Pazartesi Salı Çarşamba Perşembe Cuma Cumartesi Pazar".split()
+
+
+def hours_and_minutes(seconds: float) -> str:
+    """3725 -> "1 sa 2 dk"."""
+    hours, minutes = divmod(int(seconds) // 60, 60)
+    return f"{hours} sa {minutes} dk" if hours else f"{minutes} dk"
+
+
 def format_time(seconds: float) -> str:
     """90 -> "1:30", 3723 -> "1:02:03"."""
     hours, rest = divmod(max(0, int(seconds)), 3600)

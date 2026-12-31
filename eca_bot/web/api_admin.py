@@ -9,9 +9,11 @@ from eca_bot.core.commands import PLAYBACK
 from eca_bot.core.errors import UserError
 from eca_bot.core.settings import (
     BOT,
+    EMBED_CHANNELS,
     MAX_LEAVE_AFTER,
     MAX_LEAVE_MESSAGE,
     MAX_LOG_DAYS,
+    MAX_MONTHLY_DAY,
     MIN_LOG_DAYS,
     SETTINGS,
     check,
@@ -31,9 +33,11 @@ _BOUNDS = {
     "crossfade": (0, MAX_CROSSFADE),
     "leave_after": (0, MAX_LEAVE_AFTER),
     "leave_message": (1, MAX_LEAVE_MESSAGE),
+    "weekly_day": (0, 6),
+    "monthly_day": (1, MAX_MONTHLY_DAY),
     "log_days": (MIN_LOG_DAYS, MAX_LOG_DAYS),
 }
-_CHANNELS = ("leave_channel", "card_channel", "alert_channel")
+_CHANNELS = ("leave_channel", "card_channel", "alert_channel", "recap_channel")
 _IDS = (*_CHANNELS, "alert_user")  # as text, like all ids
 
 # Chosen by the panel for each upload. It comes back in the events about it.
@@ -91,7 +95,7 @@ async def _change_settings(request: web.Request) -> web.Response:
         values = {key: _value_in(given, key) for key in given}
         for key in _CHANNELS:
             if values.get(key) is not None:
-                embeds = key == "card_channel"
+                embeds = key in EMBED_CHANNELS
                 parts.discord.require_writable(guild_id, values[key], embeds=embeds)
 
     others = {key: value for key, value in values.items() if key not in PLAYBACK}

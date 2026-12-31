@@ -161,6 +161,8 @@ async def test_settings_are_shown(site):
         "crossfade": {"min": 0, "max": 12},
         "leave_after": {"min": 0, "max": 120},
         "leave_message": {"min": 1, "max": 500},
+        "weekly_day": {"min": 0, "max": 6},
+        "monthly_day": {"min": 1, "max": 28},
         "log_days": {"min": 1, "max": 90},
     }
     assert answer["text_channels"][:2] == [
@@ -171,7 +173,9 @@ async def test_settings_are_shown(site):
     assert (await site.get("settings", guild=9))[0] == 404
 
 
-@pytest.mark.parametrize("key", ["volume", "crossfade", "leave_after", "log_days"])
+@pytest.mark.parametrize(
+    "key", ["volume", "crossfade", "leave_after", "weekly_day", "monthly_day", "log_days"]
+)
 async def test_bounds_are_those_that_are_checked(site, key):
     bounds = (await site.get("settings"))[1]["bounds"][key]
     fits = SETTINGS[key].fits
