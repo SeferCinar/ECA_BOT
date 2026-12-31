@@ -203,7 +203,9 @@ async def test_position_is_told_again_while_a_song_plays(site, monkeypatch):
     await site.rig.play(song("A"))
     await watcher.rest("player")
     site.rig.deck.play(60)
-    assert (await watcher.next("player"))["position"] == 60
+    # One from before that can still be on its way.
+    await until(lambda: any(told["position"] == 60 for told in watcher.of("player")))
+    watcher.got.clear()
     assert (await watcher.next("player"))["position"] == 60  # also if it stands still
     site.rig.player.pause()
     await until(lambda: watcher.of("player")[-1:] and watcher.got[-1]["state"] == "paused")
