@@ -253,6 +253,9 @@ export interface Stats {
   unit: "day" | "month";
 }
 
+/** `none` says that the song has none. */
+export type Lyrics = { text: string; source: string } | { none: string };
+
 /** Of a week or a month, in plain text. */
 export interface Recap {
   title: string;

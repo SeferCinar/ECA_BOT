@@ -1,5 +1,6 @@
 <script lang="ts">
   import { live } from "../lib/live.svelte";
+  import { lyrics } from "../lib/lyrics.svelte";
   import { marks, setFavorite } from "../lib/marks.svelte";
   import { hrefOf } from "../lib/route.svelte";
   import { screen } from "../lib/screen.svelte";
@@ -9,6 +10,7 @@
   import Cover from "../parts/Cover.svelte";
   import Filters from "../parts/Filters.svelte";
   import Icon from "../parts/Icon.svelte";
+  import Lyrics from "../parts/Lyrics.svelte";
   import Menu from "../parts/Menu.svelte";
   import NowSteps from "../parts/NowSteps.svelte";
   import Tuning from "../parts/Tuning.svelte";
@@ -38,6 +40,11 @@
             <p class="mute">{(player && STATES[player.state]) ?? ""}</p>
           </div>
           <div class="buttons">
+            <button
+              class={["pill", lyrics.isOpen && "on"]}
+              aria-expanded={lyrics.isOpen}
+              onclick={() => lyrics.toggle()}>Sözler</button
+            >
             <button
               class="icon"
               aria-label="Ortak favori"
@@ -77,6 +84,7 @@
     <Voice />
   </div>
 {/if}
+{#if track && lyrics.isOpen}<Lyrics {track} />{/if}
 <NowSteps isShort={screen.isPhone} />
 
 <style>
@@ -114,6 +122,7 @@
 
   .buttons {
     display: flex;
+    align-items: center;
     flex: none;
   }
 

@@ -24,6 +24,10 @@ _FAILED = "❌ Sözler şu an alınamadı, birazdan tekrar dene."
 _YOUTUBE = "yt:"
 
 
+class NoLyrics(UserError):
+    """The song surely has none, asking again leads to the same."""
+
+
 class LyricsFinder:
     def __init__(self, youtube: YouTube, ask: Callable[[str, str], Awaitable[list[Any]]]) -> None:
         """`ask` is lrclib.ask()."""
@@ -34,10 +38,10 @@ class LyricsFinder:
         )
 
     async def of(self, track: Track) -> Lyrics:
-        """Raises a UserError if there are none or if they could not be asked for."""
+        """Raises NoLyrics, or another UserError if they could not be asked for."""
         lyrics = await self._answers.get(track.key, lambda: self._look(track))
         if lyrics is None:
-            raise UserError(_NONE)
+            raise NoLyrics(_NONE)
         return lyrics
 
     async def _look(self, track: Track) -> Lyrics | None:

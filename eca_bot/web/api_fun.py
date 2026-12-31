@@ -9,6 +9,7 @@ from aiohttp import web
 
 from eca_bot.core.answers import Answers
 from eca_bot.core.errors import UserError
+from eca_bot.core.lyrics import NoLyrics
 from eca_bot.core.recaps import KINDS
 from eca_bot.core.tracks import public_key, raw_title
 from eca_bot.model import Actor, Track
@@ -178,5 +179,8 @@ async def _lyrics(request: web.Request) -> web.Response:
     guild_of(request)
     parts = request.app[PARTS]
     track = await find_track(parts.catalog, request.query.get("key", ""))
-    lyrics = await parts.lyrics.of(track)
+    try:
+        lyrics = await parts.lyrics.of(track)
+    except NoLyrics as error:
+        return web.json_response({"none": str(error)})
     return web.json_response({"text": lyrics.text, "source": lyrics.source})

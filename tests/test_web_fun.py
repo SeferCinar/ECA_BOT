@@ -13,8 +13,8 @@ from test_web_library import GUILD, ID, SIGNED
 from test_web_library import Site as LibrarySite
 
 from eca_bot.core.blocks import Blocks
-from eca_bot.core.errors import UserError
 from eca_bot.core.favorites import Favorites
+from eca_bot.core.lyrics import NoLyrics
 from eca_bot.core.recaps import Recaps
 from eca_bot.model import Actor, Requester, Track
 from eca_bot.storage.marks import SHARED, MarkStore
@@ -65,7 +65,7 @@ class Site(LibrarySite):
     async def _lyrics(self, track):
         self.asked.append(track.key)
         if track.title == "Enstrümantal":
-            raise UserError("🔍 yok")
+            raise NoLyrics("🔍 yok")
         return Lyrics("la la\nla", "Kaynak")
 
     def show(self, *tracks):
@@ -268,7 +268,7 @@ async def test_lyrics(site):
     site.show(named("A"), named("Enstrümantal"))
     status, answer = await site.get("lyrics", key="yt:A")
     assert (status, answer) == (200, {"text": "la la\nla", "source": "Kaynak"})
-    assert await site.get("lyrics", key="yt:Enstrümantal") == (400, {"error": "🔍 yok"})
+    assert await site.get("lyrics", key="yt:Enstrümantal") == (200, {"none": "🔍 yok"})
     assert not [event for event in site.rig.events if event.kind == "command"]
 
 
