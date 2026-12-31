@@ -3,7 +3,7 @@
   import { inputOf, settings, type Field } from "../lib/settings.svelte";
   import SettingField from "./SettingField.svelte";
 
-  type Key = "leave_after" | "log_days" | "timezone" | "leave_message";
+  type Key = "leave_after" | "log_days" | "timezone" | "leave_message" | "recap_time";
 
   interface Props {
     key: Key;
@@ -12,11 +12,13 @@
     unit?: string;
     /** For more than a line: Enter saves all the same, with Shift it begins another line. */
     isLong?: boolean;
+    /** A time of day. */
+    isTime?: boolean;
     proposals?: string[];
   }
 
   /** A number or a text. It is saved on Enter, or when the field is left. */
-  let { key, hint, unit, isLong = false, proposals = [] }: Props = $props();
+  let { key, hint, unit, isLong = false, isTime = false, proposals = [] }: Props = $props();
 
   const draft = new Draft();
   let input = $state<HTMLElement>();
@@ -29,7 +31,9 @@
   /** `unsaved`: what to try again if nothing else was typed. */
   function save(field: Field<Key>, unsaved: string | null = null) {
     const text = draft.finish(shownIn(field)) ?? unsaved;
-    if (text !== null) void field.set(inputOf(text, settings.answer?.values[key]));
+    if (text === null) return;
+    const value = inputOf(text, settings.answer?.values[key], isTime);
+    if (value !== null) void field.set(value);
   }
 
   function press(event: KeyboardEvent, field: Field<Key>) {
@@ -73,7 +77,8 @@
       <input
         bind:this={input}
         {...shared(id, about)}
-        class={["field", unit && "number"]}
+        type={isTime ? "time" : "text"}
+        class={["field", unit && "number", isTime && "time digits"]}
         inputmode={unit ? "numeric" : "text"}
         autocapitalize="off"
         spellcheck="false"
@@ -101,6 +106,10 @@
   .number {
     width: 4.75rem;
     text-align: center;
+  }
+
+  .time {
+    width: 9.5rem;
   }
 
   span {

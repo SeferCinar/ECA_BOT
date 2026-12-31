@@ -8,6 +8,8 @@ import type { SettingKey, SettingsView, TextChannel, Values } from "./types";
 
 /** The player has these too, and the Play page shows them from there. */
 const OF_THE_PLAYER = ["volume", "crossfade", "normalize", "autoplay", "loop", "filter"] as const;
+/** What is sent to these channels needs more than the right to write there. */
+const EMBEDS: Partial<Record<SettingKey, string>> = { card_channel: "kart", recap_channel: "özet" };
 const SETTLE = 300; // ms until the live state has what was just set, as in hold.svelte.ts
 const SAVED = 2500; // ms for which "kaydedildi" is shown
 
@@ -148,9 +150,18 @@ export function fieldOf<K extends SettingKey>(key: K): Field<K> {
 
 /** What was typed, as a number if the setting is one. All else goes to the server as it is, which
  * tells what the setting can be. */
-export function inputOf(text: string, saved: unknown): string | number {
+export function inputOf(text: string, saved: unknown): string | number;
+/** Null: a time that is not complete, as the browser gives none then. All stays as it is. */
+export function inputOf(text: string, saved: unknown, isTime: boolean): string | number | null;
+export function inputOf(text: string, saved: unknown, isTime = false): string | number | null {
   const typed = text.trim();
+  if (isTime && !typed) return null;
   return typeof saved === "number" && /^\d+$/.test(typed) ? Number(typed) : typed;
+}
+
+/** What was chosen from a list, null if that is nothing. */
+export function choiceOf(id: string, saved: unknown): string | number | null {
+  return id ? inputOf(id, saved) : null;
 }
 
 export interface Option {
@@ -168,12 +179,9 @@ export function optionsOf(
   isReached: boolean,
 ): Option[] {
   const options = channels.map(({ id, name, writable, embeds }) => {
-    const hasNoCard = key === "card_channel" && !embeds;
-    const why = !writable
-      ? " (bot buraya yazamıyor)"
-      : hasNoCard
-        ? " (bot buraya kart gönderemiyor)"
-        : "";
+    let why = "";
+    if (!writable) why = " (bot buraya yazamıyor)";
+    else if (!embeds && EMBEDS[key]) why = ` (bot buraya ${EMBEDS[key]} gönderemiyor)`;
     return { id, label: `#${name}${why}`, isOff: why !== "" };
   });
   if (chosen === null || options.some(({ id }) => id === chosen)) return options;

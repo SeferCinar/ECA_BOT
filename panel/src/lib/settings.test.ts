@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { live } from "./live.svelte";
-import { Field, inputOf, openSettings, optionsOf, peopleOf, settings } from "./settings.svelte";
+import { choiceOf, Field, inputOf, openSettings, optionsOf, peopleOf, settings } from "./settings.svelte";
 import { json, playerOf } from "./testing";
 import { dismiss, toasts } from "./toasts.svelte";
 import type { SettingsView, Values } from "./types";
@@ -194,6 +194,19 @@ test("what is no number goes as it is, the server says why not", () => {
   expect(inputOf(" UTC ", "x")).toBe("UTC");
 });
 
+test("a time that is not there to the end changes nothing", () => {
+  expect(inputOf("", "21:00", true)).toBeNull();
+  expect(inputOf("09:30", "21:00", true)).toBe("09:30");
+});
+
+test("what is chosen from a list goes as the kind of value that the setting has", () => {
+  expect(choiceOf("0", 6)).toBe(0); // Monday
+  expect(choiceOf("28", 1)).toBe(28);
+  expect(choiceOf("123456789012345678", null)).toBe("123456789012345678"); // a channel
+  expect(choiceOf("123456789012345678", "1")).toBe("123456789012345678");
+  expect(choiceOf("", "1")).toBeNull();
+});
+
 test("channels tell why they cannot be chosen", () => {
   const channels = [
     { id: "1", name: "genel", writable: true, embeds: true },
@@ -208,6 +221,8 @@ test("channels tell why they cannot be chosen", () => {
   ]);
   const card = optionsOf(channels, "card_channel", "2", true);
   expect(card[1]).toEqual({ id: "2", label: "#sade (bot buraya kart gönderemiyor)", isOff: true });
+  const recap = optionsOf(channels, "recap_channel", null, true);
+  expect(recap[1]).toEqual({ id: "2", label: "#sade (bot buraya özet gönderemiyor)", isOff: true });
   expect(optionsOf(channels, "card_channel", "9", true)[0]).toEqual({
     id: "9",
     label: "Seçilen kanal artık yok",

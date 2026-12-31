@@ -1,7 +1,12 @@
 <script lang="ts">
   import SettingField from "./SettingField.svelte";
 
-  let { key, hint }: { key: "normalize" | "autoplay"; hint?: string } = $props();
+  interface Props {
+    key: "normalize" | "autoplay" | "weekly_recap" | "monthly_recap";
+    hint?: string;
+  }
+
+  let { key, hint }: Props = $props();
 </script>
 
 <SettingField {key} {hint}>

@@ -12,6 +12,7 @@
   import type { SettingKey } from "../lib/types";
   import CookieUpload from "../parts/CookieUpload.svelte";
   import Failure from "../parts/Failure.svelte";
+  import Recaps from "../parts/Recaps.svelte";
   import SettingChoice from "../parts/SettingChoice.svelte";
   import SettingSlider from "../parts/SettingSlider.svelte";
   import SettingSwitch from "../parts/SettingSwitch.svelte";
@@ -103,6 +104,8 @@
       />
     </section>
 
+    <Recaps channels={channelsFor("recap_channel")} />
+
     <section aria-labelledby="alerts">
       <h2 id="alerts">Uyarılar</h2>
       <SettingChoice
@@ -129,7 +132,7 @@
       <SettingText
         key="timezone"
         proposals={ZONES}
-        hint="İstatistikteki günler ve saatler buna göre ayrılır."
+        hint="İstatistikteki günler ve saatler buna göre ayrılır, özetler de bu saate göre gider."
       />
     {/if}
     {#if live.boot}

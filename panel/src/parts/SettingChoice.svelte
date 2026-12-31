@@ -1,16 +1,26 @@
 <script lang="ts">
-  import type { Option } from "../lib/settings.svelte";
+  import { choiceOf, settings, type Option } from "../lib/settings.svelte";
   import SettingField from "./SettingField.svelte";
 
   interface Props {
-    key: "leave_channel" | "card_channel" | "alert_channel" | "alert_user";
+    key:
+      | "leave_channel"
+      | "card_channel"
+      | "recap_channel"
+      | "weekly_day"
+      | "monthly_day"
+      | "alert_channel"
+      | "alert_user";
     hint?: string;
-    /** What it means if nothing is chosen. */
-    none: string;
+    /** What it means if nothing is chosen. Without it something always is. */
+    none?: string;
     options: (chosen: string | null) => Option[];
+    /** It makes no difference now. */
+    isOff?: boolean;
   }
 
-  let { key, hint, none, options }: Props = $props();
+  let { key, hint, none, options, isOff = false }: Props = $props();
+  const textOf = (value: string | number | null) => (value === null ? null : `${value}`);
 </script>
 
 <SettingField {key} {hint}>
@@ -19,11 +29,13 @@
       {id}
       class="pill"
       aria-describedby={about}
-      value={field.value ?? ""}
-      onchange={(event) => field.set(event.currentTarget.value || null)}
+      value={textOf(field.value) ?? ""}
+      disabled={isOff}
+      onchange={(event) =>
+        field.set(choiceOf(event.currentTarget.value, settings.answer?.values[key]))}
     >
-      <option value="">{none}</option>
-      {#each options(field.value) as { id, label, isOff } (id)}
+      {#if none}<option value="">{none}</option>{/if}
+      {#each options(textOf(field.value)) as { id, label, isOff } (id)}
         <option value={id} disabled={isOff}>{label}</option>
       {/each}
     </select>
@@ -37,6 +49,10 @@
     border: 0;
     text-overflow: ellipsis;
     cursor: pointer;
+  }
+
+  select:disabled {
+    cursor: default;
   }
 
   /* The list that opens is drawn by the system. */

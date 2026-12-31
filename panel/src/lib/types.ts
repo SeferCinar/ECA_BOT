@@ -125,6 +125,15 @@ export interface Values {
   leave_channel: string | null;
   leave_message: string;
   card_channel: string | null;
+  recap_channel: string | null;
+  /** "21:00", where the bot is. */
+  recap_time: string;
+  weekly_recap: boolean;
+  /** 0 is Monday. */
+  weekly_day: number;
+  monthly_recap: boolean;
+  /** From 1 to 28, so that every month has it. */
+  monthly_day: number;
   alert_channel: string | null;
   alert_user: string | null;
   timezone: string;
@@ -138,7 +147,7 @@ export interface TextChannel {
   name: string;
   /** Whether the bot may write there. */
   writable: boolean;
-  /** Whether it may also send the card there. */
+  /** Whether it may also send the card and recaps there. */
   embeds: boolean;
 }
 
@@ -242,6 +251,13 @@ export interface Stats {
   heatmap: number[][];
   timeline: Slice[];
   unit: "day" | "month";
+}
+
+/** Of a week or a month, in plain text. */
+export interface Recap {
+  title: string;
+  intro: string;
+  sections: { title: string; lines: string[] }[];
 }
 
 /** What a page has to ask for again when it changed. */
