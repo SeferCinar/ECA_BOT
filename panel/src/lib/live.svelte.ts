@@ -46,6 +46,8 @@ export class Live {
     playlists: 0,
     settings: 0,
     library: 0,
+    favorites: 0,
+    blocks: 0,
     events: 0,
   });
 

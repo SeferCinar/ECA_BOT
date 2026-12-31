@@ -115,6 +115,7 @@ test("every kind that the bot can emit has a topic", () => {
   // what it emits, and add that to TOPICS.
   expect([...unnamed].sort()).toEqual([
     "kind, message, guild_id=player.guild_id, op=item.id, track=track, **data)",
+    "kind, message, level=level, guild_id=guild_id, recap=recap)",
     "kind, message, level=level, guild_id=self._guild_id, **data)",
     "kind, message, op=item.id, track=item.track, **data)",
     'news["kind"], news["text"], level=news["level"], **news["data"])',

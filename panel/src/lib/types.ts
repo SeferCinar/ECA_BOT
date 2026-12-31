@@ -214,7 +214,7 @@ export interface Note {
 }
 
 /** What a page has to ask for again when it changed. */
-export type Change = "playlists" | "settings" | "library" | "events";
+export type Change = "playlists" | "settings" | "library" | "favorites" | "blocks" | "events";
 
 export type Message =
   | { type: "hello"; build: string; now: number }

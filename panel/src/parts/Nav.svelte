@@ -5,7 +5,12 @@
   const MENU: Page[] = ["play", "explore", "playlists", "history", "logs", "settings"];
   const TABS: Page[] = ["play", "explore", "playlists", "logs", "more"];
   // Pages without an entry of their own, and the one that leads to them.
-  const PARENTS: Partial<Record<Page, Page>> = { collection: "explore", playlist: "playlists" };
+  const PARENTS: Partial<Record<Page, Page>> = {
+    collection: "explore",
+    playlist: "playlists",
+    favorites: "playlists",
+    blocks: "playlists",
+  };
   const BEHIND_MORE: Page[] = ["history", "settings"];
 
   const entries = $derived(screen.isPhone ? TABS : MENU);

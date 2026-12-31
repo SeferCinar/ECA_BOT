@@ -22,6 +22,8 @@ test("a page has its name in the menu", () => {
   expect(nameNow()).toBe("Loglar");
   go(hrefOf("playlists"));
   expect(nameNow()).toBe("Listeler");
+  go(hrefOf("favorites"));
+  expect(nameNow()).toBe("Ortak favoriler");
 });
 
 test("an open list has its own name, from the start and after it was renamed", async () => {

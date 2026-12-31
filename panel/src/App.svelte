@@ -4,13 +4,16 @@
   import { landing } from "./lib/focus";
   import { titleOf } from "./lib/format";
   import { live } from "./lib/live.svelte";
+  import { openMarks } from "./lib/marks.svelte";
   import { runClock } from "./lib/now.svelte";
   import { nameNow } from "./lib/open";
   import { pressOnce } from "./lib/press";
   import { route, type Page } from "./lib/route.svelte";
   import { screen } from "./lib/screen.svelte";
+  import Blocks from "./pages/Blocks.svelte";
   import Collection from "./pages/Collection.svelte";
   import Explore from "./pages/Explore.svelte";
+  import Favorites from "./pages/Favorites.svelte";
   import History from "./pages/History.svelte";
   import Logs from "./pages/Logs.svelte";
   import More from "./pages/More.svelte";
@@ -36,6 +39,8 @@
     collection: Collection,
     playlists: Playlists,
     playlist: Playlist,
+    favorites: Favorites,
+    blocks: Blocks,
     history: History,
     logs: Logs,
     settings: Settings,
@@ -44,6 +49,7 @@
 
   runClock();
   $effect(() => upload.look()); // whatever page is open
+  $effect(openMarks);
 
   const Open = $derived(pages[route.page]);
   const name = $derived(nameNow());

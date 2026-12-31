@@ -6,6 +6,7 @@ import { addedText, nameIn, type Added } from "./added";
 import { send } from "./api";
 import { asks } from "./asks.svelte";
 import { live } from "./live.svelte";
+import { marks, setBlocked, setFavorite } from "./marks.svelte";
 import { fail, say } from "./toasts.svelte";
 import type { Item, Track } from "./types";
 
@@ -22,6 +23,11 @@ export function addLink(link: string, isList = false): Promise<boolean> {
 /** Queue a list of this server. */
 export function playList(name: string): Promise<boolean> {
   return add("/playlists/play", { name }, true);
+}
+
+/** Queue the favorites of all. */
+export function playFavorites(): Promise<boolean> {
+  return add("/favorites/play", {}, true);
 }
 
 async function add(path: string, body: object, isList: boolean): Promise<boolean> {
@@ -52,9 +58,18 @@ export async function saveSong(item: Item): Promise<boolean> {
 
 /** For the menu of a song. `item`: it is the current one, or waits. */
 export function songEntries(track: Track, item?: Item): MenuEntry[] {
+  const [isFavorite, isBlocked] = [marks.isFavorite(track), marks.isBlocked(track)];
   const entries = [
     { label: "Kuyruğa ekle", onselect: () => void addSong(track) },
     { label: "Listeye ekle", onselect: () => void (asks.list = { track }) },
+    {
+      label: isFavorite ? "Favorilerden çıkar" : "Favorilere ekle",
+      onselect: () => void setFavorite(track, !isFavorite),
+    },
+    {
+      label: isBlocked ? "Autoplay'de yine çalsın" : "Autoplay'de çalma",
+      onselect: () => void setBlocked(track, !isBlocked),
+    },
   ];
   if (item) entries.push({ label: "MP3 kaydet", onselect: () => void saveSong(item) });
   return entries;

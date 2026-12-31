@@ -30,6 +30,8 @@ _MIN_SLEEP = 1
 
 _NAMES = {"weekly": "Haftalık özet", "monthly": "Aylık özet"}
 _NO_CHANNEL = "Ayarlar'dan özet kanalı seç."
+_MISSED = "⌛ {} zamanında gönderilemedi, artık geç olduğu için atlandı."
+_NOTHING = "📭 {} gönderilmedi: bu dönemde hiç şarkı çalınmadı."
 _EMPTY = "📭 Bu dönemde hiç şarkı çalınmadı, gönderilecek özet yok."
 
 # The settings that say when each recap is due. What was due by the old ones is not sent then.
@@ -194,7 +196,7 @@ class Recaps:
             return coming
         if now - due > GRACE[kind]:
             await self._keep(key, due)
-            self._tell("missed", key, "zamanında gönderilemedi, artık geç olduğu için atlandı.")
+            self._emit("recap_missed", key, _MISSED, "warning")
             return coming
         if (retry_at := self._retry_at.get(key, 0.0)) > now:
             return [*coming, retry_at]
@@ -212,7 +214,7 @@ class Recaps:
         view = await self._view(guild_id, kind, due)
         if view is None:
             await self._keep(key, due)
-            self._tell("empty", key, "bu dönemde hiç şarkı çalınmadı, gönderilmedi.", "info")
+            self._emit("recap_empty", key, _NOTHING, "info")
             return True
         if not has_channel:
             self._tell_failure(key, due, _NO_CHANNEL, "warning")
@@ -227,7 +229,7 @@ class Recaps:
             self._tell_failure(key, due, reason, "error")
             return False
         await self._keep(key, due)
-        self._tell("sent", key, "gönderildi.", "info")
+        self._emit("recap_sent", key, "📬 {} gönderildi.", "info")
         return True
 
     async def _view(self, guild_id: int, kind: Kind, due: float) -> RecapView | None:
@@ -260,20 +262,13 @@ class Recaps:
         """Only once for each recap, however often it is tried."""
         if self._told.get(key) != due:
             self._told[key] = due
-            self._tell("not_sent", key, reason, level)
+            self._emit("recap_not_sent", key, "🔕 {} gönderilemedi: " + reason, level)
 
-    def _tell(self, what: str, key: _Key, text: str, level: str = "warning") -> None:
-        guild_id, kind = key
-        name = _NAMES[kind]
-        message = {
-            "sent": f"📬 {name} {text}",
-            "empty": f"📭 {name}: {text}",
-            "missed": f"⌛ {name}: {text}",
-            "not_sent": f"🔕 {name} gönderilemedi: {text}",
-        }[what]
-        self._commands.bus.emit(
-            f"recap_{what}", redact(message), level=level, guild_id=guild_id, recap=kind
-        )
+    def _emit(self, kind: str, key: _Key, text: str, level: str) -> None:
+        """ "{}" in the text stands for the name of the recap."""
+        guild_id, recap = key
+        message = redact(text.replace("{}", _NAMES[recap], 1))
+        self._commands.bus.emit(kind, message, level=level, guild_id=guild_id, recap=recap)
 
 
 def _record(key: _Key) -> str:

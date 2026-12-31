@@ -45,6 +45,8 @@ const HIDDEN = [
   "key",
   "value",
   "upload",
+  "on",
+  "recap",
 ];
 
 const PROBLEMS = {

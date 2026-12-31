@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Added } from "./added";
 import { asks } from "./asks.svelte";
 import { live } from "./live.svelte";
-import { addLink, addSong, playList, saveSong, songEntries } from "./songs";
+import { openMarks } from "./marks.svelte";
+import { addLink, addSong, playFavorites, playList, saveSong, songEntries } from "./songs";
 import { itemOf, json } from "./testing";
 import { dismiss, toasts } from "./toasts.svelte";
 
@@ -63,11 +64,31 @@ test("a refusal is told", async () => {
 
 test("only songs of the queue can be saved", async () => {
   const labels = (entries: { label: string }[]) => entries.map((entry) => entry.label);
-  expect(labels(songEntries(track))).toEqual(["Kuyruğa ekle", "Listeye ekle"]);
+  expect(labels(songEntries(track))).toEqual([
+    "Kuyruğa ekle",
+    "Listeye ekle",
+    "Favorilere ekle",
+    "Autoplay'de çalma",
+  ]);
   expect(labels(songEntries(track, itemOf("a")))).toContain("MP3 kaydet");
   answer = () => json({});
   await saveSong(itemOf("a"));
   expect(sent()).toEqual([["/api/guilds/1/save", { item_id: "a" }]]);
+});
+
+test("the menu tells what can be changed about a song", async () => {
+  answer = () => json({ songs: [track] });
+  openMarks();
+  await new Promise((resolve) => setTimeout(resolve));
+  const labels = songEntries(track).map((entry) => entry.label);
+  expect(labels.slice(2)).toEqual(["Favorilerden çıkar", "Autoplay'de yine çalsın"]);
+});
+
+test("the shared favorites are queued", async () => {
+  answer = () => json({ ...ADDED, title: "Ortak favoriler", count: 3, missing: 0 });
+  await playFavorites();
+  expect(sent()).toEqual([["/api/guilds/1/favorites/play", {}]]);
+  expect(toasts.shown[0]!.text).toMatch(/Ortak favoriler.+ listesinden 3 şarkı/);
 });
 
 test("a whole list is queued by its name", async () => {

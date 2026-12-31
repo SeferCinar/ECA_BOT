@@ -1,31 +1,38 @@
 <script lang="ts">
-  import { hrefOf } from "../lib/route.svelte";
-  import { playList } from "../lib/songs";
-  import type { Playlist } from "../lib/types";
   import Icon from "./Icon.svelte";
 
+  interface Props {
+    name: string;
+    /** How long it is, or what kind of list. */
+    about: string;
+    href: string;
+    /** Then there is nothing to play. */
+    isEmpty?: boolean;
+    onplay: () => Promise<unknown>;
+  }
+
   /** A list: a click opens it, the button plays it. For the inside of an <li>. */
-  let { list }: { list: Playlist } = $props();
+  let { name, about, href, isEmpty = false, onplay }: Props = $props();
 
   let isBusy = $state(false);
 
   async function play(event: MouseEvent) {
     if (isBusy || event.detail > 1) return; // a double click means it once
     isBusy = true;
-    await playList(list.name);
+    await onplay();
     isBusy = false;
   }
 </script>
 
-<a href={hrefOf("playlist", { name: list.name })} title={list.name}>
-  <b class="line" dir="auto">{list.name}</b>
-  <span class="mute digits">{list.kind === "linked" ? "bağlı" : `${list.count ?? 0} şarkı`}</span>
+<a {href} title={name}>
+  <b class="line" dir="auto">{name}</b>
+  <span class="mute digits">{about}</span>
 </a>
 <button
   class="icon"
-  aria-label="{list.name}: çal"
+  aria-label="{name}: çal"
   title="Çal"
-  disabled={isBusy || list.count === 0}
+  disabled={isBusy || isEmpty}
   onclick={play}
 >
   <Icon name="play" />

@@ -105,7 +105,16 @@ export const TOPICS = {
     kinds: ["voice_reconnecting", "voice_lost", "leave_wanted", "left_idle", "return_skipped"],
   },
   commands: { label: "Komutlar", kinds: ["command", "setting_changed"] },
-  lists: { label: "Listeler", kinds: ["playlist_changed", "track_saved", "save_failed"] },
+  lists: {
+    label: "Listeler",
+    kinds: [
+      "playlist_changed",
+      "favorites_changed",
+      "blocks_changed",
+      "track_saved",
+      "save_failed",
+    ],
+  },
   bot: {
     label: "Bot",
     kinds: [
@@ -114,6 +123,10 @@ export const TOPICS = {
       "queues_unreadable",
       "database_replaced",
       "v1_imported",
+      "recap_sent",
+      "recap_not_sent",
+      "recap_missed",
+      "recap_empty",
     ],
   },
 };

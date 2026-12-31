@@ -1,5 +1,6 @@
 <script lang="ts">
   import { live } from "../lib/live.svelte";
+  import { marks, setFavorite } from "../lib/marks.svelte";
   import { hrefOf } from "../lib/route.svelte";
   import { screen } from "../lib/screen.svelte";
   import { inLines } from "../lib/shorten";
@@ -7,6 +8,7 @@
   import type { PlayerState } from "../lib/types";
   import Cover from "../parts/Cover.svelte";
   import Filters from "../parts/Filters.svelte";
+  import Icon from "../parts/Icon.svelte";
   import Menu from "../parts/Menu.svelte";
   import NowSteps from "../parts/NowSteps.svelte";
   import Tuning from "../parts/Tuning.svelte";
@@ -20,6 +22,7 @@
   const player = $derived(live.player);
   const current = $derived(player?.current);
   const track = $derived(current?.track);
+  const isFavorite = $derived(!!track && marks.isFavorite(track));
 </script>
 
 {#if current && track}
@@ -34,7 +37,18 @@
             <p class="artist" dir="auto">{track.artist}</p>
             <p class="mute">{(player && STATES[player.state]) ?? ""}</p>
           </div>
-          <Menu label={track.title} entries={() => songEntries(track, current)} />
+          <div class="buttons">
+            <button
+              class="icon"
+              aria-label="Ortak favori"
+              aria-pressed={isFavorite}
+              title={isFavorite ? "Favorilerden çıkar" : "Favorilere ekle"}
+              onclick={() => setFavorite(track, !isFavorite)}
+            >
+              <Icon name={isFavorite ? "heart" : "heartEmpty"} />
+            </button>
+            <Menu label={track.title} entries={() => songEntries(track, current)} />
+          </div>
         </div>
         <Filters />
       </div>
@@ -96,6 +110,11 @@
     align-items: start;
     justify-content: space-between;
     margin: 6px 0 14px;
+  }
+
+  .buttons {
+    display: flex;
+    flex: none;
   }
 
   .artist {

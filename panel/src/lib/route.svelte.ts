@@ -1,12 +1,14 @@
 // Which page is open. The address has it, "#/playlist?name=...", so that "back" works.
 
-/** All pages, and what they are called in the menu. */
+/** All pages and their names. Those of the same name as another one are behind it in the menu. */
 export const PAGES = {
   play: "Çal",
   explore: "Keşfet",
   collection: "Keşfet",
   playlists: "Listeler",
   playlist: "Listeler",
+  favorites: "Ortak favoriler",
+  blocks: "Autoplay'de çalmayanlar",
   history: "Geçmiş",
   logs: "Loglar",
   settings: "Ayarlar",
