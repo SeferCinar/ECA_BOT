@@ -2,7 +2,7 @@
   import { hrefOf, PAGES, type Page } from "../lib/route.svelte";
 
   // What has no tab on a phone.
-  const LINKS: Page[] = ["history", "settings"];
+  const LINKS: Page[] = ["history", "stats", "settings"];
 </script>
 
 <h1>{PAGES.more}</h1>

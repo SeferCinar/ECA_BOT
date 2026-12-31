@@ -10,6 +10,7 @@ export const PAGES = {
   favorites: "Ortak favoriler",
   blocks: "Autoplay'de çalmayanlar",
   history: "Geçmiş",
+  stats: "İstatistik",
   logs: "Loglar",
   settings: "Ayarlar",
   more: "Diğer",

@@ -2,7 +2,7 @@
   import { hrefOf, PAGES, route, type Page } from "../lib/route.svelte";
   import { screen } from "../lib/screen.svelte";
 
-  const MENU: Page[] = ["play", "explore", "playlists", "history", "logs", "settings"];
+  const MENU: Page[] = ["play", "explore", "playlists", "history", "stats", "logs", "settings"];
   const TABS: Page[] = ["play", "explore", "playlists", "logs", "more"];
   // Pages without an entry of their own, and the one that leads to them.
   const PARENTS: Partial<Record<Page, Page>> = {
@@ -11,7 +11,7 @@
     favorites: "playlists",
     blocks: "playlists",
   };
-  const BEHIND_MORE: Page[] = ["history", "settings"];
+  const BEHIND_MORE: Page[] = ["history", "stats", "settings"];
 
   const entries = $derived(screen.isPhone ? TABS : MENU);
   const open = $derived.by(() => {

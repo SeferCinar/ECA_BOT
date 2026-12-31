@@ -21,6 +21,7 @@
   import Playlist from "./pages/Playlist.svelte";
   import Playlists from "./pages/Playlists.svelte";
   import Settings from "./pages/Settings.svelte";
+  import Stats from "./pages/Stats.svelte";
   import Alerts from "./parts/Alerts.svelte";
   import Asks from "./parts/Asks.svelte";
   import Backdrop from "./parts/Backdrop.svelte";
@@ -42,6 +43,7 @@
     favorites: Favorites,
     blocks: Blocks,
     history: History,
+    stats: Stats,
     logs: Logs,
     settings: Settings,
     more: More,
@@ -167,6 +169,12 @@
 
   .skip:not(:focus) {
     clip-path: inset(50%);
+  }
+
+  /* Else what is only for screen readers would not move along, and make the window longer. */
+  main,
+  .queue {
+    position: relative;
   }
 
   /* What is at the edge of a phone that lies on its side is not under its camera. */

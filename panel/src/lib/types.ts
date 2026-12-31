@@ -213,6 +213,37 @@ export interface Note {
   who: string;
 }
 
+/** A day or a month of the statistics. */
+export interface Slice {
+  /** In seconds. */
+  start: number;
+  /** Listened. */
+  seconds: number;
+}
+
+/** How many songs an artist or a person has. */
+export interface Counted {
+  name: string;
+  count: number;
+}
+
+export interface Stats {
+  plays: number;
+  /** In seconds. */
+  listened: number;
+  /** How many of the songs it chose. */
+  autoplay: number;
+  busiest_hour: number | null;
+  songs: { track: Track; count: number }[];
+  skipped: { track: Track; count: number }[];
+  artists: Counted[];
+  people: Counted[];
+  /** Songs, by day of the week, the first is Monday, and by hour. */
+  heatmap: number[][];
+  timeline: Slice[];
+  unit: "day" | "month";
+}
+
 /** What a page has to ask for again when it changed. */
 export type Change = "playlists" | "settings" | "library" | "favorites" | "blocks" | "events";
 
