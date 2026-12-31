@@ -77,6 +77,24 @@ def yt_dlp_ejs() -> str:
     return yt_dlp_ejs.version
 
 
+def ytmusicapi() -> str:
+    from importlib.metadata import version
+
+    from eca_bot.youtube.worker import Service, Settings
+
+    service = Service(Settings())
+    for language in ("en", "tr"):  # each has a file of its own
+        service.music(language)
+    return version("ytmusicapi")
+
+
+def bot() -> str:
+    """Everything that runs has to be there. The other checks load only parts of it."""
+    from eca_bot import main
+
+    return f"{sum(name.startswith('eca_bot.') for name in sys.modules)} modules, {main.__name__}"
+
+
 def audio() -> str:
     """Decode a tone the way the player does, so that FFmpeg has to know all our options."""
     with TemporaryDirectory() as folder:
@@ -178,6 +196,8 @@ CHECKS: dict[str, Callable[[], str]] = {
     "opus": opus,
     "dave": dave,
     "yt-dlp-ejs": yt_dlp_ejs,
+    "ytmusicapi": ytmusicapi,
+    "bot": bot,
     "audio": audio,
     "mp3": mp3,
     "timezone": timezone,

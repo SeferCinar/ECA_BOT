@@ -1,3 +1,4 @@
+import locale
 import os
 import subprocess
 import sys
@@ -11,7 +12,7 @@ from eca_bot.core.errors import UserError
 from eca_bot.player.audio import FILTERS
 from eca_bot.storage import library, mp3
 
-NAMES = "ffmpeg deno opus dave yt-dlp-ejs audio mp3 timezone panel data".split()
+NAMES = "ffmpeg deno opus dave yt-dlp-ejs ytmusicapi bot audio mp3 timezone panel data".split()
 
 
 def test_every_component_has_a_line(monkeypatch, capsys):
@@ -31,8 +32,10 @@ def test_every_component_has_a_line(monkeypatch, capsys):
     assert lines[1] == "deno: HATA: RuntimeError: no luck" and "OK" in lines[2]
 
 
-def test_python_parts_are_there():
+def test_python_parts_are_there(monkeypatch):
+    monkeypatch.setattr(locale, "setlocale", lambda *_: None)  # it would change this process
     assert selfcheck.CHECKS["dave"]() and selfcheck.CHECKS["yt-dlp-ejs"]()
+    assert selfcheck.CHECKS["ytmusicapi"]() and "eca_bot.main" in selfcheck.CHECKS["bot"]()
     assert selfcheck.CHECKS["timezone"]() == "Europe/Istanbul, UTC+03:00"
 
 

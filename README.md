@@ -28,12 +28,25 @@ Köşeli parantez içindekiler isteğe bağlıdır.
 | `/autoplay [state]` | Kuyruk bitince benzer şarkılarla sürer (başlangıçta kapalı) |
 | `/history [query]` | Çalınan şarkılar; menüden seçilen yeniden kuyruğa girer |
 | `/stats [period]` | Dinleme istatistikleri: son 7 gün, son 30 gün ya da tüm zamanlar |
+| `/lyrics [song]` | Çalan ya da adını yazdığın şarkının sözleri |
+| `/favorites show`, `/favorites play`, `/favorites remove` | Favorileri gösterir (yalnızca sana), kuyruğa ekler, kendi favorinden şarkı çıkarır |
 | `/logs` | Botun son 15 olayı, yalnızca yazana görünür |
 | `/help` | Bütün komutlar |
 
 Ses, geçiş, döngü, filtre ve autoplay her sunucu için ayrı saklanır. Bot yeniden başlayınca kuyruk da
 durur. Müzik çalarken kapandıysa, yarım saat içinde açılınca ve kanalda biri varsa kendisi döner ve
 kaldığı yerden sürdürür; dönmezse `/join` yaz.
+
+`/play` yazarken geçmişten, favorilerden, listelerden ve müzik klasöründen öneriler çıkar.
+
+**Favoriler ve engeller.** "Şimdi çalıyor" kartındaki ❤️ şarkıyı kendi favorilerine ekler, ikinci basış
+çıkarır. Kişisel favoriler panelde ve loglarda görünmez, onları yalnızca `/favorites` ile sen görürsün.
+Sunucunun ortak favorileri panelde **Listeler** altındadır ve `/favorites` ile de çalınır. Kişi başına
+ve ortak listede en fazla 500 şarkı olur. Karttaki 🚫 şarkıyı autoplay'e kapatır: çalan şarkı kesilmez,
+isteyen onu yine elle çalabilir. Engeli panelden kaldırırsın.
+
+**Şarkı sözleri** önce [LRCLIB](https://lrclib.net)'de, sonra YouTube Music'te aranır. LRCLIB'e yalnızca
+şarkının ve sanatçının adı gider; kim ya da hangi sunucu için arandığı gitmez.
 
 **Listeler.** Sunucudaki herkes bütün listeleri kullanabilir ve değiştirebilir.
 
@@ -61,7 +74,17 @@ da yalnızca yazan görür.
 | `/settings card [channel]` | "Şimdi çalıyor" kartının kanalı; boşsa son komutun yazıldığı kanal |
 | `/settings leave [minutes] [channel] [message] [silent]` | Boş kanaldan kaç dakika sonra çıkılacağı (başlangıçta 5, en çok 120, 0 = hiç) ve çıkınca yazılacak mesaj |
 | `/settings normalize state` | Bütün şarkıları aynı yükseklikte çalar (başlangıçta açık) |
-| `/settings timezone name` | `/stats` için saat dilimi (başlangıçta `Europe/Istanbul`) |
+| `/settings recaps [channel] [weekly] [monthly] [time]` | Özetlerin kanalı, saati ve açık olup olmadığı. Vermediğin değişmez |
+| `/settings timezone name` | `/stats` ve özetler için saat dilimi (başlangıçta `Europe/Istanbul`) |
+
+**Haftalık ve aylık özet.** İkisi de açık gelir, ama **bir kanal seçilene kadar hiçbir yere yazılmaz**.
+Kanalı `/settings recaps channel:#kanal` ile ya da panelde **Ayarlar → Özetler**'den seç. Günleri panelden
+değişir, orada özeti önizleyebilir ve hemen gönderebilirsin.
+
+- Haftalık özet son 7 günü, aylık özet biten ayı anlatır. Kimseyi etiketlemez.
+- O dönemde hiç şarkı çalınmadıysa özet yazılmaz.
+- Bot o saatte kapalıysa özet dönünce gider: haftalık 2, aylık 5 gün içinde. Daha geç kalırsa atlanır.
+  Gönderilen, gönderilemeyen ve atlanan her özet loglarda yazar.
 
 ## Coolify'da kurulum
 
@@ -91,10 +114,11 @@ Coolify'da verilen alan adında açılır, telefonda da kullanılır.
 - Şarkı adı ya da linkle çalma, duraklatma, geçme, sarma, ses, döngü, filtre; kuyruğu sıralama,
   karıştırma, temizleme; botu bir ses kanalına çağırma ve çıkarma
 - Arama ve **Keşfet** (YouTube Music)
-- **Listeler** (müzik klasörü de oradadır) ve **Geçmiş**
+- **Listeler** (müzik klasörü, ortak favoriler ve autoplay engelleri de oradadır) ve **Geçmiş**
+- **İstatistik** ve çalan şarkının sözleri
 - **Loglar**, botun o an yaptığı işler ve son hata
-- **Ayarlar**: geçiş, ses eşitleme, autoplay, ayrılma, kart ve uyarı kanalları, saat dilimi,
-  logların kaç gün saklanacağı (başlangıçta 14) ve YouTube çerezi
+- **Ayarlar**: geçiş, ses eşitleme, autoplay, ayrılma, kart ve uyarı kanalları, özetler,
+  saat dilimi, logların kaç gün saklanacağı (başlangıçta 14) ve YouTube çerezi
 
 Panelden yönetenin ses kanalında olması gerekmez. Bot kanalda değilken şarkı eklenirse ve yalnızca bir
 ses kanalında insan varsa oraya girer. Yoksa şarkı kuyrukta bekler, kanalı panelden seçersin.
@@ -123,7 +147,7 @@ doğrulanmaz.
 | Ad | İçinde ne var |
 |---|---|
 | `eca.db` | Ayarlar, kuyruk, listeler, geçmiş ve olaylar. Yanındaki `eca.db-wal` ve `eca.db-shm` onun parçasıdır |
-| `eca.db.before-2` | Aşama 2'ye geçerken alınan kopya |
+| `eca.db.before-2`, `eca.db.before-3` | Veritabanının yapısı değişirken alınan kopyalar |
 | `cookies.txt` | YouTube çerezi, isteğe bağlı |
 | `music/` | Kendi müzik dosyaların ve `download` ile kaydedilenler |
 | `v1/` | Yalnızca eski botun verisini almak için, klasörü sen açarsın |
@@ -201,22 +225,30 @@ Sıra önemlidir:
 Yayınlanan her imaj, commit'inin tam kimliğiyle de saklanır. Dönmek için `docker-compose.yaml`'daki
 imajın sonunda `:v2` yerine o kimliği yaz ve deploy et.
 
-**Bir önceki sürüm** (web paneli gelmeden önce): `91fe3a201bd17cda283ead3af97df8dee2ee3652`.
-Veritabanının yapısı aynıdır, bu kadarı yeter. Panel olmaz, çerez yalnızca `data` klasöründen verilir.
+**Bir önceki sürüm** (favoriler, sözler, istatistik sayfası ve özetler gelmeden önce):
+`ba8a1ef6fbd6bf93f00978754fd6f71f87ddd740`. Bu sürüm yeni `eca.db` ile açılmaz: [aşağıdaki
+adımları](#eski-veritabanını-geri-koymak) `eca.db.before-3` ile uygula.
+
+**Web paneli gelmeden önceki sürüm:** `91fe3a201bd17cda283ead3af97df8dee2ee3652`. Bunda da
+`eca.db.before-3` geri konur. Panel olmaz, çerez yalnızca `data` klasöründen verilir.
 Eski sürüm loglardaki saklama süresi ayarını bilmez (14 gün kullanır) ve bildiği YouTube sorununu
 unutup baştan başlayabilir.
 
 **Müzik klasörü, listeler ve `/stats` gelmeden önceki sürüm:**
-`f83ab2d40a9ed1fd24fd218b79affc19b859ab8d`. Bunda da veritabanının yapısı aynıdır.
+`f83ab2d40a9ed1fd24fd218b79affc19b859ab8d`. Bunda da `eca.db.before-3` geri konur.
 
-**Aşama 2'den önceki sürüm:** `818a8b4c77b348bb4d29e884eff3d64ca68d56c5`. Bu sürüm yeni `eca.db` ile
-açılmaz, eski kopya da geri konur. O günden sonraki ayarlar, listeler ve geçmiş kaybolur:
+**Aşama 2'den önceki sürüm:** `818a8b4c77b348bb4d29e884eff3d64ca68d56c5`. Bunda `eca.db.before-2`
+geri konur.
+
+#### Eski veritabanını geri koymak
+
+Kopyanın alındığı günden sonraki ayarlar, listeler, favoriler ve geçmiş kaybolur.
 
 1. Botu durdur.
 2. `eca.db` dosyasını, varsa `eca.db-wal` ve `eca.db-shm` ile birlikte başka bir klasöre taşı. Geride
    kalırlarsa eski veritabanını bozabilirler.
-3. `eca.db.before-2` dosyasının adını `eca.db` yap. Kopyalama, taşı: bot, o adda bir dosya dururken
-   sonraki yükseltmede yeni kopya almaz.
+3. Yukarıda adı geçen kopyanın (`eca.db.before-3` ya da `eca.db.before-2`) adını `eca.db` yap.
+   Kopyalama, taşı: bot, o adda bir dosya dururken sonraki yükseltmede yeni kopya almaz.
 4. İmajın kimliğini yukarıdaki gibi değiştir ve deploy et.
 
 ## Ortam değişkenleri
