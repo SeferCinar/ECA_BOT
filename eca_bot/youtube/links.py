@@ -69,6 +69,10 @@ def parse(text: str) -> Video | Collection | OtherUrl | Text:
     return OtherUrl(link)
 
 
+def is_video_id(text: str) -> bool:
+    return _VIDEO_ID.fullmatch(text) is not None
+
+
 def is_list_id(text: str) -> bool:
     """Whether this could be the id of a playlist or an album."""
     return len(text) <= _MAX_LIST_ID and _LIST_ID.fullmatch(text) is not None
@@ -123,7 +127,7 @@ def _youtube(url: SplitResult, host: str) -> Video | Collection | None:
 
 
 def _video(video_id: str) -> Video | None:
-    return Video(video_id) if _VIDEO_ID.fullmatch(video_id) else None
+    return Video(video_id) if is_video_id(video_id) else None
 
 
 def _collection(list_id: str) -> Collection | None:

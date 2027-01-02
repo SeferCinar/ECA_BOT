@@ -359,6 +359,21 @@ async def test_views_hide_signed_addresses(panel, address, title):
     assert views[0]["link"] == views[0]["thumbnail"] == ""
 
 
+@pytest.mark.parametrize(
+    ("key", "thumbnail", "shown"),
+    [
+        (f"yt:{ID}", "", f"https://i.ytimg.com/vi/{ID}/mqdefault.jpg"),  # as those from v1
+        (f"yt:{ID}", "https://i/1", "https://i/1"),
+        (f"yt:{ID}", "javascript:alert(1)", f"https://i.ytimg.com/vi/{ID}/mqdefault.jpg"),
+        ("yt:../../x?y=1", "", ""),
+        (f"file:{ID}", "", ""),
+        (f"url:{ID}", "", ""),
+    ],
+)
+def test_song_of_youtube_without_a_cover_gets_that_of_its_video(key, thumbnail, shown):
+    assert track_view(Track(key, "A", thumbnail=thumbnail))["thumbnail"] == shown
+
+
 def test_track_view():
     track = Track(
         f"yt:{ID}", " Şarkı ", "Sanatçı", 200, f"https://youtu.be/{ID}?t=5", "https://i/1?s=2"

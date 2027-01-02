@@ -16,6 +16,7 @@ from eca_bot.storage.history import Heard
 from eca_bot.storage.playlists import Playlist
 from eca_bot.storage.stats import Report
 from eca_bot.web.interfaces import VoiceChannel
+from eca_bot.youtube import links
 from eca_bot.youtube.client import Card
 
 MAX_NUMBER = 2**53 - 1  # JavaScript rounds those above
@@ -33,10 +34,18 @@ def track_view(track: Track) -> dict[str, Any]:
         "title": raw_title(track),
         "artist": track.artist,
         "duration": track.duration,
-        "thumbnail": thumbnail if is_address(thumbnail) else "",
+        "thumbnail": thumbnail if is_address(thumbnail) else _cover_of(track),
         "link": _link(track.url),
         "source": track.source,
     }
+
+
+def _cover_of(track: Track) -> str:
+    """The picture of the video, for songs that came without one, as those from v1."""
+    video_id = track.key.removeprefix("yt:")
+    if video_id == track.key or not links.is_video_id(video_id):
+        return ""
+    return f"https://i.ytimg.com/vi/{video_id}/mqdefault.jpg"  # this size has no black bars
 
 
 def item_view(item: QueueItem) -> dict[str, Any]:
