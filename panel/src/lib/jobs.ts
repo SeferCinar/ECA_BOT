@@ -10,7 +10,7 @@ export const JOBS: Record<string, string> = {
   home: "Keşfet yükleniyor",
   find: "Keşfet'te aranıyor",
   lyrics: "Sözler aranıyor",
-  related: "Autoplay benzer şarkı arıyor",
+  related: "Benzer şarkılar aranıyor",
   check: "YouTube erişimi deneniyor",
 };
 

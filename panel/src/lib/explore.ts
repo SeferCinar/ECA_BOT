@@ -1,10 +1,11 @@
 // YouTube Music. It is asked rarely: what is here stays while the panel is open.
 
 import { untrack } from "svelte";
-import { ApiError, get } from "./api";
+import { ApiError, get, send } from "./api";
 import { live } from "./live.svelte";
 import { Question } from "./question.svelte";
-import type { Card, Collection, Section, Track } from "./types";
+import { fail } from "./toasts.svelte";
+import type { Card, Collection, Section, Shelf, Track } from "./types";
 
 /** What can be searched for, as the server knows it (KINDS in eca_bot/web/api_library.py). */
 export const KINDS = { songs: "Şarkılar", albums: "Albümler", playlists: "Listeler" };
@@ -21,6 +22,7 @@ const MOST_FILES = 5;
 const FILES_PATIENCE = 5; // seconds; the folder is on the bot's own disk
 
 export const home = new Question<{ sections: Section[] }>();
+export const picks = new Question<{ shelves: Shelf[] }>();
 export const found = new Question<{ cards: Card[] }>();
 export const files = new Question<{ names: string[] }>();
 export const collection = new Question<Collection>();
@@ -32,6 +34,23 @@ export function openHome(): void {
     if (!answer.sections.some((section) => section.cards.length)) throw new ApiError(NOTHING);
     return answer;
   });
+}
+
+/** The bot makes other ones each day, so a panel that stays open asks again on the next. */
+export function openPicks(): void {
+  const path = live.path("/explore/picks");
+  picks.ask(path, () => get(path), new Date().toDateString());
+}
+
+/** Have other ones made now. */
+export async function renewPicks(): Promise<void> {
+  const { guild } = live;
+  try {
+    const answer = await send<{ shelves: Shelf[] }>(live.path("/explore/picks/renew"));
+    if (guild === live.guild) picks.amend(() => answer, true);
+  } catch (error) {
+    fail(error);
+  }
 }
 
 export function search(q: string, kind: Kind): void {

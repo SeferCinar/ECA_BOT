@@ -9,6 +9,7 @@ from aiohttp import web
 from eca_bot.core.answers import Answers
 from eca_bot.core.commands import COLLECTION_LIMIT
 from eca_bot.core.errors import UserError
+from eca_bot.core.picks import Made
 from eca_bot.core.plain import storable
 from eca_bot.core.playlists import list_address
 from eca_bot.core.texts import without_unseen
@@ -55,6 +56,8 @@ def add_routes(app: web.Application) -> None:
     app.router.add_get(f"{guild}/history", _history)
     app.router.add_get(f"{guild}/library", _library)
     app.router.add_get(f"{guild}/explore/home", _home)
+    app.router.add_get(f"{guild}/explore/picks", _picks)
+    app.router.add_post(f"{guild}/explore/picks/renew", _renew_picks)
     app.router.add_get(f"{guild}/explore/search", _search)
     app.router.add_get(f"{guild}/explore/collection", _collection)
 
@@ -231,6 +234,30 @@ async def _home(request: web.Request) -> web.Response:
             ]
         }
     )
+
+
+async def _picks(request: web.Request) -> web.Response:
+    """What the server could like, by what it listens to."""
+    parts, guild_id, actor = request.app[PARTS], guild_of(request), actor_of(request)
+    with parts.commands.recorded("explore_picks", guild_id, actor, only_failure=True):
+        made = await parts.picks.of(guild_id)
+    return _picks_answer(parts, made)
+
+
+async def _renew_picks(request: web.Request) -> web.Response:
+    parts, guild_id, actor = request.app[PARTS], guild_of(request), actor_of(request)
+    with parts.commands.recorded("renew_picks", guild_id, actor):
+        made = await parts.picks.of(guild_id, renew=True)
+    return _picks_answer(parts, made)
+
+
+def _picks_answer(parts: Parts, made: Made) -> web.Response:
+    parts.catalog.remember(track for shelf in made.shelves for track in shelf.tracks)
+    shelves = [
+        {"title": shelf.title, "songs": [track_view(track) for track in shelf.tracks]}
+        for shelf in made.shelves
+    ]
+    return web.json_response({"shelves": shelves})
 
 
 async def _search(request: web.Request) -> web.Response:

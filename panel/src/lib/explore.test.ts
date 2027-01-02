@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import * as explore from "./explore";
 import { live } from "./live.svelte";
 import { json } from "./testing";
+import { toasts } from "./toasts.svelte";
 
 const CARD = { kind: "album", ref: "MPRE", title: "Yol", subtitle: "", thumbnail: "", track: null };
 const ANSWER = { cards: [], names: [], sections: [{ title: "", cards: [CARD] }] };
@@ -14,7 +15,10 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetch);
   live.guild = "1";
 });
-afterEach(() => void vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 test("the home page is asked for once", async () => {
   explore.openHome();
@@ -65,4 +69,53 @@ test("a home page with nothing on it is a failure, and asked for again", async (
   expect(explore.home.failure).toMatch(/boş/);
   explore.openHome();
   expect(asked()).toHaveLength(2);
+});
+
+const shelfOf = (title: string) => ({ shelves: [{ title, songs: [] }] });
+const shown = () => explore.picks.answer?.shelves.map((shelf) => shelf.title);
+
+test("the picks are those of the server, and asked for again the next day", async () => {
+  vi.useFakeTimers({ now: new Date(2027, 0, 2, 23, 0), toFake: ["Date"] });
+  fetch.mockImplementation(async () => json(shelfOf("Sizin için")));
+  explore.openPicks();
+  await settle();
+  explore.openPicks();
+  expect(asked()).toEqual(["/api/guilds/1/explore/picks"]);
+  vi.setSystemTime(new Date(2027, 0, 3, 1, 0));
+  explore.openPicks();
+  expect(shown()).toEqual(["Sizin için"]); // until the new ones are there
+  await settle();
+  live.guild = "2";
+  explore.openPicks();
+  expect(shown()).toBeUndefined();
+  expect(asked().slice(1)).toEqual(["/api/guilds/1/explore/picks", "/api/guilds/2/explore/picks"]);
+});
+
+test("renewed picks take the place of the old ones, after a refusal those stay", async () => {
+  fetch.mockImplementation(async () => json(shelfOf("Eski")));
+  live.guild = "3";
+  explore.openPicks();
+  await settle();
+  fetch.mockImplementation(async () => json(shelfOf("Yeni")));
+  await explore.renewPicks();
+  expect(asked().at(-1)).toBe("/api/guilds/3/explore/picks/renew");
+  expect(shown()).toEqual(["Yeni"]);
+  fetch.mockImplementation(async () => json({ error: "⏳ Birazdan" }, 400));
+  await explore.renewPicks();
+  expect(shown()).toEqual(["Yeni"]);
+  expect(toasts.shown.at(-1)).toMatchObject({ text: "⏳ Birazdan", isError: true });
+});
+
+test("picks that come after the server was changed are not shown", async () => {
+  fetch.mockImplementation(async () => json(shelfOf("Dördün")));
+  live.guild = "4";
+  explore.openPicks();
+  await settle();
+  const renewing = explore.renewPicks();
+  live.guild = "1";
+  fetch.mockImplementation(async () => json(shelfOf("Birin")));
+  explore.openPicks();
+  await renewing;
+  await settle();
+  expect(shown()).toEqual(["Birin"]);
 });

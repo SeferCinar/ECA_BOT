@@ -51,6 +51,7 @@ class Panel:
             stats=None,
             recaps=None,
             lyrics=None,
+            picks=None,
         )
 
     def _refresh(self, guild_id):

@@ -9,6 +9,7 @@ from eca_bot.core.blocks import Blocks
 from eca_bot.core.commands import Commands
 from eca_bot.core.favorites import Favorites
 from eca_bot.core.lyrics import LyricsFinder
+from eca_bot.core.picks import Picks
 from eca_bot.core.playlists import Playlists
 from eca_bot.core.recaps import Recaps
 from eca_bot.core.settings import Settings
@@ -95,6 +96,7 @@ class Parts:
     stats: Stats
     recaps: Recaps
     lyrics: LyricsFinder
+    picks: Picks
 
 
 # Here and not in server.py, which imports the modules that need them.

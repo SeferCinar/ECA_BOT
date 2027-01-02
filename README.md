@@ -113,7 +113,8 @@ Coolify'da verilen alan adında açılır, telefonda da kullanılır.
 
 - Şarkı adı ya da linkle çalma, duraklatma, geçme, sarma, ses, döngü, filtre; kuyruğu sıralama,
   karıştırma, temizleme; botu bir ses kanalına çağırma ve çıkarma
-- Arama ve **Keşfet** (YouTube Music)
+- Arama ve **Keşfet** (YouTube Music): en üstte sunucunun dinlediklerine göre öneriler,
+  günde bir yenilenir
 - **Listeler** (müzik klasörü, ortak favoriler ve autoplay engelleri de oradadır) ve **Geçmiş**
 - **İstatistik** ve çalan şarkının sözleri
 - **Loglar**, botun o an yaptığı işler ve son hata

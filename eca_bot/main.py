@@ -24,6 +24,7 @@ from eca_bot.core.events import EventBus
 from eca_bot.core.favorites import Favorites
 from eca_bot.core.keeper import Keeper
 from eca_bot.core.lyrics import LyricsFinder
+from eca_bot.core.picks import Picks
 from eca_bot.core.playlists import Playlists
 from eca_bot.core.recaps import Recaps
 from eca_bot.core.redact import redact
@@ -57,6 +58,7 @@ from eca_bot.storage.queues import QueueStore
 from eca_bot.storage.recorder import Recorder
 from eca_bot.storage.settings import SettingsStore
 from eca_bot.storage.stats import Stats
+from eca_bot.storage.taste import Taste
 from eca_bot.storage.v1_import import SHOWN, import_v1
 from eca_bot.web.catalog import Catalog
 from eca_bot.web.interfaces import Parts
@@ -263,6 +265,7 @@ class App:
             stats,
             self.recaps,
             lyrics,
+            Picks(Taste(self.database), marks, blocks, self.youtube, Meta(self.database)),
         )
         self.web = await serve(parts, config.port)
         await self.bot.login(config.token)

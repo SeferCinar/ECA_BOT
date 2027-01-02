@@ -15,12 +15,15 @@ from test_web_library import Site as LibrarySite
 from eca_bot.core.blocks import Blocks
 from eca_bot.core.favorites import Favorites
 from eca_bot.core.lyrics import NoLyrics
+from eca_bot.core.picks import Picks
 from eca_bot.core.recaps import Recaps
 from eca_bot.model import Actor, Requester, Track
 from eca_bot.storage.marks import SHARED, MarkStore
 from eca_bot.storage.meta import Meta
+from eca_bot.storage.taste import Taste
 from eca_bot.web import api_fun
 from eca_bot.youtube.client import Lyrics
+from eca_bot.youtube.errors import TEXTS, YouTubeError
 
 TZ = ZoneInfo("Europe/Istanbul")
 BIG = 1234567890123456789
@@ -47,6 +50,14 @@ class Site(LibrarySite):
             clock=NOW.timestamp,
         )
         self.lyrics = SimpleNamespace(of=self._lyrics)
+        self.picks = Picks(
+            Taste(self.db),
+            store,
+            self.blocks,
+            SimpleNamespace(related=self._related),
+            Meta(self.db),
+            clock=NOW.timestamp,
+        )
         await super().serve()
 
     @property
@@ -57,6 +68,7 @@ class Site(LibrarySite):
             "stats": self.plays.stats,
             "recaps": self.recaps,
             "lyrics": self.lyrics,
+            "picks": self.picks,
         }
 
     async def _post(self, guild_id, view):
@@ -67,6 +79,12 @@ class Site(LibrarySite):
         if track.title == "Enstrümantal":
             raise NoLyrics("🔍 yok")
         return Lyrics("la la\nla", "Kaynak")
+
+    async def _related(self, video_id, limit, priority):
+        self.asked.append(video_id)
+        if video_id == "Kopuk":
+            raise YouTubeError("network", "x")
+        return [named(f"{video_id}{number}", artist=f"Biri {number}") for number in range(5)]
 
     def show(self, *tracks):
         self.catalog.remember(tracks)
@@ -290,3 +308,33 @@ async def test_foreign_origin_is_refused(site, path):
     body = {"key": "yt:A", "kind": "weekly"}
     status, _ = await site.post(path, headers={"Origin": "https://evil.example"}, **body)
     assert status == 403 and site.posted == []
+
+
+# --- Picks ---
+
+
+async def test_picks_can_be_queued(site):
+    assert await site.get("explore/picks") == (200, {"shelves": []})
+    await site.favorites.add(GUILD, SHARED, named("A"), AYSE)
+    status, answer = await site.get("explore/picks")
+    (shelf,) = answer["shelves"]
+    assert (status, shelf["title"]) == (200, "Sizin için")
+    assert [song["title"] for song in shelf["songs"]] == ["A0", "A1", "A2", "A3", "A4"]
+    await site.ok("queue", key=shelf["songs"][0]["key"])
+    assert (await site.get("explore/picks", guild=6))[1] == {"shelves": []}
+    assert (await site.get("explore/picks", guild=7))[0] == 404
+    assert site.asked == ["A"]
+
+
+async def test_picks_are_renewed(site):
+    await site.favorites.add(GUILD, SHARED, named("A"), AYSE)
+    assert len((await site.ok("explore/picks/renew"))["shelves"]) == 1
+    status, answer = await site.post("explore/picks/renew")
+    assert (status, answer["error"][:1]) == (400, "⏳")
+    assert site.told[-2:] == [("renew_picks", "Panel")] * 2
+
+
+async def test_picks_without_youtube(site):
+    await site.favorites.add(GUILD, SHARED, named("Kopuk"), AYSE)
+    assert await site.get("explore/picks") == (400, {"error": TEXTS["network"]})
+    assert site.told[-1] == ("explore_picks", "Panel")

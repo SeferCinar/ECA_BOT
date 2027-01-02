@@ -180,6 +180,12 @@ export interface Section {
   cards: Card[];
 }
 
+/** Songs that the server could like, by what it listens to. */
+export interface Shelf {
+  title: string;
+  songs: Track[];
+}
+
 /** An album or a playlist of YouTube. */
 export interface Collection {
   ref: string;

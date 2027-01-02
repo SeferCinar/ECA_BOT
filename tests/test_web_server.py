@@ -60,8 +60,8 @@ def healthy():
 def parts_of(*guilds, connected=True):
     discord = FakeDiscord(*guilds, connected=connected)
     commands = SimpleNamespace(bus=EventBus())
-    others = "catalog youtube events playlists history library favorites blocks stats recaps lyrics"
-    rest = dict.fromkeys(others.split())
+    others = "catalog youtube events playlists history library favorites blocks stats recaps"
+    rest = dict.fromkeys([*others.split(), "lyrics", "picks"])
     return Parts(commands, None, discord, health=healthy(), **rest)
 
 

@@ -108,6 +108,7 @@ class Site:
             stats=None,
             recaps=None,
             lyrics=None,
+            picks=None,
         )
         self.watchers = []
 

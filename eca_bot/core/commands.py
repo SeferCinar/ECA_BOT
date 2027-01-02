@@ -716,6 +716,8 @@ ACTION_NAMES = {
     "playlist_rename": "Listeyi yeniden adlandır",
     "playlist_delete": "Listeyi sil",
     "explore_home": "Keşfet'i aç",
+    "explore_picks": "Önerileri aç",
+    "renew_picks": "Önerileri yenile",
     "explore_search": "Keşfet'te ara",
     "explore_collection": "Keşfet'te liste aç",
 }

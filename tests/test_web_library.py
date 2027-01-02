@@ -93,7 +93,7 @@ class Site:
         self.folder = folder
         await self.serve()
 
-    fun = dict.fromkeys(("favorites", "blocks", "stats", "recaps", "lyrics"))
+    fun = dict.fromkeys(("favorites", "blocks", "stats", "recaps", "lyrics", "picks"))
 
     async def serve(self):
         """Also a restart: the new catalog knows nothing."""

@@ -52,6 +52,7 @@ from eca_bot.core.errors import UserError
 from eca_bot.core.events import Event, EventBus
 from eca_bot.core.favorites import Favorites
 from eca_bot.core.lyrics import LyricsFinder
+from eca_bot.core.picks import Picks
 from eca_bot.core.playlists import Playlists, list_address
 from eca_bot.core.recap_text import RecapView
 from eca_bot.core.recaps import Recaps
@@ -85,6 +86,7 @@ from eca_bot.storage.playlists import PlaylistStore
 from eca_bot.storage.recorder import Recorder
 from eca_bot.storage.settings import SettingsStore
 from eca_bot.storage.stats import Stats
+from eca_bot.storage.taste import Taste
 from eca_bot.web import live, server
 from eca_bot.web.catalog import Catalog
 from eca_bot.web.interfaces import Guild, Parts, TextChannel, VoiceChannel
@@ -1005,6 +1007,7 @@ class Site:
             stats,
             recaps,
             LyricsFinder(youtube, _ask_nobody),
+            Picks(Taste(database), marks, blocks, youtube, Meta(database)),
         )
         if used:
             await self._begin(commands)
