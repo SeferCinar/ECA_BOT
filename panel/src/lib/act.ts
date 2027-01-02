@@ -1,6 +1,7 @@
 // The commands of the player, as eca_bot/web/api_player.py knows them (FIELDS).
 
 import { send } from "./api";
+import { asks } from "./asks.svelte";
 import { live } from "./live.svelte";
 import { fail } from "./toasts.svelte";
 import type { Loop } from "./types";
@@ -38,4 +39,16 @@ export async function act<A extends keyof Actions>(
     fail(error);
     return false;
   }
+}
+
+/** Whether the button for it plays. Else it pauses. */
+export const isResting = (): boolean =>
+  !live.player || live.player.state === "idle" || live.player.state === "paused";
+
+/** What the button does. Without a voice channel the bot could only refuse, so the panel asks for
+ * one: the queue starts by itself when the bot arrives there. */
+export async function playOrPause(): Promise<void> {
+  if (!isResting()) await act("pause");
+  else if (live.player?.connected === false) asks.voice = { why: "" };
+  else await act("resume");
 }

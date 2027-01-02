@@ -1,21 +1,21 @@
 <script lang="ts">
-  import { act } from "../lib/act";
+  import { isResting, playOrPause } from "../lib/act";
   import { live } from "../lib/live.svelte";
   import Icon from "./Icon.svelte";
 
-  const now = $derived(live.player?.state ?? "idle");
-  const isResting = $derived(now === "idle" || now === "paused");
-  const label = $derived(isResting ? "Oynat" : "Duraklat");
+  const isIdle = $derived((live.player?.state ?? "idle") === "idle");
+  const plays = $derived(isResting());
+  const label = $derived(plays ? "Oynat" : "Duraklat");
 </script>
 
 <button
   class="icon full play"
   aria-label={label}
   title={label}
-  disabled={now === "idle" && !live.player?.waiting}
-  onclick={() => act(isResting ? "resume" : "pause")}
+  disabled={isIdle && !live.player?.waiting}
+  onclick={playOrPause}
 >
-  <Icon name={isResting ? "play" : "pause"} size={24} />
+  <Icon name={plays ? "play" : "pause"} size={24} />
 </button>
 
 <style>
